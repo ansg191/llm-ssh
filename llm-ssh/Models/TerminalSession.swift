@@ -4,7 +4,7 @@ import Observation
 /// One mocked SSH session: its terminal tabs, the AI input and pending approvals.
 @Observable
 final class TerminalSession {
-    let host: Host
+    let host: SessionHost
     var tabs: [[TerminalEntry]]
     var selectedTab = 0
     var latencyMs = 23
@@ -18,12 +18,10 @@ final class TerminalSession {
     @ObservationIgnored private weak var model: AppModel?
     @ObservationIgnored private var history: [String] = []
 
-    init(host: Host, model: AppModel) {
+    init(host: SessionHost, model: AppModel?) {
         self.host = host
         self.model = model
-        let tabCount = if case .live(let tabs) = host.status { max(tabs, 1) } else { 1 }
         tabs = [MockData.initialEntries(for: host)]
-            + Array(repeating: [TerminalEntry.output("New tab · \(host.name)", .muted)], count: tabCount - 1)
         suggestions = MockData.suggestions(for: host)
     }
 
@@ -69,7 +67,7 @@ final class TerminalSession {
         let thinking = TerminalEntry(kind: .thinking)
         tabs[tab].append(TerminalEntry(kind: .question(prompt)))
         tabs[tab].append(thinking)
-        let provider = model?.provider ?? "your provider"
+        let provider = model?.settings.provider.displayName ?? "your provider"
         Task {
             try? await Task.sleep(for: .milliseconds(900))
             tabs[tab].removeAll { $0.id == thinking.id }

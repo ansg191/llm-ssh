@@ -2,40 +2,9 @@ import Foundation
 
 /// Canned content matching the Tern mockup.
 nonisolated enum MockData {
-    static let hosts: [Host] = [
-        Host(name: "web-01", badge: "R9", tint: .green, address: "agupta@10.20.4.11", os: "Rocky 9",
-             status: .live(tabs: 2), group: "web"),
-        Host(name: "k8s-cp-01", badge: "U24", tint: .amber, address: "via bastion", os: "Ubuntu 24.04",
-             status: .lastSeen("3h ago"), group: "k8s"),
-        Host(name: "homelab-nas", badge: "D12", tint: .blue, address: "root@nas.lan", os: "Debian 12",
-             status: .lastSeen("Yesterday"), group: "homelab"),
-    ]
-
-    static let groups: [HostGroup] = [
-        HostGroup(name: "web", hostCount: 4, downCount: 0),
-        HostGroup(name: "k8s", hostCount: 5, downCount: 1),
-        HostGroup(name: "homelab", hostCount: 6, downCount: 0),
-    ]
-
-    static let identities: [Identity] = [
-        Identity(name: "iPhone Secure Enclave", detail: "ecdsa-sha2-nistp256 · SHA256:q3Xf…", kind: .secureEnclave),
-        Identity(name: "Vault SSH cert", detail: "expires in 7h 12m · auto-renew", kind: .certificate),
-        Identity(name: "homelab ed25519", detail: "imported · Face ID to use", kind: .imported),
-    ]
-
-    static let providers = ["Anthropic API", "Amazon Bedrock", "Google Vertex AI", "Custom endpoint"]
-    static let offlineFallbacks = ["On-device", "Off"]
-
-    static let operatingSystems: [(name: String, badge: String, tint: BadgeTint)] = [
-        ("Ubuntu 24.04", "U24", .amber),
-        ("Debian 12", "D12", .blue),
-        ("Rocky 9", "R9", .green),
-        ("Other", "SH", .blue),
-    ]
-
     // MARK: Terminal
 
-    static func initialEntries(for host: Host) -> [TerminalEntry] {
+    static func initialEntries(for host: SessionHost) -> [TerminalEntry] {
         guard host.name == "web-01" else {
             return [
                 .output("Last login: Sat Dec 19 21:04:12 2026 from 10.20.0.5", .muted),
@@ -63,7 +32,7 @@ nonisolated enum MockData {
         ]
     }
 
-    static func suggestions(for host: Host) -> [String] {
+    static func suggestions(for host: SessionHost) -> [String] {
         host.name == "web-01"
             ? ["What's filling /var?", "Tail nginx errors"]
             : ["What's running here?", "Check disk space"]
@@ -145,7 +114,7 @@ nonisolated enum MockData {
     }
 
     /// Fake shell output for a handful of commands.
-    static func shellOutput(for command: String, host: Host) -> [TerminalEntry] {
+    static func shellOutput(for command: String, host: SessionHost) -> [TerminalEntry] {
         let name = command.split(separator: " ").first.map(String.init) ?? ""
         switch name {
         case "whoami": return [.output(host.user)]
@@ -222,8 +191,8 @@ nonisolated enum MockData {
     }
 
     /// A made-up plan for a free-form task typed on the Hosts screen.
-    static func plannedTask(for prompt: String, hosts: [Host]) -> AgentTask {
-        let names = hosts.prefix(2).map(\.name)
+    static func plannedTask(for prompt: String, hostNames: [String]) -> AgentTask {
+        let names = hostNames.isEmpty ? ["(no hosts yet)"] : hostNames
         let title = prompt.prefix(1).uppercased() + prompt.dropFirst()
         return AgentTask(
             title: title,

@@ -4,33 +4,11 @@ import Foundation
 
 nonisolated enum BadgeTint: Hashable, Sendable { case green, amber, blue }
 
-nonisolated enum HostStatus: Hashable, Sendable {
-    case live(tabs: Int)
-    case lastSeen(String)
-}
-
-nonisolated struct Host: Identifiable, Hashable, Sendable {
-    var id = UUID()
+/// What the mocked terminal needs to know about a host.
+nonisolated struct SessionHost: Hashable, Sendable {
     var name: String
-    /// Short OS tag shown in the tile, e.g. "R9" for Rocky 9.
-    var badge: String
-    var tint: BadgeTint
-    var address: String
+    var user: String
     var os: String
-    var status: HostStatus
-    var group: String
-
-    var user: String {
-        if let at = address.firstIndex(of: "@") { return String(address[..<at]) }
-        return "agupta"
-    }
-}
-
-nonisolated struct HostGroup: Identifiable, Hashable, Sendable {
-    var id: String { name }
-    var name: String
-    var hostCount: Int
-    var downCount: Int
 }
 
 // MARK: Terminal
@@ -174,15 +152,4 @@ nonisolated struct AgentTask: Hashable, Sendable {
     var steps: [AgentStep]
     var state: TaskRunState = .running
     var elapsed: Int = 0
-}
-
-// MARK: Keys
-
-nonisolated struct Identity: Identifiable, Hashable, Sendable {
-    nonisolated enum Kind: Hashable, Sendable { case secureEnclave, certificate, imported }
-
-    var id = UUID()
-    var name: String
-    var detail: String
-    var kind: Kind
 }

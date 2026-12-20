@@ -1,86 +1,96 @@
 import Foundation
 import Observation
+import SwiftData
 
 enum AppTab: Hashable { case hosts, tasks, keys }
 
-/// App-wide mock state. Every action changes in-memory data only.
+enum HostRoute: Hashable {
+    case terminal(HostRecord)
+    case group(HostGroupRecord)
+    case allHosts
+}
+
+enum HostEditorTarget: Identifiable {
+    case new(group: HostGroupRecord?)
+    case edit(HostRecord)
+
+    var id: AnyHashable {
+        switch self {
+        case .new: AnyHashable("new")
+        case .edit(let host): AnyHashable(host.persistentModelID)
+        }
+    }
+}
+
+/// Navigation and session state. Hosts, groups and keys live in SwiftData; settings in AppSettings.
 @Observable
 final class AppModel {
+    let settings: AppSettings
+
     var selectedTab: AppTab = .hosts
-    var hostPath: [Host] = []
-
-    var hosts = MockData.hosts
-    var groups = MockData.groups
-
-    var identities = MockData.identities
-    var defaultIdentityID: UUID?
-    var provider = MockData.providers[0]
-    var offlineFallback = MockData.offlineFallbacks[0]
-    var autoRunReadOnly = true
-    var biometricsForSudo = true
-    var redactSecrets = true
-    var agentOnProd = false
+    var hostPath: [HostRoute] = []
+    var hostEditor: HostEditorTarget?
+    var hostPendingDeletion: HostRecord?
 
     var task = MockData.freeSpaceTask
 
-    @ObservationIgnored private var sessions: [UUID: TerminalSession] = [:]
+    /// Hosts with an open (mocked) terminal session.
+    private(set) var liveHostIDs: Set<PersistentIdentifier> = []
+    @ObservationIgnored private var sessions: [PersistentIdentifier: TerminalSession] = [:]
     /// Bumped whenever the mock run is rescheduled, so stale timers do nothing.
     @ObservationIgnored private var runGeneration = 0
 
-    init() {
-        defaultIdentityID = identities.first?.id
+    init(settings: AppSettings) {
+        self.settings = settings
     }
 
     // MARK: Hosts
 
-    func session(for host: Host) -> TerminalSession {
-        if let existing = sessions[host.id] { return existing }
-        let session = TerminalSession(host: host, model: self)
-        sessions[host.id] = session
+    func open(_ host: HostRecord) {
+        host.lastConnectedAt = .now
+        let id = host.persistentModelID
+        if sessions[id] == nil {
+            sessions[id] = TerminalSession(host: host.sessionHost, model: self)
+        }
+        liveHostIDs.insert(id)
+        hostPath.append(.terminal(host))
+    }
+
+    func session(for host: HostRecord) -> TerminalSession {
+        if let existing = sessions[host.persistentModelID] { return existing }
+        let session = TerminalSession(host: host.sessionHost, model: self)
+        sessions[host.persistentModelID] = session
         return session
     }
 
-    func host(matching query: String) -> Host? {
-        hosts.first {
-            $0.name.localizedCaseInsensitiveCompare(query) == .orderedSame
-                || $0.address.localizedCaseInsensitiveCompare(query) == .orderedSame
-        }
+    func isLive(_ host: HostRecord) -> Bool {
+        liveHostIDs.contains(host.persistentModelID)
     }
 
-    /// The Hosts search field: a host name connects, anything else becomes a task.
-    func connectOrStartTask(_ query: String) {
-        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return }
-        if let host = host(matching: query) {
-            hostPath.append(host)
-        } else {
-            startTask(query)
-        }
+    func tabCount(for host: HostRecord) -> Int {
+        sessions[host.persistentModelID]?.tabs.count ?? 0
     }
 
-    func addHost(name: String, address: String, osIndex: Int, group: String) {
-        let os = MockData.operatingSystems[osIndex]
-        hosts.append(Host(
-            name: name, badge: os.badge, tint: os.tint, address: address,
-            os: os.name, status: .lastSeen("Never"), group: group
-        ))
+    func popRoute() {
+        if !hostPath.isEmpty { hostPath.removeLast() }
     }
 
-    // MARK: Keys
-
-    func renew(_ identity: Identity) {
-        guard let index = identities.firstIndex(where: { $0.id == identity.id }) else { return }
-        identities[index].detail = "renewing…"
-        Task {
-            try? await Task.sleep(for: .seconds(1.2))
-            identities[index].detail = "expires in 12h 0m · auto-renew"
+    func delete(_ host: HostRecord, in context: ModelContext) {
+        let id = host.persistentModelID
+        hostPath.removeAll { route in
+            if case .terminal(let open) = route { return open.persistentModelID == id }
+            return false
         }
+        sessions[id] = nil
+        liveHostIDs.remove(id)
+        context.delete(host)
+        try? context.save()
     }
 
     // MARK: Agent task (simulated)
 
-    func startTask(_ prompt: String) {
-        task = MockData.plannedTask(for: prompt, hosts: hosts)
+    func startTask(_ prompt: String, hostNames: [String]) {
+        task = MockData.plannedTask(for: prompt, hostNames: hostNames)
         selectedTab = .tasks
         scheduleAdvance()
     }

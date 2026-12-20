@@ -200,7 +200,7 @@ struct TerminalView: View {
 // MARK: - Entries
 
 struct PromptLine: View {
-    let host: Host
+    let host: SessionHost
     let command: String?
     var showCursor = false
     @State private var cursorOn = true
@@ -226,7 +226,7 @@ struct PromptLine: View {
 
 struct TerminalEntryView: View {
     let entry: TerminalEntry
-    let host: Host
+    let host: SessionHost
     var onAction: (AIAction) -> Void
 
     var body: some View {
@@ -296,10 +296,8 @@ struct AICardView: View {
 }
 
 #Preview {
-    let model = AppModel()
     NavigationStack {
-        TerminalView(session: model.session(for: MockData.hosts[0]))
+        TerminalView(session: TerminalSession(host: SessionHost(name: "web-01", user: "agupta", os: "Rocky 9"), model: nil))
     }
-    .environment(model)
-    .preferredColorScheme(.dark)
+    .previewEnvironment()
 }

@@ -1,9 +1,10 @@
 import SwiftUI
 
 struct ContentView: View {
-    @State private var model = AppModel()
+    @Environment(AppModel.self) private var model
 
     var body: some View {
+        @Bindable var model = model
         TabView(selection: $model.selectedTab) {
             Tab("Hosts", systemImage: "server.rack", value: AppTab.hosts) {
                 HostsView()
@@ -16,11 +17,11 @@ struct ContentView: View {
             }
         }
         .tint(Theme.accent)
-        .environment(model)
         .preferredColorScheme(.dark)
     }
 }
 
 #Preview {
     ContentView()
+        .previewEnvironment()
 }

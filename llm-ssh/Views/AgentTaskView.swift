@@ -260,6 +260,5 @@ struct StepRow: View {
 
 #Preview {
     AgentTaskView()
-        .environment(AppModel())
-        .preferredColorScheme(.dark)
+        .previewEnvironment()
 }
