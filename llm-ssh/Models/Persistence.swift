@@ -4,7 +4,7 @@ import SwiftData
 
 /// Every SwiftData model the app stores.
 enum AppSchema {
-    static let models: [any PersistentModel.Type] = [HostRecord.self, HostGroupRecord.self, IdentityRecord.self]
+    static let models: [any PersistentModel.Type] = [HostRecord.self, HostGroupRecord.self, IdentityRecord.self, KnownHostRecord.self]
 }
 
 enum OSFamily: String, CaseIterable, Codable, Identifiable {
@@ -300,6 +300,25 @@ final class IdentityRecord {
 }
 
 // MARK: - Sample and preview data
+
+/// A server host key the user has trusted (trust on first use), like a known_hosts line.
+@Model
+final class KnownHostRecord {
+    /// "host" or "[host]:port", lowercased; see HostKeyTrust.identity.
+    var identity: String = ""
+    var keyType: String = ""
+    var keyBlob: Data = Data()
+    var addedAt: Date = Date.now
+
+    init(identity: String, key: PresentedHostKey) {
+        self.identity = identity
+        self.keyType = key.keyType
+        self.keyBlob = key.blob
+    }
+
+    var presentedKey: PresentedHostKey { PresentedHostKey(keyType: keyType, blob: keyBlob) }
+    var fingerprint: String { presentedKey.fingerprint }
+}
 
 enum SampleData {
     /// Adds a few demo groups and hosts. Offered from the empty Hosts screen.

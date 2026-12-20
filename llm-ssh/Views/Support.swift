@@ -21,7 +21,7 @@ extension View {
     /// Environment for previews: sample data in memory, fresh settings.
     func previewEnvironment() -> some View {
         let settings = AppSettings(defaults: UserDefaults(suiteName: "preview") ?? .standard)
-        return environment(AppModel(settings: settings))
+        return environment(AppModel(settings: settings, context: PreviewContainer.shared.mainContext))
             .environment(settings)
             .modelContainer(PreviewContainer.shared)
             .preferredColorScheme(.dark)

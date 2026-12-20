@@ -77,7 +77,8 @@ struct HostsView: View {
             .hideNavigationBar()
             .navigationDestination(for: HostRoute.self) { route in
                 switch route {
-                case .terminal(let host): TerminalView(session: model.session(for: host))
+                case .terminal(let host):
+                    SessionView(host: host, session: model.shellSession(for: host), assistant: model.assistant(for: host))
                 case .group(let group): GroupDetailView(group: group)
                 case .allHosts: AllHostsView()
                 }

@@ -13,6 +13,30 @@
   "packages": [
     {
       "kind": "remote",
+      "repository": "https://github.com/apple/swift-nio.git",
+      "version": {
+        "up-to-next-major-version": "2.106.0",
+      },
+    }, {
+      "kind": "remote",
+      "repository": "https://github.com/apple/swift-nio-ssh.git",
+      "version": {
+        "up-to-next-minor-version": "0.15.5",
+      },
+    }, {
+      "kind": "remote",
+      "repository": "https://github.com/apple/swift-nio-transport-services.git",
+      "version": {
+        "up-to-next-major-version": "1.28.0",
+      },
+    }, {
+      "kind": "remote",
+      "repository": "https://github.com/migueldeicaza/SwiftTerm.git",
+      "version": {
+        "up-to-next-minor-version": "1.21.0",
+      },
+    }, {
+      "kind": "remote",
       "repository": "https://github.com/apple/swift-crypto.git",
       "version": {
         "up-to-next-major-version": "5.4.0",
@@ -43,6 +67,18 @@
       "package-product-members": [
         {
           "product-name": "CryptoExtras",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "product-name": "NIOCore",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "product-name": "NIOSSH",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "product-name": "NIOTransportServices",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "product-name": "SwiftTerm",
           "build-phase": { "build-phase": "frameworks" },
         },
       ],

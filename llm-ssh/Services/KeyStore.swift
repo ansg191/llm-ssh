@@ -1,6 +1,7 @@
 import CryptoExtras
 import CryptoKit
 import Foundation
+import LocalAuthentication
 import Security
 
 nonisolated enum KeychainError: LocalizedError {
@@ -33,9 +34,14 @@ nonisolated enum Keychain {
     }
 
     /// Reads an item. Items protected by user presence will prompt for Face ID or the passcode.
-    static func get(service: String, account: String) throws -> Data? {
+    static func get(service: String, account: String, reason: String? = nil) throws -> Data? {
         var query = baseQuery(service: service, account: account)
         query[kSecReturnData as String] = true
+        if let reason {
+            let context = LAContext()
+            context.localizedReason = reason
+            query[kSecUseAuthenticationContext as String] = context
+        }
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)

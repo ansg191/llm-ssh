@@ -34,41 +34,58 @@ final class AppModel {
 
     var task = MockData.freeSpaceTask
 
-    /// Hosts with an open (mocked) terminal session.
-    private(set) var liveHostIDs: Set<PersistentIdentifier> = []
-    @ObservationIgnored private var sessions: [PersistentIdentifier: TerminalSession] = [:]
+    /// SSH sessions by host. Kept after leaving the screen so the shell keeps running.
+    private(set) var sessions: [PersistentIdentifier: ShellSession] = [:]
+    /// The mocked AI assistant per host.
+    @ObservationIgnored private var assistants: [PersistentIdentifier: TerminalSession] = [:]
+    @ObservationIgnored let context: ModelContext
     /// Bumped whenever the mock run is rescheduled, so stale timers do nothing.
     @ObservationIgnored private var runGeneration = 0
 
-    init(settings: AppSettings) {
+    init(settings: AppSettings, context: ModelContext) {
         self.settings = settings
+        self.context = context
     }
 
     // MARK: Hosts
 
     func open(_ host: HostRecord) {
         host.lastConnectedAt = .now
-        let id = host.persistentModelID
-        if sessions[id] == nil {
-            sessions[id] = TerminalSession(host: host.sessionHost, model: self)
+        let session = shellSession(for: host)
+        if !session.isLive {
+            Task { await session.connect() }
         }
-        liveHostIDs.insert(id)
         hostPath.append(.terminal(host))
     }
 
-    func session(for host: HostRecord) -> TerminalSession {
+    func shellSession(for host: HostRecord) -> ShellSession {
         if let existing = sessions[host.persistentModelID] { return existing }
-        let session = TerminalSession(host: host.sessionHost, model: self)
+        let session = ShellSession(host: host, context: context)
         sessions[host.persistentModelID] = session
         return session
     }
 
+    func assistant(for host: HostRecord) -> TerminalSession {
+        if let existing = assistants[host.persistentModelID] { return existing }
+        let assistant = TerminalSession(host: host.sessionHost, model: self)
+        assistants[host.persistentModelID] = assistant
+        return assistant
+    }
+
     func isLive(_ host: HostRecord) -> Bool {
-        liveHostIDs.contains(host.persistentModelID)
+        sessions[host.persistentModelID]?.isLive ?? false
     }
 
     func tabCount(for host: HostRecord) -> Int {
-        sessions[host.persistentModelID]?.tabs.count ?? 0
+        guard let session = sessions[host.persistentModelID], session.isLive else { return 0 }
+        return session.tabs.count
+    }
+
+    /// The app is back in the foreground: sockets may have died while iOS had it suspended.
+    func sceneBecameActive() {
+        for session in sessions.values {
+            Task { await session.checkAlive() }
+        }
     }
 
     func popRoute() {
@@ -81,8 +98,9 @@ final class AppModel {
             if case .terminal(let open) = route { return open.persistentModelID == id }
             return false
         }
+        sessions[id]?.disconnect()
         sessions[id] = nil
-        liveHostIDs.remove(id)
+        assistants[id] = nil
         context.delete(host)
         try? context.save()
     }
