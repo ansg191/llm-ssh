@@ -73,7 +73,7 @@ nonisolated enum Keychain {
 /// raw scalars for ECDSA, PKCS#1 DER for RSA, and for Secure Enclave keys the
 /// enclave-wrapped blob, which only this device's Secure Enclave can use.
 nonisolated enum KeyStore {
-    static let service = "dev.tern.identity"
+    static let service = "com.anshulg.tern.identity"
 
     static var secureEnclaveAvailable: Bool { SecureEnclave.isAvailable }
 

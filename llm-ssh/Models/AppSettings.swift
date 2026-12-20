@@ -49,7 +49,7 @@ final class AppSettings {
         static let agentOnProd = "settings.agentOnProd"
     }
 
-    static let apiKeyService = "dev.tern.apikey"
+    static let apiKeyService = "com.anshulg.tern.apikey"
 
     @ObservationIgnored private let defaults: UserDefaults
 
