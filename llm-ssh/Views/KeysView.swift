@@ -67,6 +67,8 @@ struct KeysView: View {
                                   isOn: $settings.redactSecrets)
                         ToggleRow(title: "Let agent run on prod hosts", subtitle: "Hosts tagged prod stay manual",
                                   isOn: $settings.agentOnProd)
+                        ToggleRow(title: "Confirm hosts for tasks", subtitle: "Check the hosts Tern picked before a task starts",
+                                  isOn: $settings.confirmTaskHosts)
                     }
                 }
                 .padding(.horizontal, 20)

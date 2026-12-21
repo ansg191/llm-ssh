@@ -32,19 +32,20 @@ final class AppModel {
     var hostEditor: HostEditorTarget?
     var hostPendingDeletion: HostRecord?
 
-    var task = MockData.freeSpaceTask
+    var taskPath: [UUID] = []
+    /// Tasks running in this launch, by task ID. Finished ones stay so their screen stays live.
+    private(set) var runners: [UUID: TaskRunner] = [:]
 
     /// SSH sessions by host. Kept after leaving the screen so the shell keeps running.
     private(set) var sessions: [PersistentIdentifier: ShellSession] = [:]
     /// The AI assistant per host, kept so a conversation survives closing the sheet.
     @ObservationIgnored private var assistants: [PersistentIdentifier: AssistantSession] = [:]
     @ObservationIgnored let context: ModelContext
-    /// Bumped whenever the mock run is rescheduled, so stale timers do nothing.
-    @ObservationIgnored private var runGeneration = 0
 
     init(settings: AppSettings, context: ModelContext) {
         self.settings = settings
         self.context = context
+        TaskRecord.markInterrupted(in: context)
     }
 
     // MARK: Hosts
@@ -54,6 +55,9 @@ final class AppModel {
         let session = shellSession(for: host)
         if !session.isLive {
             Task { await session.connect() }
+        } else if session.phase == .connected, session.tabs.isEmpty {
+            // A task connected it without a terminal.
+            session.newTab()
         }
         hostPath.append(.terminal(host))
     }
@@ -109,104 +113,34 @@ final class AppModel {
         try? context.save()
     }
 
-    // MARK: Agent task (simulated)
+    // MARK: Tasks
 
-    func startTask(_ prompt: String, hostNames: [String]) {
-        task = MockData.plannedTask(for: prompt, hostNames: hostNames)
+    /// Starts a task: Claude picks the hosts and works through it. Opens it in the Tasks tab.
+    func startTask(_ prompt: String) {
+        let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        let record = TaskRecord(prompt: text)
+        context.insert(record)
+        let runner = TaskRunner(record: record, settings: settings, context: context) { [unowned self] host in
+            shellSession(for: host)
+        }
+        runners[runner.id] = runner
+        try? context.save()
         selectedTab = .tasks
-        scheduleAdvance()
+        taskPath = [runner.id]
+        runner.start()
     }
 
-    func resetTask() {
-        runGeneration += 1
-        task = MockData.freeSpaceTask
+    func runner(for id: UUID) -> TaskRunner? {
+        runners[id]
     }
 
-    func tickClock() {
-        if task.state == .running { task.elapsed += 1 }
-    }
-
-    func togglePause() {
-        switch task.state {
-        case .running:
-            task.state = .paused
-            runGeneration += 1
-        case .paused:
-            task.state = .running
-            scheduleAdvance()
-        case .stopped, .finished:
-            break
-        }
-    }
-
-    func stopTask() {
-        runGeneration += 1
-        task.state = .stopped
-        for index in task.steps.indices where task.steps[index].state == .running {
-            task.steps[index].state = .skipped
-            task.steps[index].detail = "Stopped"
-        }
-    }
-
-    func approvePendingStep() {
-        guard let index = task.steps.firstIndex(where: { $0.state == .needsApproval }) else { return }
-        let time = Date.now.formatted(date: .omitted, time: .shortened)
-        let done = task.steps[index].doneDetail ?? "Done"
-        task.steps[index].state = .done
-        task.steps[index].detail = "\(done) · you approved at \(time)"
-        task.steps[index].detailIsSuccess = true
-        setHosts(task.steps[index].hosts, to: .done)
-        scheduleAdvance(after: 0.6)
-    }
-
-    func skipPendingStep(reason: String) {
-        guard let index = task.steps.firstIndex(where: { $0.state == .needsApproval }) else { return }
-        task.steps[index].state = .skipped
-        task.steps[index].detail = reason
-        task.steps[index].detailIsSuccess = false
-        setHosts(task.steps[index].hosts, to: .pending)
-        scheduleAdvance(after: 0.6)
-    }
-
-    private func scheduleAdvance(after seconds: Double = 1.4) {
-        runGeneration += 1
-        let generation = runGeneration
-        Task {
-            try? await Task.sleep(for: .seconds(seconds))
-            guard generation == runGeneration else { return }
-            advance()
-        }
-    }
-
-    /// Finishes the running step, then starts the next one or stops at an approval.
-    private func advance() {
-        guard task.state == .running else { return }
-        if let index = task.steps.firstIndex(where: { $0.state == .running }) {
-            task.steps[index].state = .done
-            if let done = task.steps[index].doneDetail {
-                task.steps[index].detail = done
-                task.steps[index].detailIsSuccess = true
-            }
-            setHosts(task.steps[index].hosts, to: .done)
-        }
-        guard !task.steps.contains(where: { $0.state == .needsApproval }) else { return }
-        guard let next = task.steps.firstIndex(where: { $0.state == .pending }) else {
-            task.state = .finished
-            return
-        }
-        if task.steps[next].change != nil {
-            task.steps[next].state = .needsApproval
-            setHosts(task.steps[next].hosts, to: .waiting)
-        } else {
-            task.steps[next].state = .running
-            setHosts(task.steps[next].hosts, to: .running)
-            scheduleAdvance()
-        }
-    }
-
-    private func setHosts(_ names: [String], to state: HostRunState) {
-        for index in task.hosts.indices where names.contains(task.hosts[index].name) {
-            task.hosts[index].state = state
-        }
+    func deleteTask(_ record: TaskRecord) {
+        let id = record.taskID
+        runners[id]?.stop()
+        runners[id] = nil
+        taskPath.removeAll { $0 == id }
+        context.delete(record)
+        try? context.save()
     }
 }

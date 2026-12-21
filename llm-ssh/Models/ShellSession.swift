@@ -197,7 +197,9 @@ final class ShellSession {
 
     // MARK: Connecting
 
-    func connect() async {
+    /// Connects and opens the terminal tabs. A task connects without a terminal; opening the
+    /// host later adds one.
+    func connect(openTerminal: Bool = true) async {
         guard !isLive else { return }
         generation += 1
         let attempt = generation
@@ -253,7 +255,7 @@ final class ShellSession {
             }
 
             phase = .connecting("Starting shell…")
-            if tabs.isEmpty { tabs = [makeTab()] }
+            if tabs.isEmpty && openTerminal { tabs = [makeTab()] }
             for tab in tabs { try await openShell(in: tab, over: connection) }
             if selectedTabID == nil { selectedTabID = tabs.first?.id }
             phase = .connected
@@ -286,13 +288,34 @@ final class ShellSession {
     }
 
     /// Called when the app returns to the foreground: iOS may have killed the socket meanwhile.
-    func checkAlive() async {
-        guard phase == .connected, let connection else { return }
-        guard connection.isActive, let shell = tabs.compactMap(\.shell).first else {
-            connection.close()
-            return
+    /// Proves the link with a round trip; a dead one is closed and marked disconnected right
+    /// away. False when it was dead.
+    @discardableResult
+    func checkAlive() async -> Bool {
+        guard phase == .connected, let connection else { return false }
+        let alive: Bool
+        if !connection.isActive {
+            alive = false
+        } else if let shell = tabs.compactMap(\.shell).first {
+            alive = await shell.ping()
+        } else {
+            // A task's session has no terminal to ping: a tiny command proves the link instead.
+            alive = (try? await connection.exec("true", timeout: .seconds(8))) != nil
         }
-        if await !shell.ping() { connection.close() }
+        if !alive, self.connection === connection, phase == .connected {
+            connection.close()
+            connectionClosed(error: nil, attempt: generation)
+        }
+        return alive
+    }
+
+    /// Whether the SSH connection's socket is still open.
+    var connectionIsActive: Bool { connection?.isActive ?? false }
+
+    /// Marks a connection whose socket died as disconnected, so connect() can start over.
+    func dropIfDead() {
+        guard phase == .connected, !connectionIsActive else { return }
+        connectionClosed(error: nil, attempt: generation)
     }
 
     // MARK: Assistant access

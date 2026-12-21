@@ -1,0 +1,155 @@
+import ClaudeForFoundationModels
+import Foundation
+import FoundationModels
+
+/// Builds language models from the user's AI settings, plus the pieces every feature that runs
+/// commands shares: time limits, the safety check and the report the model reads.
+enum AIBackend {
+    /// Whether a Claude provider is set up.
+    static func hasClaude(_ settings: AppSettings) -> Bool {
+        switch settings.provider {
+        case .anthropic: settings.hasAPIKey(for: .anthropic)
+        case .custom: !settings.customEndpoint.isEmpty
+        }
+    }
+
+    static func claudeModel(_ choice: ClaudeModelChoice, settings: AppSettings) throws -> ClaudeLanguageModel? {
+        let key = (try Keychain.get(service: AppSettings.apiKeyService, account: settings.provider.rawValue))
+            .flatMap { String(data: $0, encoding: .utf8) }?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        switch settings.provider {
+        case .anthropic:
+            guard let key, !key.isEmpty else { return nil }
+            return ClaudeLanguageModel(name: choice.model, auth: .apiKey(key), fallbacks: choice.fallbacks)
+        case .custom:
+            let endpoint = settings.customEndpoint.trimmingCharacters(in: .whitespaces)
+            guard !endpoint.isEmpty else { return nil }
+            guard let url = URL(string: endpoint), url.scheme == "https", url.host() != nil else {
+                throw AssistantError.badEndpoint
+            }
+            let headers = key.map { $0.isEmpty ? [:] : ["x-api-key": $0] } ?? [:]
+            return ClaudeLanguageModel(name: choice.model, auth: .proxied(headers: headers), baseURL: url)
+        }
+    }
+
+    /// The model the settings point at: Claude when a provider is set up, else the on-device model.
+    static func model(for feature: AIFeature, settings: AppSettings) throws -> (model: any LanguageModel, onDevice: Bool) {
+        if let claude = try claudeModel(settings.model(for: feature), settings: settings) { return (claude, false) }
+        if settings.offlineFallback == .onDevice, SystemLanguageModel.default.isAvailable {
+            return (SystemLanguageModel.default, true)
+        }
+        throw AssistantError.notConfigured
+    }
+
+    static func describe(_ error: Error) -> String {
+        if let error = error as? AssistantError { return error.localizedDescription }
+        if case ClaudeError.missingCredential = error { return "Claude needs an API key. Add one in Keys → AI provider." }
+        if let error = error as? LanguageModelError {
+            switch error {
+            case .rateLimited: return "The model is rate limited right now. Try again in a minute."
+            case .contextSizeExceeded: return "This conversation is too long for the model. Start a new one."
+            case .refusal: return "The model declined to help with that."
+            case .guardrailViolation: return "The on-device model's safety rules blocked this. An Anthropic API key gives better results."
+            case .timeout: return "The model took too long to answer. Try again."
+            default: return error.localizedDescription
+            }
+        }
+        if let error = error as? URLError {
+            switch error.code {
+            case .notConnectedToInternet, .networkConnectionLost: return "No internet connection."
+            default: return error.localizedDescription
+            }
+        }
+        return error.localizedDescription
+    }
+
+    // MARK: Commands
+
+    static let defaultTimeLimit = 300
+    static let timeLimitRange = 5...3600
+
+    /// 0 means no limit; anything else is kept within the allowed range.
+    static func timeLimit(_ requested: Int?) -> Int {
+        let requested = requested ?? defaultTimeLimit
+        return requested == 0 ? 0 : min(max(requested, timeLimitRange.lowerBound), timeLimitRange.upperBound)
+    }
+
+    /// Commands the safety-check model may judge. Very long ones always go to the user.
+    nonisolated static func mayAskSafetyModel(_ command: String) -> Bool {
+        command.count <= 2_000
+    }
+
+    /// What the model reads about a finished command: status and output, trimmed to limit.
+    nonisolated static func report(_ result: SSHExecResult, timeLimit: Int, redact: Bool, limit: Int = 12_000) -> String {
+        var output = redact ? SecretRedactor.redact(result.output) : result.output
+        if output.count > limit {
+            let omitted = output.count - limit
+            let head = limit / 6
+            output = String(output.prefix(head)) + Prompt.runCommandOutputOmitted.text(String(omitted)) + String(output.suffix(limit - head))
+        }
+        let status: String
+        if result.timedOut {
+            status = Prompt.runCommandTimedOut.text(String(timeLimit))
+        } else if let code = result.exitStatus {
+            status = Prompt.runCommandExitStatus.text(String(code))
+        } else {
+            status = Prompt.runCommandNoExitStatus.text()
+        }
+        let body = output.isEmpty ? Prompt.runCommandNoOutput.text() : Prompt.runCommandOutput.text(output)
+        return Prompt.runCommandResult.text(status, body)
+    }
+}
+
+/// Asks the safety-check model whether a command can run without the user, given what the user
+/// asked for, like Claude Code's auto mode. Claude only: the on-device model isn't reliable
+/// enough to approve commands. Answers are cached, so repeats don't ask again.
+final class SafetyChecker {
+    struct Request {
+        /// The OS of the server, or of each server for a task.
+        var os: String
+        var isProd: Bool
+        /// The user's own messages, oldest first.
+        var userMessages: [String]
+        /// Earlier commands and what became of them (no output, which could carry injected instructions).
+        var earlierCommands: [String]
+        /// The assistant's stated purpose: its claim, not the user's request.
+        var purpose: String
+        var command: String
+    }
+
+    private let settings: AppSettings
+    private var cache: [String: SafetyVerdict] = [:]
+
+    init(settings: AppSettings) {
+        self.settings = settings
+    }
+
+    /// Nil when no Claude provider is set up or the check fails, so the user decides.
+    func verdict(for request: Request) async -> SafetyVerdict? {
+        let none = Prompt.safetyCheckNone.text()
+        let prompt = Prompt.safetyCheckRequest.text(
+            request.os,
+            (request.isProd ? Prompt.safetyCheckProdNote : Prompt.safetyCheckNotProdNote).text(),
+            request.userMessages.suffix(8).map { "- " + String($0.prefix(1_000)) }.joined(separator: "\n").nonEmpty ?? none,
+            request.earlierCommands.suffix(10).map { "- " + $0 }.joined(separator: "\n").nonEmpty ?? none,
+            request.purpose.nonEmpty ?? none,
+            request.command
+        )
+        let choice = settings.model(for: .safetyCheck)
+        let key = "\(choice.rawValue)|\(prompt)"
+        if let cached = cache[key] { return cached }
+        guard let model = try? AIBackend.claudeModel(choice, settings: settings) else { return nil }
+        let session = LanguageModelSession(model: model, instructions: Prompt.safetyCheckInstructions.text())
+        do {
+            let verdict = try await session.respond(to: prompt, generating: SafetyVerdict.self).content
+            cache[key] = verdict
+            return verdict
+        } catch {
+            return nil
+        }
+    }
+}
+
+extension String {
+    var nonEmpty: String? { isEmpty ? nil : self }
+}

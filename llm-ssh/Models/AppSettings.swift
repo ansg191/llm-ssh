@@ -126,6 +126,7 @@ final class AppSettings {
         static let biometricsForSudo = "settings.biometricsForSudo"
         static let redactSecrets = "settings.redactSecrets"
         static let agentOnProd = "settings.agentOnProd"
+        static let confirmTaskHosts = "settings.confirmTaskHosts"
     }
 
     static let apiKeyService = "com.anshulg.tern.apikey"
@@ -143,6 +144,8 @@ final class AppSettings {
     var biometricsForSudo: Bool { didSet { defaults.set(biometricsForSudo, forKey: Key.biometricsForSudo) } }
     var redactSecrets: Bool { didSet { defaults.set(redactSecrets, forKey: Key.redactSecrets) } }
     var agentOnProd: Bool { didSet { defaults.set(agentOnProd, forKey: Key.agentOnProd) } }
+    /// Show the hosts Claude picked for a task before it starts.
+    var confirmTaskHosts: Bool { didSet { defaults.set(confirmTaskHosts, forKey: Key.confirmTaskHosts) } }
 
     private(set) var providersWithKeys: Set<LLMProvider> = []
 
@@ -156,6 +159,7 @@ final class AppSettings {
         biometricsForSudo = defaults.object(forKey: Key.biometricsForSudo) as? Bool ?? true
         redactSecrets = defaults.object(forKey: Key.redactSecrets) as? Bool ?? true
         agentOnProd = defaults.object(forKey: Key.agentOnProd) as? Bool ?? false
+        confirmTaskHosts = defaults.object(forKey: Key.confirmTaskHosts) as? Bool ?? false
         for feature in AIFeature.allCases {
             models[feature] = ClaudeModelChoice(rawValue: defaults.string(forKey: feature.defaultsKey) ?? "") ?? .opus5_5
         }

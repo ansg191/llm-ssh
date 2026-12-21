@@ -102,8 +102,7 @@ final class AssistantSession {
     @ObservationIgnored private var usesOnDeviceModel = false
     /// Which backend the current session was built for; a change rebuilds it on the next question.
     @ObservationIgnored private var sessionBackend: String?
-    /// Safety-check answers, by model and command, so repeats don't ask again.
-    @ObservationIgnored private var safetyVerdicts: [String: SafetyVerdict] = [:]
+    @ObservationIgnored private let safety: SafetyChecker
     /// Streaming state: the reply row being filled, and how much of this turn's text earlier rows already show.
     @ObservationIgnored private var replyID: UUID?
     @ObservationIgnored private var turnText = ""
@@ -113,6 +112,7 @@ final class AssistantSession {
         self.host = AssistantHost(host)
         self.shell = shell
         self.settings = settings
+        safety = SafetyChecker(settings: settings)
     }
 
     /// The latest question and everything that answered it.
@@ -146,12 +146,7 @@ final class AssistantSession {
     }
 
     /// Whether the user can pick a Claude model right now (a Claude provider is set up).
-    var canChooseModel: Bool {
-        switch settings.provider {
-        case .anthropic: settings.hasAPIKey(for: .anthropic)
-        case .custom: !settings.customEndpoint.isEmpty
-        }
-    }
+    var canChooseModel: Bool { AIBackend.hasClaude(settings) }
 
     /// The assistant's Claude model. Changing it mid-conversation keeps the conversation.
     var claudeModel: ClaudeModelChoice {
@@ -368,32 +363,12 @@ final class AssistantSession {
         return session
     }
 
-    /// The model the settings point at: Claude when a provider is set up, else the on-device model.
     private func backendModel(for feature: AIFeature) throws -> (model: any LanguageModel, onDevice: Bool) {
-        if let claude = try makeClaudeModel(settings.model(for: feature)) { return (claude, false) }
-        if settings.offlineFallback == .onDevice, SystemLanguageModel.default.isAvailable {
-            return (SystemLanguageModel.default, true)
-        }
-        throw AssistantError.notConfigured
+        try AIBackend.model(for: feature, settings: settings)
     }
 
     private func makeClaudeModel(_ choice: ClaudeModelChoice) throws -> ClaudeLanguageModel? {
-        let key = (try Keychain.get(service: AppSettings.apiKeyService, account: settings.provider.rawValue))
-            .flatMap { String(data: $0, encoding: .utf8) }?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        switch settings.provider {
-        case .anthropic:
-            guard let key, !key.isEmpty else { return nil }
-            return ClaudeLanguageModel(name: choice.model, auth: .apiKey(key), fallbacks: choice.fallbacks)
-        case .custom:
-            let endpoint = settings.customEndpoint.trimmingCharacters(in: .whitespaces)
-            guard !endpoint.isEmpty else { return nil }
-            guard let url = URL(string: endpoint), url.scheme == "https", url.host() != nil else {
-                throw AssistantError.badEndpoint
-            }
-            let headers = key.map { $0.isEmpty ? [:] : ["x-api-key": $0] } ?? [:]
-            return ClaudeLanguageModel(name: choice.model, auth: .proxied(headers: headers), baseURL: url)
-        }
+        try AIBackend.claudeModel(choice, settings: settings)
     }
 
     private static func instructions(for host: AssistantHost) -> String {
@@ -404,25 +379,7 @@ final class AssistantSession {
     }
 
     private func describe(_ error: Error) -> String {
-        if let error = error as? AssistantError { return error.localizedDescription }
-        if case ClaudeError.missingCredential = error { return "Claude needs an API key. Add one in Keys → AI provider." }
-        if let error = error as? LanguageModelError {
-            switch error {
-            case .rateLimited: return "The model is rate limited right now. Try again in a minute."
-            case .contextSizeExceeded: return "This conversation is too long for the model. Start a new one."
-            case .refusal: return "The model declined to help with that."
-            case .guardrailViolation: return "The on-device model's safety rules blocked this. An Anthropic API key gives better results."
-            case .timeout: return "The model took too long to answer. Try again."
-            default: return error.localizedDescription
-            }
-        }
-        if let error = error as? URLError {
-            switch error.code {
-            case .notConnectedToInternet, .networkConnectionLost: return "No internet connection."
-            default: return error.localizedDescription
-            }
-        }
-        return error.localizedDescription
+        AIBackend.describe(error)
     }
 
     // MARK: Tools
@@ -440,71 +397,40 @@ final class AssistantSession {
         return Prompt.readTerminalResult.text(String(lines), body)
     }
 
-    /// Commands the safety-check model may judge. Very long ones always go to the user.
-    nonisolated static func mayAskSafetyModel(_ command: String) -> Bool {
-        command.count <= 2_000
-    }
-
-    /// Asks the safety-check model whether the command can run without the user, given what the
-    /// user asked for. It sees the user's messages, earlier commands (no output, which could carry
-    /// injected instructions), the assistant's stated purpose and the command. Claude only: the
-    /// on-device model isn't reliable enough to approve commands. Nil when no Claude provider is
-    /// set up or the check fails, so the user decides.
+    /// Asks the safety-check model about a command, with the conversation as context.
     private func safetyVerdict(for proposal: CommandProposal) async -> SafetyVerdict? {
         var requests: [String] = []
         var earlier: [String] = []
         for item in items {
             switch item {
             case .user(_, let text):
-                requests.append("- " + String(text.prefix(1_000)))
+                requests.append(text)
             case .command(let other) where other !== proposal:
                 switch other.state {
-                case .finished: earlier.append("- ran: " + other.command)
-                case .rejected: earlier.append("- the user rejected: " + other.command)
-                case .typedInTerminal: earlier.append("- typed into the user's terminal for them to run: " + other.command)
+                case .finished: earlier.append("ran: " + other.command)
+                case .rejected: earlier.append("the user rejected: " + other.command)
+                case .typedInTerminal: earlier.append("typed into the user's terminal for them to run: " + other.command)
                 default: break
                 }
             default:
                 break
             }
         }
-        let none = Prompt.safetyCheckNone.text()
-        let request = Prompt.safetyCheckRequest.text(
-            host.os,
-            (host.isProd ? Prompt.safetyCheckProdNote : Prompt.safetyCheckNotProdNote).text(),
-            requests.suffix(8).joined(separator: "\n").nilIfEmpty ?? none,
-            earlier.suffix(10).joined(separator: "\n").nilIfEmpty ?? none,
-            proposal.purpose.nilIfEmpty ?? none,
-            proposal.command
-        )
-        let choice = settings.model(for: .safetyCheck)
-        let key = "\(choice.rawValue)|\(request)"
-        if let cached = safetyVerdicts[key] { return cached }
-        guard let model = try? makeClaudeModel(choice) else { return nil }
-        let session = LanguageModelSession(model: model, instructions: Prompt.safetyCheckInstructions.text())
-        do {
-            let verdict = try await session.respond(to: request, generating: SafetyVerdict.self).content
-            safetyVerdicts[key] = verdict
-            return verdict
-        } catch {
-            return nil
-        }
+        return await safety.verdict(for: SafetyChecker.Request(
+            os: host.os, isProd: host.isProd, userMessages: requests, earlierCommands: earlier,
+            purpose: proposal.purpose, command: proposal.command
+        ))
     }
-
-    static let defaultTimeLimit = 300
-    static let timeLimitRange = 5...3600
 
     fileprivate func runCommand(_ raw: String, purpose: String, timeoutSeconds: Int?) async -> String {
         let command = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !command.isEmpty else { return Prompt.runCommandNoCommand.text() }
-        // 0 means no limit; anything else is kept within the allowed range.
-        let requested = timeoutSeconds ?? Self.defaultTimeLimit
-        let timeLimit = requested == 0 ? 0 : min(max(requested, Self.timeLimitRange.lowerBound), Self.timeLimitRange.upperBound)
+        let timeLimit = AIBackend.timeLimit(timeoutSeconds)
         closeReply()
         var autoRun = settings.autoRunReadOnly && CommandSafety.isReadOnly(command)
         let biometrics = settings.biometricsForSudo && CommandSafety.needsBiometrics(command)
         let askModel = !autoRun && settings.autoRunReadOnly && settings.modelSafetyCheck
-            && canChooseModel && Self.mayAskSafetyModel(command)
+            && canChooseModel && AIBackend.mayAskSafetyModel(command)
         let proposal = CommandProposal(command: command, purpose: purpose, timeLimit: timeLimit,
                                        autoApproved: autoRun, needsBiometrics: biometrics, checking: askModel)
         items.append(.command(proposal))
@@ -575,7 +501,7 @@ final class AssistantSession {
             proposal.output = result.output
             proposal.outputTruncated = result.truncated
             proposal.state = .finished(exitStatus: result.exitStatus, timedOut: result.timedOut)
-            return Self.report(result, timeLimit: timeLimit, redact: settings.redactSecrets)
+            return AIBackend.report(result, timeLimit: timeLimit, redact: settings.redactSecrets)
         } catch {
             let message = SSHConnection.describe(error).localizedDescription
             proposal.state = .failed(message)
@@ -583,24 +509,6 @@ final class AssistantSession {
         }
     }
 
-    private static func report(_ result: SSHExecResult, timeLimit: Int, redact: Bool) -> String {
-        var output = redact ? SecretRedactor.redact(result.output) : result.output
-        let limit = 12_000
-        if output.count > limit {
-            let omitted = output.count - limit
-            output = String(output.prefix(2_000)) + Prompt.runCommandOutputOmitted.text(String(omitted)) + String(output.suffix(limit - 2_000))
-        }
-        let status: String
-        if result.timedOut {
-            status = Prompt.runCommandTimedOut.text(String(timeLimit))
-        } else if let code = result.exitStatus {
-            status = Prompt.runCommandExitStatus.text(String(code))
-        } else {
-            status = Prompt.runCommandNoExitStatus.text()
-        }
-        let body = output.isEmpty ? Prompt.runCommandNoOutput.text() : Prompt.runCommandOutput.text(output)
-        return Prompt.runCommandResult.text(status, body)
-    }
 }
 
 extension ClaudeModelChoice {
@@ -657,10 +565,6 @@ nonisolated final class AssistantBridge: @unchecked Sendable {
         guard let assistant else { return Prompt.assistantClosed.text() }
         return await assistant.runCommand(command, purpose: purpose, timeoutSeconds: timeoutSeconds)
     }
-}
-
-private extension String {
-    var nilIfEmpty: String? { isEmpty ? nil : self }
 }
 
 @Generable

@@ -11,7 +11,7 @@ struct ContentView: View {
                 HostsView()
             }
             Tab("Tasks", systemImage: "sparkle", value: AppTab.tasks) {
-                AgentTaskView()
+                TasksView()
             }
             Tab("Keys", systemImage: "key", value: AppTab.keys) {
                 KeysView()

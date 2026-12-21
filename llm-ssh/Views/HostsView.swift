@@ -281,9 +281,7 @@ struct HostsView: View {
         }) {
             model.open(host)
         } else {
-            // The agent leaves production hosts out unless the safety rule allows them.
-            let candidates = hosts.filter { settings.agentOnProd || !$0.effectiveIsProd }
-            model.startTask(text, hostNames: candidates.prefix(3).map(\.name))
+            model.startTask(text)
         }
         query = ""
     }
