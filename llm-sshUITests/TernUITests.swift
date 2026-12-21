@@ -40,7 +40,8 @@ struct TernUITests {
     }
 
     private func text(containing fragment: String, in app: XCUIApplication) -> XCUIElement {
-        app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", fragment)).firstMatch
+        // Any element type: iOS 27.0 doesn't expose a form footer as static text, though 27.3 does.
+        app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", fragment)).firstMatch
     }
 
     /// Quits the app so the next test's launch doesn't have to. On slow CI simulators XCUITest
