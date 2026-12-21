@@ -41,7 +41,8 @@ jobs:
       - name: Run tests
         env:
           TERN_TEST_SSH_SERVER: local
-          DESTINATION: platform=iOS Simulator,name=iPhone 18 Pro,OS=27.2
+          # The oldest iOS the app supports.
+          DESTINATION: platform=iOS Simulator,name=iPhone 18 Pro,OS=27.0
         run: >-
           scripts/test.sh ios
           -derivedDataPath build/DerivedData

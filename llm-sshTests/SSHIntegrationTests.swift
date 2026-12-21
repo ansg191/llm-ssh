@@ -8,7 +8,7 @@ import Testing
 
 /// The throwaway SSH server that scripts/test.sh starts (Docker locally, the Mac's own sshd in CI).
 /// Without it these tests skip.
-enum TestServer {
+nonisolated enum TestServer {
     static let host = "127.0.0.1"
     private static let environment = ProcessInfo.processInfo.environment
     static var user: String { environment["TERN_TEST_SSH_USER"] ?? "tern" }
@@ -53,7 +53,7 @@ enum TestServer {
 }
 
 /// Collects values handed to a @Sendable closure.
-private final class Box<Value>: @unchecked Sendable {
+nonisolated private final class Box<Value>: @unchecked Sendable {
     private let lock = NSLock()
     private var stored: [Value] = []
     func append(_ value: Value) { lock.withLock { stored.append(value) } }
