@@ -136,7 +136,7 @@ struct HostKeyPrompt: Identifiable {
     let hostName: String
     let address: String
     let key: PresentedHostKey
-    fileprivate let continuation: CheckedContinuation<Void, Error>
+    let continuation: CheckedContinuation<Void, Error>
 }
 
 /// A server whose key no longer matches the stored one.

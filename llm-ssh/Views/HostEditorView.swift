@@ -22,6 +22,7 @@ struct HostEditorView: View {
     @State private var group: HostGroupRecord?
     @State private var identity: IdentityRecord?
     @State private var confirmDelete = false
+    @State private var tester = HostTester()
 
     init(target: HostEditorTarget) {
         self.target = target
@@ -120,6 +121,29 @@ struct HostEditorView: View {
                 }
 
                 Section {
+                    Button(action: runTest) {
+                        HStack {
+                            Text("Test connection")
+                            Spacer()
+                            switch tester.state {
+                            case .testing: ProgressView().controlSize(.small)
+                            case .succeeded: Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.success)
+                            case .failed: Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.danger)
+                            case .idle: EmptyView()
+                            }
+                        }
+                    }
+                    .disabled(trimmedHostname.isEmpty || tester.isTesting)
+                } footer: {
+                    switch tester.state {
+                    case .idle: Text("Signs in with these settings and fills in the OS and version.")
+                    case .testing(let step): Text(step)
+                    case .succeeded(let message): Text(message).foregroundStyle(Theme.success)
+                    case .failed(let message): Text(message).foregroundStyle(Theme.danger)
+                    }
+                }
+
+                Section {
                     Picker("OS", selection: $osFamily) {
                         ForEach(OSFamily.allCases) { family in
                             Text(family.displayName).tag(family)
@@ -168,6 +192,13 @@ struct HostEditorView: View {
                     Button("Save", action: save).disabled(!canSave)
                 }
             }
+            .sheet(item: $tester.hostKeyPrompt, onDismiss: {
+                tester.answerHostKeyPrompt(trust: false)
+            }) { prompt in
+                HostKeyPromptView(prompt: prompt) { trust in
+                    tester.answerHostKeyPrompt(trust: trust)
+                }
+            }
             .confirmationDialog("Delete \(existing?.name ?? "host")?", isPresented: $confirmDelete, titleVisibility: .visible) {
                 Button("Delete host", role: .destructive) {
                     if let existing {
@@ -180,6 +211,21 @@ struct HostEditorView: View {
             }
         }
         .editorSheetStyle()
+    }
+
+    private func runTest() {
+        let settings = HostTester.Settings(
+            name: trimmedName,
+            hostname: trimmedHostname,
+            port: port,
+            user: user.trimmingCharacters(in: .whitespaces),
+            proxyJump: proxyJump.trimmingCharacters(in: .whitespaces),
+            identity: identity
+        )
+        tester.test(settings, context: context) { detected in
+            osFamily = detected.family
+            osVersion = detected.version
+        }
     }
 
     private func save() {
