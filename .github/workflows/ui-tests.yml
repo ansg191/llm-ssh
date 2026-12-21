@@ -1,12 +1,13 @@
 name: UI tests
 
-# Kept out of CI: on the hosted Mac runners XCUITest flakes, and now and then takes the whole
-# runner down, which would cancel the CI run. A failure here doesn't touch CI's result.
+# Off for now: on the xcode-27 runner image a booted simulator overloads the machine
+# (https://github.com/actions/runner-images/issues/15553), so XCUITest flakes and the runner
+# sometimes dies. Run it by hand from the Actions tab; put the triggers back once that's fixed.
 on:
-  push:
-    branches:
-      - main
-  pull_request:
+  # push:
+  #   branches:
+  #     - main
+  # pull_request:
   workflow_dispatch:
 
 permissions:
