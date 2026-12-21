@@ -12,6 +12,10 @@ struct TernUITests {
         environment["TERN_TEST_SSH_PORT"] != nil && environment["TERN_TEST_SSH_KEY"] != nil
     }
 
+    /// How long to wait for the UI to change. Hosted CI simulators can take 20 s over a single
+    /// XCUITest step; a passing wait returns as soon as the element shows up.
+    private nonisolated static let patience: TimeInterval = 30
+
     private func launch(_ arguments: [String] = [], withTestKey: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-ui-testing"] + arguments
@@ -36,7 +40,7 @@ struct TernUITests {
     }
 
     private func text(containing fragment: String, in app: XCUIApplication) -> XCUIElement {
-        app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", fragment)).firstMatch
+        app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", fragment)).firstMatch
     }
 
     /// Quits the app so the next test's launch doesn't have to. On slow CI simulators XCUITest
@@ -54,13 +58,13 @@ struct TernUITests {
 
     private func openNewHost(in app: XCUIApplication) {
         app.buttons["Add host"].firstMatch.tap()
-        #expect(app.navigationBars["Add host"].waitForExistence(timeout: 5))
+        #expect(app.navigationBars["Add host"].waitForExistence(timeout: Self.patience))
     }
 
     @Test func addsAHostByHand() {
         let app = launch()
         defer { close(app) }
-        #expect(app.staticTexts["No hosts yet"].waitForExistence(timeout: 10))
+        #expect(app.staticTexts["No hosts yet"].waitForExistence(timeout: Self.patience))
         openNewHost(in: app)
 
         let test = app.buttons["Test connection"]
@@ -76,26 +80,26 @@ struct TernUITests {
         #expect(save.isEnabled)
 
         save.tap()
-        #expect(app.staticTexts["box"].waitForExistence(timeout: 5))
+        #expect(app.staticTexts["box"].waitForExistence(timeout: Self.patience))
         #expect(!app.staticTexts["No hosts yet"].exists)
     }
 
     @Test func refusesADuplicateName() {
         let app = launch(["-sample-data"])
         defer { close(app) }
-        #expect(app.staticTexts["web-01"].waitForExistence(timeout: 10))
+        #expect(app.staticTexts["web-01"].waitForExistence(timeout: Self.patience))
         app.buttons["Add"].firstMatch.tap()
         app.buttons["Add host"].firstMatch.tap()
         type("web-01", into: "Name", in: app)
         type("10.0.0.9", into: "Host", in: app)
-        #expect(text(containing: "already called web-01", in: app).waitForExistence(timeout: 3))
+        #expect(text(containing: "already called web-01", in: app).waitForExistence(timeout: Self.patience))
         #expect(!app.buttons["Save"].isEnabled)
     }
 
     @Test func showsTheSampleHosts() {
         let app = launch(["-sample-data"])
         defer { close(app) }
-        #expect(app.staticTexts["web-01"].waitForExistence(timeout: 10))
+        #expect(app.staticTexts["web-01"].waitForExistence(timeout: Self.patience))
         #expect(app.staticTexts["homelab-nas"].exists)
         #expect(app.staticTexts["k8s-cp-01"].exists)
     }
@@ -103,12 +107,12 @@ struct TernUITests {
     @Test func testConnectionNeedsAKey() {
         let app = launch()
         defer { close(app) }
-        #expect(app.staticTexts["No hosts yet"].waitForExistence(timeout: 10))
+        #expect(app.staticTexts["No hosts yet"].waitForExistence(timeout: Self.patience))
         openNewHost(in: app)
         type("127.0.0.1", into: "Host", in: app)
         type("tern", into: "User", in: app)
         app.buttons["Test connection"].tap()
-        #expect(text(containing: "No key to sign in with", in: app).waitForExistence(timeout: 10))
+        #expect(text(containing: "No key to sign in with", in: app).waitForExistence(timeout: Self.patience))
     }
 
     @Test(.enabled(if: TernUITests.serverAvailable, "Run scripts/test.sh to start the test SSH server"))
@@ -118,7 +122,7 @@ struct TernUITests {
         let os = Self.environment["TERN_TEST_SSH_OS"] ?? "Alpine"
         let app = launch(withTestKey: true)
         defer { close(app) }
-        #expect(app.staticTexts["No hosts yet"].waitForExistence(timeout: 10))
+        #expect(app.staticTexts["No hosts yet"].waitForExistence(timeout: Self.patience))
         openNewHost(in: app)
         type("test-server", into: "Name", in: app)
         type("127.0.0.1", into: "Host", in: app)
@@ -146,12 +150,12 @@ struct TernUITests {
         defer { close(app) }
         app.buttons["Keys"].firstMatch.tap()
         let provider = app.buttons.containing(NSPredicate(format: "label BEGINSWITH 'Provider'")).firstMatch
-        #expect(provider.waitForExistence(timeout: 5))
+        #expect(provider.waitForExistence(timeout: Self.patience))
         provider.tap()
         let expected = ["commandBar": "Sonnet 5.5", "assistant": "Opus 5.5", "tasks": "Opus 5.5", "safetyCheck": "Haiku 5.5"]
         for (feature, model) in expected {
             let menu = app.buttons["model.\(feature)"]
-            #expect(menu.waitForExistence(timeout: 5), "\(feature)")
+            #expect(menu.waitForExistence(timeout: Self.patience), "\(feature)")
             #expect(menu.label.contains(model), "\(feature): \(menu.label)")
         }
     }
@@ -160,12 +164,12 @@ struct TernUITests {
         let app = launch()
         defer { close(app) }
         app.buttons["Tasks"].firstMatch.tap()
-        #expect(app.staticTexts["No tasks yet"].waitForExistence(timeout: 5))
+        #expect(app.staticTexts["No tasks yet"].waitForExistence(timeout: Self.patience))
         // The send button only shows once there's something to send.
         #expect(!app.buttons["Start task"].exists)
         let field = app.textViews.firstMatch.exists ? app.textViews.firstMatch : app.textFields.firstMatch
         field.tap()
         field.typeText("check disk space")
-        #expect(app.buttons["Start task"].waitForExistence(timeout: 3))
+        #expect(app.buttons["Start task"].waitForExistence(timeout: Self.patience))
     }
 }
