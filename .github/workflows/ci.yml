@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Tests (iOS simulator)
+    runs-on: xcode-27
+    timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Cache Swift packages
+        uses: actions/cache@v6.1.0
+        with:
+          path: build/SourcePackages
+          key: spm-${{ runner.os }}-${{ hashFiles('llm-ssh.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+
+      - name: Show Xcode and simulators
+        run: |
+          xcodebuild -version
+          xcrun simctl list devices available iPhone
+
+      # Unit, integration and UI tests. macOS runners have no Docker, so the integration and
+      # UI tests sign in to the runner's own sshd (see scripts/test.sh).
+      - name: Run tests
+        env:
+          TERN_TEST_SSH_SERVER: local
+          DESTINATION: platform=iOS Simulator,name=iPhone 18 Pro,OS=27.2
+        run: >-
+          scripts/test.sh ios
+          -derivedDataPath build/DerivedData
+          -clonedSourcePackagesDirPath build/SourcePackages
+          -resultBundlePath build/Tests.xcresult
+
+      - name: Upload test results
+        if: failure()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: test-results
+          path: build/Tests.xcresult
+          retention-days: 7

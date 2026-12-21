@@ -1,13 +1,18 @@
 #!/usr/bin/env bash
 # Runs all of Tern's tests: unit, integration and UI.
 #
-# Starts a throwaway SSH server in Docker (OrbStack) with a fresh P-384 key for the
-# integration and UI tests, and removes it afterwards. Without the server those tests skip.
+# Starts a throwaway SSH server with a fresh P-384 key for the integration and UI tests,
+# and stops it afterwards. Without the server those tests skip.
 #
 #   scripts/test.sh                       # iPhone 17 simulator
 #   scripts/test.sh macos                 # Mac: unit and integration tests (UI tests run on the simulator)
 #   DESTINATION='platform=iOS Simulator,name=iPhone 18 Pro' scripts/test.sh
 #   scripts/test.sh ios -only-testing:llm-sshTests      # extra arguments go to xcodebuild
+#
+# TERN_TEST_SSH_SERVER picks the server:
+#   docker (default)  an Alpine container (TestSupport/sshd); needs Docker (OrbStack)
+#   local             this Mac's own sshd, running as you on 127.0.0.1 and accepting only the
+#                     test key; used in CI, where macOS runners have no Docker
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -19,31 +24,71 @@ case "$target" in
   *) echo "usage: $0 [ios|macos] [xcodebuild arguments]" >&2; exit 2 ;;
 esac
 
+server="${TERN_TEST_SSH_SERVER:-docker}"
 port="${TERN_TEST_SSH_PORT:-2222}"
 name=tern-sshd-test
 work="$(mktemp -d)"
+sshd_pid=""
 cleanup() {
-  docker rm -f "$name" >/dev/null 2>&1 || true
+  if [ -n "$sshd_pid" ]; then kill "$sshd_pid" 2>/dev/null || true; fi
+  if [ "$server" = docker ]; then docker rm -f "$name" >/dev/null 2>&1 || true; fi
   rm -rf "$work"
 }
 trap cleanup EXIT
 
-if ! docker info >/dev/null 2>&1; then
-  echo "Docker isn't running. Start OrbStack (open /Applications/OrbStack.app) and try again." >&2
+ssh-keygen -q -t ecdsa -b 384 -N '' -C tern-tests -f "$work/key"
+
+case "$server" in
+  docker)
+    if ! docker info >/dev/null 2>&1; then
+      echo "Docker isn't running. Start OrbStack (open /Applications/OrbStack.app), or set TERN_TEST_SSH_SERVER=local." >&2
+      exit 1
+    fi
+    docker build -q -t "$name" TestSupport/sshd >/dev/null
+    docker rm -f "$name" >/dev/null 2>&1 || true
+    docker run -d --name "$name" -p "127.0.0.1:$port:22" -e AUTHORIZED_KEYS="$(cat "$work/key.pub")" "$name" >/dev/null
+    user=tern
+    os=Alpine
+    ;;
+  local)
+    ssh-keygen -q -t ecdsa -b 384 -N '' -C tern-tests-host -f "$work/host_key"
+    cp "$work/key.pub" "$work/authorized_keys"
+    chmod 600 "$work/authorized_keys"
+    cat > "$work/sshd_config" <<EOF
+Port $port
+ListenAddress 127.0.0.1
+HostKey $work/host_key
+PidFile $work/sshd.pid
+AllowUsers $(id -un)
+AuthorizedKeysFile $work/authorized_keys
+AuthenticationMethods publickey
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+UsePAM no
+StrictModes no
+EOF
+    /usr/sbin/sshd -D -e -f "$work/sshd_config" 2>"$work/sshd.log" &
+    sshd_pid=$!
+    user="$(id -un)"
+    os=macOS
+    ;;
+  *) echo "TERN_TEST_SSH_SERVER must be docker or local" >&2; exit 2 ;;
+esac
+
+ready=""
+for _ in $(seq 1 50); do
+  if ssh-keyscan -T 1 -p "$port" 127.0.0.1 >/dev/null 2>&1; then ready=1; break; fi
+  sleep 0.2
+done
+if [ -z "$ready" ]; then
+  echo "The test SSH server didn't start on port $port." >&2
+  [ -f "$work/sshd.log" ] && cat "$work/sshd.log" >&2
   exit 1
 fi
 
-ssh-keygen -q -t ecdsa -b 384 -N '' -C tern-tests -f "$work/key"
-docker build -q -t "$name" TestSupport/sshd >/dev/null
-docker rm -f "$name" >/dev/null 2>&1 || true
-docker run -d --name "$name" -p "127.0.0.1:$port:22" -e AUTHORIZED_KEYS="$(cat "$work/key.pub")" "$name" >/dev/null
-
-for _ in $(seq 1 50); do
-  ssh-keyscan -T 1 -p "$port" 127.0.0.1 >/dev/null 2>&1 && break
-  sleep 0.2
-done
-
 # xcodebuild hands TEST_RUNNER_* variables to the tests without the prefix.
 TEST_RUNNER_TERN_TEST_SSH_PORT="$port" \
+TEST_RUNNER_TERN_TEST_SSH_USER="$user" \
+TEST_RUNNER_TERN_TEST_SSH_OS="$os" \
 TEST_RUNNER_TERN_TEST_SSH_KEY="$(base64 < "$work/key" | tr -d '\n')" \
   xcodebuild test -project llm-ssh.xcodeproj -scheme llm-ssh -destination "$destination" ${extra[@]+"${extra[@]}"} "$@"

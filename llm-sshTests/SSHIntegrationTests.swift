@@ -6,11 +6,14 @@ import SwiftData
 import Testing
 @testable import llm_ssh
 
-/// The throwaway SSH server that scripts/test.sh starts in Docker. Without it these tests skip.
+/// The throwaway SSH server that scripts/test.sh starts (Docker locally, the Mac's own sshd in CI).
+/// Without it these tests skip.
 enum TestServer {
     static let host = "127.0.0.1"
-    static let user = "tern"
     private static let environment = ProcessInfo.processInfo.environment
+    static var user: String { environment["TERN_TEST_SSH_USER"] ?? "tern" }
+    /// The OS the server runs, as Tern names it ("Alpine" for the container, "macOS" in CI).
+    static var osName: String { environment["TERN_TEST_SSH_OS"] ?? "Alpine" }
 
     static var port: Int? { environment["TERN_TEST_SSH_PORT"].flatMap(Int.init) }
 
@@ -64,7 +67,7 @@ struct SSHIntegrationTests {
         let connection = try await TestServer.connect()
         defer { connection.close() }
         #expect(KexPolicy.allowed.contains(connection.info.keyExchange))
-        #expect(connection.info.serverBanner.hasPrefix("SSH-2.0-OpenSSH"))
+        #expect(connection.info.serverBanner.hasPrefix("SSH-2.0-"))
 
         let result = try await connection.exec("echo hello; exit 3")
         #expect(result.output.contains("hello"))
@@ -97,7 +100,7 @@ struct SSHIntegrationTests {
         defer { connection.close() }
         let result = try await connection.exec(OSDetector.command)
         let detected = try #require(OSDetector.parse(result.output))
-        #expect(detected.family == .alpine)
+        #expect(detected.family.displayName == TestServer.osName)
         #expect(!detected.version.isEmpty)
     }
 
@@ -237,8 +240,8 @@ struct HostTesterTests {
         var prompts = 0
         let (first, detected) = try await run(settings(), in: context, prompts: &prompts)
         guard case .succeeded(let message) = first else { Issue.record("Expected success, got \(first)"); return }
-        #expect(message.contains("Found Alpine"))
-        #expect(detected?.family == .alpine)
+        #expect(message.contains("Found \(TestServer.osName)"))
+        #expect(detected?.family.displayName == TestServer.osName)
         #expect(prompts == 1)
         #expect(try context.fetchCount(FetchDescriptor<KnownHostRecord>()) == 1)
 

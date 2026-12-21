@@ -99,13 +99,15 @@ struct TernUITests {
     @Test(.enabled(if: TernUITests.serverAvailable, "Run scripts/test.sh to start the test SSH server"))
     func testConnectionFillsInTheOS() throws {
         let port = try #require(Self.environment["TERN_TEST_SSH_PORT"])
+        let user = Self.environment["TERN_TEST_SSH_USER"] ?? "tern"
+        let os = Self.environment["TERN_TEST_SSH_OS"] ?? "Alpine"
         let app = launch(withTestKey: true)
         defer { app.terminate() }
         #expect(app.staticTexts["No hosts yet"].waitForExistence(timeout: 10))
         openNewHost(in: app)
-        type("docker", into: "Name", in: app)
+        type("test-server", into: "Name", in: app)
         type("127.0.0.1", into: "Host", in: app)
-        type("tern", into: "User", in: app)
+        type(user, into: "User", in: app)
         // Put the cursor after the default "22", clear it, then type the test port.
         let portField = app.textFields["Port"]
         portField.tap()
@@ -119,9 +121,9 @@ struct TernUITests {
         #expect(app.staticTexts["Trust this server?"].exists)
         trust.tap()
 
-        #expect(text(containing: "Found Alpine", in: app).waitForExistence(timeout: 20), "Screen: \(screenText(app))")
-        #expect(app.buttons.containing(NSPredicate(format: "label CONTAINS 'Alpine'")).firstMatch.exists
-            || app.staticTexts["Alpine"].exists)
+        #expect(text(containing: "Found \(os)", in: app).waitForExistence(timeout: 20), "Screen: \(screenText(app))")
+        #expect(app.buttons.containing(NSPredicate(format: "label CONTAINS %@", os)).firstMatch.exists
+            || app.staticTexts[os].exists)
     }
 
     @Test func showsEachFeaturesDefaultModel() {
