@@ -31,6 +31,9 @@ jobs:
           path: build/SourcePackages
           key: spm-${{ runner.os }}-${{ hashFiles('llm-ssh.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
 
+      - name: Download Metal toolchain
+        run: xcodebuild -downloadComponent MetalToolchain
+
       - name: Show Xcode and simulators
         run: |
           xcodebuild -version
