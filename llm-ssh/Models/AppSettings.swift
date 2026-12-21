@@ -91,6 +91,15 @@ enum AIFeature: String, CaseIterable, Identifiable {
         }
     }
 
+    /// The model a feature uses until the user picks one.
+    var defaultModel: ClaudeModelChoice {
+        switch self {
+        case .commandBar: .sonnet5_5
+        case .assistant, .tasks: .opus5_5
+        case .safetyCheck: .haiku5_5
+        }
+    }
+
     fileprivate var defaultsKey: String {
         switch self {
         // The assistant keeps the key the single model setting used, so that choice carries over.
@@ -161,7 +170,7 @@ final class AppSettings {
         agentOnProd = defaults.object(forKey: Key.agentOnProd) as? Bool ?? false
         confirmTaskHosts = defaults.object(forKey: Key.confirmTaskHosts) as? Bool ?? false
         for feature in AIFeature.allCases {
-            models[feature] = ClaudeModelChoice(rawValue: defaults.string(forKey: feature.defaultsKey) ?? "") ?? .opus5_5
+            models[feature] = ClaudeModelChoice(rawValue: defaults.string(forKey: feature.defaultsKey) ?? "") ?? feature.defaultModel
         }
         for provider in LLMProvider.allCases
         where (try? Keychain.get(service: Self.apiKeyService, account: provider.rawValue)) != nil {
@@ -170,7 +179,7 @@ final class AppSettings {
     }
 
     func model(for feature: AIFeature) -> ClaudeModelChoice {
-        models[feature] ?? .opus5_5
+        models[feature] ?? feature.defaultModel
     }
 
     func setModel(_ model: ClaudeModelChoice, for feature: AIFeature) {
