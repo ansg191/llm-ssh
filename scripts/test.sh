@@ -8,6 +8,7 @@
 #   scripts/test.sh macos                 # Mac: unit and integration tests (UI tests run on the simulator)
 #   DESTINATION='platform=iOS Simulator,name=iPhone 18 Pro' scripts/test.sh
 #   scripts/test.sh ios -only-testing:llm-sshTests      # extra arguments go to xcodebuild
+#   XCTESTRUN=path/to/x.xctestrun scripts/test.sh ...   # tests an earlier build-for-testing
 #
 # TERN_TEST_SSH_SERVER picks the server:
 #   docker (default)  an Alpine container (TestSupport/sshd); needs Docker (OrbStack)
@@ -86,9 +87,15 @@ if [ -z "$ready" ]; then
   exit 1
 fi
 
+if [ -n "${XCTESTRUN:-}" ]; then
+  action=(test-without-building -xctestrun "$XCTESTRUN")
+else
+  action=(test -project llm-ssh.xcodeproj -scheme llm-ssh)
+fi
+
 # xcodebuild hands TEST_RUNNER_* variables to the tests without the prefix.
 TEST_RUNNER_TERN_TEST_SSH_PORT="$port" \
 TEST_RUNNER_TERN_TEST_SSH_USER="$user" \
 TEST_RUNNER_TERN_TEST_SSH_OS="$os" \
 TEST_RUNNER_TERN_TEST_SSH_KEY="$(base64 < "$work/key" | tr -d '\n')" \
-  xcodebuild test -project llm-ssh.xcodeproj -scheme llm-ssh -destination "$destination" ${extra[@]+"${extra[@]}"} "$@"
+  xcodebuild "${action[@]}" -destination "$destination" ${extra[@]+"${extra[@]}"} "$@"

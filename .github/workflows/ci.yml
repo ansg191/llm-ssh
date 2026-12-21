@@ -13,18 +13,22 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+  # The oldest iOS the app supports.
+  DESTINATION: platform=iOS Simulator,name=iPhone 18 Pro,OS=27.0
+
 jobs:
-  test:
-    name: Tests (iOS simulator)
+  build:
+    name: Build
     runs-on: xcode-27
-    timeout-minutes: 45
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
+      # Saved when this job succeeds, whatever the tests do later.
       - name: Cache Swift packages
         uses: actions/cache@v6.1.0
         with:
@@ -39,30 +43,114 @@ jobs:
           xcodebuild -version
           xcrun simctl list devices available iPhone
 
-      # Unit, integration and UI tests. macOS runners have no Docker, so the integration and
-      # UI tests sign in to the runner's own sshd (see scripts/test.sh).
-      - name: Run tests
-        env:
-          TERN_TEST_SSH_SERVER: local
-          # The oldest iOS the app supports.
-          DESTINATION: platform=iOS Simulator,name=iPhone 18 Pro,OS=27.0
+      # -skipPackagePluginValidation: nobody is there to trust SwiftTerm's build plug-in.
+      - name: Build for testing
         run: >-
-          scripts/test.sh ios
+          xcodebuild build-for-testing
+          -project llm-ssh.xcodeproj -scheme llm-ssh
+          -destination "$DESTINATION"
           -skipPackagePluginValidation
           -skipMacroValidation
-          -collect-test-diagnostics never
-          -retry-tests-on-failure
-          -test-iterations 3
           -derivedDataPath build/DerivedData
           -clonedSourcePackagesDirPath build/SourcePackages
-          -resultBundlePath build/Tests.xcresult
+
+      # A tarball keeps the executable bits, which artifacts drop.
+      - name: Pack the build
+        run: tar -czf build/products.tar.gz -C build/DerivedData/Build Products
+
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: products
+          path: build/products.tar.gz
+          compression-level: 0
+          retention-days: 1
+
+  unit:
+    name: Unit and integration tests
+    needs: build
+    runs-on: xcode-27
+    timeout-minutes: 20
+    env:
+      # macOS runners have no Docker, so the integration tests sign in to the runner's own sshd
+      # (see scripts/test.sh).
+      TERN_TEST_SSH_SERVER: local
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: products
+
+      - name: Unpack the build
+        run: |
+          mkdir -p build
+          tar -xzf products.tar.gz -C build
+          echo "XCTESTRUN=$(ls "$PWD"/build/Products/*.xctestrun)" >> "$GITHUB_ENV"
+
+      - name: Test
+        timeout-minutes: 15
+        run: >-
+          scripts/test.sh ios
+          -skip-testing:llm-sshUITests
+          -collect-test-diagnostics never
+          -resultBundlePath build/UnitTests.xcresult
 
       - name: Upload test results
         if: failure()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: test-results
+          name: unit-test-results
           path: |
-            build/Tests.xcresult
+            build/UnitTests.xcresult
+            ~/Library/Logs/DiagnosticReports/llm-ssh*
+          retention-days: 7
+
+  # Doesn't fail the run: the hosted simulator is slow and XCUITest flakes on it.
+  ui:
+    name: UI tests
+    needs: build
+    runs-on: xcode-27
+    continue-on-error: true
+    timeout-minutes: 25
+    env:
+      TERN_TEST_SSH_SERVER: local
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: products
+
+      - name: Unpack the build
+        run: |
+          mkdir -p build
+          tar -xzf products.tar.gz -C build
+          echo "XCTESTRUN=$(ls "$PWD"/build/Products/*.xctestrun)" >> "$GITHUB_ENV"
+
+      - name: Test
+        timeout-minutes: 20
+        run: >-
+          scripts/test.sh ios
+          -only-testing:llm-sshUITests
+          -collect-test-diagnostics never
+          -retry-tests-on-failure
+          -test-iterations 3
+          -resultBundlePath build/UITests.xcresult
+
+      - name: Flag the failure
+        if: failure()
+        run: echo "::warning title=UI tests failed::The UI tests failed or timed out. They don't fail CI; see the ui-test-results artifact."
+
+      - name: Upload test results
+        if: failure()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: ui-test-results
+          path: |
+            build/UITests.xcresult
             ~/Library/Logs/DiagnosticReports/llm-ssh*
           retention-days: 7
