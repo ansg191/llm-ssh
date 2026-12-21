@@ -50,6 +50,7 @@ jobs:
           scripts/test.sh ios
           -skipPackagePluginValidation
           -skipMacroValidation
+          -collect-test-diagnostics never
           -derivedDataPath build/DerivedData
           -clonedSourcePackagesDirPath build/SourcePackages
           -resultBundlePath build/Tests.xcresult
@@ -59,5 +60,7 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         with:
           name: test-results
-          path: build/Tests.xcresult
+          path: |
+            build/Tests.xcresult
+            ~/Library/Logs/DiagnosticReports/llm-ssh*
           retention-days: 7

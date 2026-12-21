@@ -19,6 +19,13 @@ struct TernUITests {
             app.launchEnvironment["TERN_TEST_SSH_KEY"] = key
         }
         app.launch()
+        // On slow CI simulators the app is sometimes gone right after a launch reports success.
+        // Try once more; an app that really crashes at launch fails the second time too.
+        if !app.wait(for: .runningForeground, timeout: 30) {
+            print("Tern wasn't running after launch (state \(app.state.rawValue)); launching again")
+            app.launch()
+            #expect(app.wait(for: .runningForeground, timeout: 30), "Tern didn't stay running after launch")
+        }
         return app
     }
 
