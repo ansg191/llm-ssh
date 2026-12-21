@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="1024" height="1024" role="img" aria-label="App icon">
+<defs>
+<clipPath id="xcp"><rect x="0" y="0" width="512" height="512" rx="114"></rect></clipPath>
+<radialGradient id="xbg" cx="50%" cy="50%" r="72%">
+<stop offset="0" stop-color="#12305c"></stop>
+<stop offset="0.42" stop-color="#081529"></stop>
+<stop offset="1" stop-color="#02050b"></stop>
+</radialGradient>
+<radialGradient id="xbloom" cx="50%" cy="50%" r="50%">
+<stop offset="0" stop-color="#5b8fe0" stop-opacity="0.55"></stop>
+<stop offset="1" stop-color="#5b8fe0" stop-opacity="0"></stop>
+</radialGradient>
+<filter id="xwide" filterUnits="userSpaceOnUse" x="0" y="0" width="512" height="512"><feGaussianBlur stdDeviation="14"></feGaussianBlur></filter>
+<filter id="xmid" filterUnits="userSpaceOnUse" x="0" y="0" width="512" height="512"><feGaussianBlur stdDeviation="3.5"></feGaussianBlur></filter>
+<filter id="xfuzz" filterUnits="userSpaceOnUse" x="0" y="0" width="512" height="512"><feTurbulence type="fractalNoise" baseFrequency="0.011" numOctaves="2" seed="11" result="n"></feTurbulence><feColorMatrix in="n" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  1.6 0 0 0 0.15" result="m"></feColorMatrix><feComposite in="SourceGraphic" in2="m" operator="in" result="lit"></feComposite><feGaussianBlur in="lit" stdDeviation="26" result="bloom"></feGaussianBlur><feComponentTransfer in="bloom" result="bloom2"><feFuncA type="linear" slope="0.5"></feFuncA></feComponentTransfer><feMerge><feMergeNode in="bloom2"></feMergeNode><feMergeNode in="lit"></feMergeNode></feMerge></filter>
+<radialGradient id="xflareG" cx="50%" cy="50%" r="50%">
+<stop offset="0" stop-color="#ffffff" stop-opacity="0.95"></stop>
+<stop offset="0.18" stop-color="#d6e6ff" stop-opacity="0.7"></stop>
+<stop offset="0.5" stop-color="#5b92ff" stop-opacity="0.22"></stop>
+<stop offset="1" stop-color="#2f6bff" stop-opacity="0"></stop>
+</radialGradient>
+<radialGradient id="xrayG" cx="50%" cy="50%" r="50%">
+<stop offset="0" stop-color="#ffffff" stop-opacity="1"></stop>
+<stop offset="0.35" stop-color="#cfe1ff" stop-opacity="0.55"></stop>
+<stop offset="1" stop-color="#6fa3ff" stop-opacity="0"></stop>
+</radialGradient>
+<ellipse id="xray" rx="62" ry="3.2" fill="url(#xrayG)"></ellipse>
+<g id="xflare">
+<circle r="46" fill="url(#xflareG)"></circle>
+<circle r="15" fill="#ffffff" opacity="0.55" filter="url(#xmid)"></circle>
+<circle r="6" fill="#ffffff"></circle>
+</g>
+<g id="xartA">
+<circle cx="256" cy="256" r="150"></circle>
+<path d="M162 162 L256 256 L162 350"></path>
+<path d="M282 344 L377 344"></path>
+<path d="M62 62 L140 140"></path>
+</g>
+<g id="xartL">
+<circle cx="256" cy="256" r="150"></circle>
+<path d="M256 106 L148 256 L364 256 Z"></path>
+<path d="M106 256 L362 256"></path>
+<path d="M62 62 L140 140"></path>
+</g>
+<g id="xartB">
+<circle cx="256" cy="256" r="150"></circle>
+<path d="M256 106 L148 256 L364 256 Z"></path>
+<path d="M30 256 L406 256"></path>
+<path d="M88 74 L426 438"></path>
+</g>
+</defs>
+
+
+<g>
+<rect width="512" height="512" fill="url(#xbg)"></rect>
+<g transform="translate(256 256) scale(0.86) translate(-256 -256)">
+<g fill="none">
+<circle cx="256" cy="256" r="236" stroke="#16304f" stroke-width="10"></circle>
+<circle cx="256" cy="256" r="216" stroke="#0e2240" stroke-width="3"></circle>
+<circle cx="256" cy="256" r="198" stroke="#1b3b64" stroke-width="2"></circle>
+<circle cx="256" cy="256" r="178" stroke="#0f2546" stroke-width="12"></circle>
+<circle cx="256" cy="256" r="122" stroke="#1c3e6b" stroke-width="2" opacity="0.8"></circle>
+<circle cx="256" cy="256" r="96" stroke="#11294b" stroke-width="9"></circle>
+<circle cx="256" cy="256" r="66" stroke="#20487e" stroke-width="2"></circle>
+<circle cx="256" cy="256" r="38" stroke="#2b5a9c" stroke-width="3" opacity="0.7"></circle>
+</g>
+<circle cx="256" cy="256" r="70" fill="url(#xbloom)"></circle>
+<g fill="#0a1628" stroke="#21406a" stroke-width="2">
+<rect x="238" y="16" width="36" height="22" rx="4"></rect>
+<rect x="474" y="238" width="22" height="36" rx="4"></rect>
+<rect x="16" y="238" width="22" height="36" rx="4"></rect>
+</g>
+<g filter="url(#xfuzz)">
+<g fill="none" stroke-linecap="round" stroke-linejoin="round">
+<g stroke="#2f6bff" stroke-width="24" opacity="0.6" filter="url(#xwide)"><use href="#xartA"></use></g>
+<g stroke="#8fbaff" stroke-width="11" opacity="0.9" filter="url(#xmid)"><use href="#xartA"></use></g>
+<g stroke="#f4f9ff" stroke-width="5"><use href="#xartA"></use></g>
+</g>
+
+</g>
+
+<use href="#xflare" transform="translate(256 256) scale(1.3)"></use>
+<use href="#xflare" transform="translate(150 150) scale(0.95)"></use>
+<use href="#xflare" transform="translate(377 344) scale(0.75)"></use>
+
+
+
+</g>
+</g>
+
+
+
+
+
+</svg>

@@ -102,7 +102,7 @@ extension View {
     /// Root screens draw their own large header, so the system bar is hidden there.
     @ViewBuilder
     func hideNavigationBar() -> some View {
-        #if os(iOS) || os(visionOS)
+        #if os(iOS)
         toolbar(.hidden, for: .navigationBar)
         #else
         self
@@ -111,7 +111,7 @@ extension View {
 
     @ViewBuilder
     func plainTextInput() -> some View {
-        #if os(iOS) || os(visionOS)
+        #if os(iOS)
         textInputAutocapitalization(.never).autocorrectionDisabled()
         #else
         autocorrectionDisabled()

@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="1024" height="1024" role="img" aria-label="App icon">
+<defs>
+<clipPath id="xcp"><rect x="0" y="0" width="512" height="512" rx="114"></rect></clipPath>
+<radialGradient id="xbg" cx="50%" cy="50%" r="72%">
+<stop offset="0" stop-color="#12305c"></stop>
+<stop offset="0.42" stop-color="#081529"></stop>
+<stop offset="1" stop-color="#02050b"></stop>
+</radialGradient>
+<radialGradient id="xbloom" cx="50%" cy="50%" r="50%">
+<stop offset="0" stop-color="#5b8fe0" stop-opacity="0.55"></stop>
+<stop offset="1" stop-color="#5b8fe0" stop-opacity="0"></stop>
+</radialGradient>
+<filter id="xwide" filterUnits="userSpaceOnUse" x="0" y="0" width="512" height="512"><feGaussianBlur stdDeviation="14"></feGaussianBlur></filter>
+<filter id="xmid" filterUnits="userSpaceOnUse" x="0" y="0" width="512" height="512"><feGaussianBlur stdDeviation="3.5"></feGaussianBlur></filter>
+<filter id="xfuzz" filterUnits="userSpaceOnUse" x="0" y="0" width="512" height="512"><feTurbulence type="fractalNoise" baseFrequency="0.011" numOctaves="2" seed="11" result="n"></feTurbulence><feColorMatrix in="n" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  1.6 0 0 0 0.15" result="m"></feColorMatrix><feComposite in="SourceGraphic" in2="m" operator="in" result="lit"></feComposite><feGaussianBlur in="lit" stdDeviation="26" result="bloom"></feGaussianBlur><feComponentTransfer in="bloom" result="bloom2"><feFuncA type="linear" slope="0.5"></feFuncA></feComponentTransfer><feMerge><feMergeNode in="bloom2"></feMergeNode><feMergeNode in="lit"></feMergeNode></feMerge></filter>
+<radialGradient id="xflareG" cx="50%" cy="50%" r="50%">
+<stop offset="0" stop-color="#ffffff" stop-opacity="0.95"></stop>
+<stop offset="0.18" stop-color="#d6e6ff" stop-opacity="0.7"></stop>
+<stop offset="0.5" stop-color="#5b92ff" stop-opacity="0.22"></stop>
+<stop offset="1" stop-color="#2f6bff" stop-opacity="0"></stop>
+</radialGradient>
+<radialGradient id="xrayG" cx="50%" cy="50%" r="50%">
+<stop offset="0" stop-color="#ffffff" stop-opacity="1"></stop>
+<stop offset="0.35" stop-color="#cfe1ff" stop-opacity="0.55"></stop>
+<stop offset="1" stop-color="#6fa3ff" stop-opacity="0"></stop>
+</radialGradient>
+<ellipse id="xray" rx="62" ry="3.2" fill="url(#xrayG)"></ellipse>
+<g id="xflare">
+<circle r="46" fill="url(#xflareG)"></circle>
+<circle r="15" fill="#ffffff" opacity="0.55" filter="url(#xmid)"></circle>
+<circle r="6" fill="#ffffff"></circle>
+</g>
+<g id="xartA">
+<circle cx="256" cy="256" r="150"></circle>
+<path d="M162 162 L256 256 L162 350"></path>
+<path d="M282 344 L377 344"></path>
+<path d="M62 62 L140 140"></path>
+</g>
+<g id="xartL">
+<circle cx="256" cy="256" r="150"></circle>
+<path d="M256 106 L148 256 L364 256 Z"></path>
+<path d="M106 256 L362 256"></path>
+<path d="M62 62 L140 140"></path>
+</g>
+<g id="xartB">
+<circle cx="256" cy="256" r="150"></circle>
+<path d="M256 106 L148 256 L364 256 Z"></path>
+<path d="M30 256 L406 256"></path>
+<path d="M88 74 L426 438"></path>
+</g>
+</defs>
+
+
+
+
+
+
+<g>
+<rect width="512" height="512" fill="#e8f0fc"></rect>
+<g fill="none" stroke="#0b1f42" stroke-linecap="round" stroke-linejoin="round">
+<circle cx="256" cy="256" r="158" stroke-width="30"></circle>
+<path d="M172 172 L256 256 L172 340" stroke-width="36"></path>
+<path d="M286 340 L388 340" stroke-width="36"></path>
+</g>
+</g>
+
+</svg>
