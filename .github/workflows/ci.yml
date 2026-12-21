@@ -15,7 +15,9 @@ concurrency:
 
 env:
   DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
-  # The oldest iOS the app supports.
+  # The oldest iOS the app supports. Keep the three in step.
+  SIMULATOR: iPhone 18 Pro
+  SIMULATOR_OS: "27.0"
   DESTINATION: platform=iOS Simulator,name=iPhone 18 Pro,OS=27.0
 
 jobs:
@@ -89,6 +91,16 @@ jobs:
           tar -xzf products.tar.gz -C build
           echo "XCTESTRUN=$(ls "$PWD"/build/Products/*.xctestrun)" >> "$GITHUB_ENV"
 
+      # Booting first lets the simulator finish its startup work before the tests time anything.
+      - name: Boot the simulator
+        run: |
+          udid=$(xcrun simctl list devices available --json |
+            jq -r --arg runtime "com.apple.CoreSimulator.SimRuntime.iOS-${SIMULATOR_OS//./-}" --arg name "$SIMULATOR" \
+              '.devices[$runtime][]? | select(.name == $name) | .udid' | head -n 1)
+          [ -n "$udid" ] || { echo "No $SIMULATOR simulator with iOS $SIMULATOR_OS" >&2; exit 1; }
+          xcrun simctl bootstatus "$udid" -b
+          echo "DESTINATION=id=$udid" >> "$GITHUB_ENV"
+
       - name: Test
         timeout-minutes: 15
         run: >-
@@ -130,6 +142,16 @@ jobs:
           mkdir -p build
           tar -xzf products.tar.gz -C build
           echo "XCTESTRUN=$(ls "$PWD"/build/Products/*.xctestrun)" >> "$GITHUB_ENV"
+
+      # Booting first lets the simulator finish its startup work before the tests time anything.
+      - name: Boot the simulator
+        run: |
+          udid=$(xcrun simctl list devices available --json |
+            jq -r --arg runtime "com.apple.CoreSimulator.SimRuntime.iOS-${SIMULATOR_OS//./-}" --arg name "$SIMULATOR" \
+              '.devices[$runtime][]? | select(.name == $name) | .udid' | head -n 1)
+          [ -n "$udid" ] || { echo "No $SIMULATOR simulator with iOS $SIMULATOR_OS" >&2; exit 1; }
+          xcrun simctl bootstatus "$udid" -b
+          echo "DESTINATION=id=$udid" >> "$GITHUB_ENV"
 
       - name: Test
         timeout-minutes: 20
