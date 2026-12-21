@@ -45,6 +45,8 @@ jobs:
           DESTINATION: platform=iOS Simulator,name=iPhone 18 Pro,OS=27.0
         run: >-
           scripts/test.sh ios
+          -skipPackagePluginValidation
+          -skipMacroValidation
           -derivedDataPath build/DerivedData
           -clonedSourcePackagesDirPath build/SourcePackages
           -resultBundlePath build/Tests.xcresult
