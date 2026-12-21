@@ -1,0 +1,154 @@
+import Foundation
+import Testing
+import XCUIAutomation
+
+/// Drives the app through its main screens. Each launch starts with an empty in-memory database
+/// and fresh settings (see UITesting.swift in the app).
+@MainActor
+@Suite(.serialized)
+struct TernUITests {
+    private nonisolated static let environment = ProcessInfo.processInfo.environment
+    nonisolated static var serverAvailable: Bool {
+        environment["TERN_TEST_SSH_PORT"] != nil && environment["TERN_TEST_SSH_KEY"] != nil
+    }
+
+    private func launch(_ arguments: [String] = [], withTestKey: Bool = false) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-ui-testing"] + arguments
+        if withTestKey, let key = Self.environment["TERN_TEST_SSH_KEY"] {
+            app.launchEnvironment["TERN_TEST_SSH_KEY"] = key
+        }
+        app.launch()
+        return app
+    }
+
+    private func type(_ text: String, into label: String, in app: XCUIApplication) {
+        let field = app.textFields[label]
+        field.tap()
+        field.typeText(text)
+    }
+
+    private func text(containing fragment: String, in app: XCUIApplication) -> XCUIElement {
+        app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", fragment)).firstMatch
+    }
+
+    /// Every visible label, for failure messages.
+    private func screenText(_ app: XCUIApplication) -> String {
+        app.staticTexts.allElementsBoundByIndex.map(\.label).filter { !$0.isEmpty }.joined(separator: " | ")
+    }
+
+    private func openNewHost(in app: XCUIApplication) {
+        app.buttons["Add host"].firstMatch.tap()
+        #expect(app.navigationBars["Add host"].waitForExistence(timeout: 5))
+    }
+
+    @Test func addsAHostByHand() {
+        let app = launch()
+        defer { app.terminate() }
+        #expect(app.staticTexts["No hosts yet"].waitForExistence(timeout: 10))
+        openNewHost(in: app)
+
+        let test = app.buttons["Test connection"]
+        let save = app.buttons["Save"]
+        #expect(test.exists)
+        #expect(!test.isEnabled)
+        #expect(!save.isEnabled)
+
+        type("box", into: "Name", in: app)
+        type("10.0.0.9", into: "Host", in: app)
+        type("ops", into: "User", in: app)
+        #expect(test.isEnabled)
+        #expect(save.isEnabled)
+
+        save.tap()
+        #expect(app.staticTexts["box"].waitForExistence(timeout: 5))
+        #expect(!app.staticTexts["No hosts yet"].exists)
+    }
+
+    @Test func refusesADuplicateName() {
+        let app = launch(["-sample-data"])
+        defer { app.terminate() }
+        #expect(app.staticTexts["web-01"].waitForExistence(timeout: 10))
+        app.buttons["Add"].firstMatch.tap()
+        app.buttons["Add host"].firstMatch.tap()
+        type("web-01", into: "Name", in: app)
+        type("10.0.0.9", into: "Host", in: app)
+        #expect(text(containing: "already called web-01", in: app).waitForExistence(timeout: 3))
+        #expect(!app.buttons["Save"].isEnabled)
+    }
+
+    @Test func showsTheSampleHosts() {
+        let app = launch(["-sample-data"])
+        defer { app.terminate() }
+        #expect(app.staticTexts["web-01"].waitForExistence(timeout: 10))
+        #expect(app.staticTexts["homelab-nas"].exists)
+        #expect(app.staticTexts["k8s-cp-01"].exists)
+    }
+
+    @Test func testConnectionNeedsAKey() {
+        let app = launch()
+        defer { app.terminate() }
+        #expect(app.staticTexts["No hosts yet"].waitForExistence(timeout: 10))
+        openNewHost(in: app)
+        type("127.0.0.1", into: "Host", in: app)
+        type("tern", into: "User", in: app)
+        app.buttons["Test connection"].tap()
+        #expect(text(containing: "No key to sign in with", in: app).waitForExistence(timeout: 10))
+    }
+
+    @Test(.enabled(if: TernUITests.serverAvailable, "Run scripts/test.sh to start the test SSH server"))
+    func testConnectionFillsInTheOS() throws {
+        let port = try #require(Self.environment["TERN_TEST_SSH_PORT"])
+        let app = launch(withTestKey: true)
+        defer { app.terminate() }
+        #expect(app.staticTexts["No hosts yet"].waitForExistence(timeout: 10))
+        openNewHost(in: app)
+        type("docker", into: "Name", in: app)
+        type("127.0.0.1", into: "Host", in: app)
+        type("tern", into: "User", in: app)
+        // Put the cursor after the default "22", clear it, then type the test port.
+        let portField = app.textFields["Port"]
+        portField.tap()
+        portField.doubleTap()   // selects the "22"
+        portField.typeText(port)
+        #expect(portField.value as? String == port)
+
+        app.buttons["Test connection"].tap()
+        let trust = app.buttons["Trust and connect"]
+        try #require(trust.waitForExistence(timeout: 15), "No host key prompt. Screen: \(screenText(app))")
+        #expect(app.staticTexts["Trust this server?"].exists)
+        trust.tap()
+
+        #expect(text(containing: "Found Alpine", in: app).waitForExistence(timeout: 20), "Screen: \(screenText(app))")
+        #expect(app.buttons.containing(NSPredicate(format: "label CONTAINS 'Alpine'")).firstMatch.exists
+            || app.staticTexts["Alpine"].exists)
+    }
+
+    @Test func showsEachFeaturesDefaultModel() {
+        let app = launch()
+        defer { app.terminate() }
+        app.buttons["Keys"].firstMatch.tap()
+        let provider = app.buttons.containing(NSPredicate(format: "label BEGINSWITH 'Provider'")).firstMatch
+        #expect(provider.waitForExistence(timeout: 5))
+        provider.tap()
+        let expected = ["commandBar": "Sonnet 5.5", "assistant": "Opus 5.5", "tasks": "Opus 5.5", "safetyCheck": "Haiku 5.5"]
+        for (feature, model) in expected {
+            let menu = app.buttons["model.\(feature)"]
+            #expect(menu.waitForExistence(timeout: 5), "\(feature)")
+            #expect(menu.label.contains(model), "\(feature): \(menu.label)")
+        }
+    }
+
+    @Test func tasksStartEmpty() {
+        let app = launch()
+        defer { app.terminate() }
+        app.buttons["Tasks"].firstMatch.tap()
+        #expect(app.staticTexts["No tasks yet"].waitForExistence(timeout: 5))
+        // The send button only shows once there's something to send.
+        #expect(!app.buttons["Start task"].exists)
+        let field = app.textViews.firstMatch.exists ? app.textViews.firstMatch : app.textFields.firstMatch
+        field.tap()
+        field.typeText("check disk space")
+        #expect(app.buttons["Start task"].waitForExistence(timeout: 3))
+    }
+}

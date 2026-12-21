@@ -136,6 +136,8 @@ nonisolated final class SSHConnection: @unchecked Sendable {
         do {
             channel = try await bootstrap.connect(host: host, port: port).get()
         } catch {
+            // Settle the promise: NIO traps in debug builds when one is dropped unfulfilled.
+            authenticated.fail(error)
             throw SSHConnection.describe(error)
         }
 
@@ -211,7 +213,7 @@ nonisolated final class SSHConnection: @unchecked Sendable {
             throw SSHClientError.connectFailed("The server refused to run the command.")
         }
         // Nothing to send: EOF on stdin so commands that read it don't wait forever.
-        child.close(mode: .output, promise: nil)
+        child.eventLoop.execute { handler.closeInput(of: child) }
 
         let timedOut = await withTaskCancellationHandler {
             await withTaskGroup(of: Bool.self) { group in
@@ -548,6 +550,7 @@ nonisolated private final class ShellChannelHandler: ChannelInboundHandler, @unc
     /// Promises for want-reply requests; the server answers them in order (RFC 4254 §5.4).
     var pendingReplies = CircularBuffer<EventLoopPromise<Bool>>()
     private var exitStatus: Int?
+    private var inputClosed = false
     private let onData: @Sendable ([UInt8]) -> Void
     private let onClose: @Sendable (Int?) -> Void
 
@@ -571,11 +574,26 @@ nonisolated private final class ShellChannelHandler: ChannelInboundHandler, @unc
             pendingReplies.popFirst()?.succeed(false)
         case let status as SSHChannelRequestEvent.ExitStatus:
             exitStatus = status.exitStatus
+            if inputClosed { context.close(promise: nil) }
+        case is SSHChannelRequestEvent.ExitSignal:
+            if inputClosed { context.close(promise: nil) }
         case ChannelEvent.inputClosed:
-            context.close(promise: nil)
+            // The server's output can end before the program exits. Closing now could make the
+            // server drop the exit status, so wait for it (or a signal); the server closes the
+            // channel itself after sending either.
+            inputClosed = true
+            if exitStatus != nil { context.close(promise: nil) }
         default:
             context.fireUserInboundEventTriggered(event)
         }
+    }
+
+    /// Sends EOF on the command's stdin. Call on the channel's event loop. Skipped once the server's
+    /// output has ended: the program is done writing by then, and swift-nio-ssh 0.15 rejects an EOF
+    /// sent after the peer's ("Sent EOF out of sequence"), closing the channel before the exit status arrives.
+    func closeInput(of channel: Channel) {
+        guard !inputClosed else { return }
+        channel.close(mode: .output, promise: nil)
     }
 
     func errorCaught(context: ChannelHandlerContext, error: Error) {

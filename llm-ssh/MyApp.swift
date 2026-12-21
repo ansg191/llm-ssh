@@ -7,13 +7,24 @@ import SwiftUI
     private let container: ModelContainer
 
     init() {
+        #if DEBUG
+        let uiTesting = UITesting.isActive
+        #else
+        let uiTesting = false
+        #endif
         let container: ModelContainer
         do {
-            container = try ModelContainer(for: Schema(AppSchema.models))
+            container = try ModelContainer(for: Schema(AppSchema.models),
+                                           configurations: ModelConfiguration(isStoredInMemoryOnly: uiTesting))
         } catch {
             fatalError("Couldn't open the database: \(error)")
         }
+        #if DEBUG
+        let settings = uiTesting ? AppSettings(defaults: UITesting.freshDefaults()) : AppSettings()
+        if uiTesting { UITesting.prepare(container.mainContext) }
+        #else
         let settings = AppSettings()
+        #endif
         self.container = container
         _settings = State(initialValue: settings)
         _model = State(initialValue: AppModel(settings: settings, context: container.mainContext))

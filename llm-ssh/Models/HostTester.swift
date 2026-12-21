@@ -60,6 +60,7 @@ final class HostTester {
         do {
             guard settings.proxyJump.isEmpty else { throw SSHClientError.proxyJumpUnsupported }
             guard !settings.user.isEmpty else { throw SSHClientError.connectFailed("Add a user name first.") }
+            guard (1...65535).contains(settings.port) else { throw SSHClientError.connectFailed("Port must be between 1 and 65535.") }
             let identities = (try? context.fetch(FetchDescriptor<IdentityRecord>())) ?? []
             guard let identity = settings.identity ?? identities.first(where: { $0.isDefault && $0.isAllowed }) else {
                 throw SSHClientError.connectFailed("No key to sign in with. Create or import a key in Keys, or pick one for this host.")
