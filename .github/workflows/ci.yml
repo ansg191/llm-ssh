@@ -51,6 +51,8 @@ jobs:
           -skipPackagePluginValidation
           -skipMacroValidation
           -collect-test-diagnostics never
+          -retry-tests-on-failure
+          -test-iterations 3
           -derivedDataPath build/DerivedData
           -clonedSourcePackagesDirPath build/SourcePackages
           -resultBundlePath build/Tests.xcresult

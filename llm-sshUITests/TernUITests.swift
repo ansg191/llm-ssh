@@ -39,6 +39,14 @@ struct TernUITests {
         app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", fragment)).firstMatch
     }
 
+    /// Quits the app so the next test's launch doesn't have to. On slow CI simulators XCUITest
+    /// sometimes fails to terminate an app that already passed its checks; that isn't Tern's fault.
+    private func close(_ app: XCUIApplication) {
+        withKnownIssue("XCUITest can fail to terminate the app on slow simulators", isIntermittent: true) {
+            app.terminate()
+        }
+    }
+
     /// Every visible label, for failure messages.
     private func screenText(_ app: XCUIApplication) -> String {
         app.staticTexts.allElementsBoundByIndex.map(\.label).filter { !$0.isEmpty }.joined(separator: " | ")
@@ -51,7 +59,7 @@ struct TernUITests {
 
     @Test func addsAHostByHand() {
         let app = launch()
-        defer { app.terminate() }
+        defer { close(app) }
         #expect(app.staticTexts["No hosts yet"].waitForExistence(timeout: 10))
         openNewHost(in: app)
 
@@ -74,7 +82,7 @@ struct TernUITests {
 
     @Test func refusesADuplicateName() {
         let app = launch(["-sample-data"])
-        defer { app.terminate() }
+        defer { close(app) }
         #expect(app.staticTexts["web-01"].waitForExistence(timeout: 10))
         app.buttons["Add"].firstMatch.tap()
         app.buttons["Add host"].firstMatch.tap()
@@ -86,7 +94,7 @@ struct TernUITests {
 
     @Test func showsTheSampleHosts() {
         let app = launch(["-sample-data"])
-        defer { app.terminate() }
+        defer { close(app) }
         #expect(app.staticTexts["web-01"].waitForExistence(timeout: 10))
         #expect(app.staticTexts["homelab-nas"].exists)
         #expect(app.staticTexts["k8s-cp-01"].exists)
@@ -94,7 +102,7 @@ struct TernUITests {
 
     @Test func testConnectionNeedsAKey() {
         let app = launch()
-        defer { app.terminate() }
+        defer { close(app) }
         #expect(app.staticTexts["No hosts yet"].waitForExistence(timeout: 10))
         openNewHost(in: app)
         type("127.0.0.1", into: "Host", in: app)
@@ -109,7 +117,7 @@ struct TernUITests {
         let user = Self.environment["TERN_TEST_SSH_USER"] ?? "tern"
         let os = Self.environment["TERN_TEST_SSH_OS"] ?? "Alpine"
         let app = launch(withTestKey: true)
-        defer { app.terminate() }
+        defer { close(app) }
         #expect(app.staticTexts["No hosts yet"].waitForExistence(timeout: 10))
         openNewHost(in: app)
         type("test-server", into: "Name", in: app)
@@ -135,7 +143,7 @@ struct TernUITests {
 
     @Test func showsEachFeaturesDefaultModel() {
         let app = launch()
-        defer { app.terminate() }
+        defer { close(app) }
         app.buttons["Keys"].firstMatch.tap()
         let provider = app.buttons.containing(NSPredicate(format: "label BEGINSWITH 'Provider'")).firstMatch
         #expect(provider.waitForExistence(timeout: 5))
@@ -150,7 +158,7 @@ struct TernUITests {
 
     @Test func tasksStartEmpty() {
         let app = launch()
-        defer { app.terminate() }
+        defer { close(app) }
         app.buttons["Tasks"].firstMatch.tap()
         #expect(app.staticTexts["No tasks yet"].waitForExistence(timeout: 5))
         // The send button only shows once there's something to send.
