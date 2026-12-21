@@ -68,7 +68,8 @@ enum AIFeature: String, CaseIterable, Identifiable {
     case assistant
     /// Multi-host tasks from the Tasks tab.
     case tasks
-    // Later: a model that classifies whether a command is safe.
+    /// Judges whether a command the fixed rules don't recognize is read-only.
+    case safetyCheck
 
     var id: String { rawValue }
 
@@ -77,6 +78,7 @@ enum AIFeature: String, CaseIterable, Identifiable {
         case .commandBar: "Command bar"
         case .assistant: "Assistant"
         case .tasks: "Tasks"
+        case .safetyCheck: "Safety check"
         }
     }
 
@@ -85,6 +87,7 @@ enum AIFeature: String, CaseIterable, Identifiable {
         case .commandBar: "Writes a command from your description"
         case .assistant: "The ✦ button: questions and fixes"
         case .tasks: "Multi-host tasks"
+        case .safetyCheck: "Approves commands that fit your request"
         }
     }
 
@@ -119,6 +122,7 @@ final class AppSettings {
         static let customEndpoint = "settings.customEndpoint"
         static let offlineFallback = "settings.offlineFallback"
         static let autoRunReadOnly = "settings.autoRunReadOnly"
+        static let modelSafetyCheck = "settings.modelSafetyCheck"
         static let biometricsForSudo = "settings.biometricsForSudo"
         static let redactSecrets = "settings.redactSecrets"
         static let agentOnProd = "settings.agentOnProd"
@@ -134,6 +138,8 @@ final class AppSettings {
     private(set) var models: [AIFeature: ClaudeModelChoice] = [:]
     var offlineFallback: OfflineFallback { didSet { defaults.set(offlineFallback.rawValue, forKey: Key.offlineFallback) } }
     var autoRunReadOnly: Bool { didSet { defaults.set(autoRunReadOnly, forKey: Key.autoRunReadOnly) } }
+    /// Ask the safety-check model about commands the fixed read-only rules don't recognize.
+    var modelSafetyCheck: Bool { didSet { defaults.set(modelSafetyCheck, forKey: Key.modelSafetyCheck) } }
     var biometricsForSudo: Bool { didSet { defaults.set(biometricsForSudo, forKey: Key.biometricsForSudo) } }
     var redactSecrets: Bool { didSet { defaults.set(redactSecrets, forKey: Key.redactSecrets) } }
     var agentOnProd: Bool { didSet { defaults.set(agentOnProd, forKey: Key.agentOnProd) } }
@@ -146,6 +152,7 @@ final class AppSettings {
         customEndpoint = defaults.string(forKey: Key.customEndpoint) ?? ""
         offlineFallback = OfflineFallback(rawValue: defaults.string(forKey: Key.offlineFallback) ?? "") ?? .onDevice
         autoRunReadOnly = defaults.object(forKey: Key.autoRunReadOnly) as? Bool ?? true
+        modelSafetyCheck = defaults.object(forKey: Key.modelSafetyCheck) as? Bool ?? true
         biometricsForSudo = defaults.object(forKey: Key.biometricsForSudo) as? Bool ?? true
         redactSecrets = defaults.object(forKey: Key.redactSecrets) as? Bool ?? true
         agentOnProd = defaults.object(forKey: Key.agentOnProd) as? Bool ?? false

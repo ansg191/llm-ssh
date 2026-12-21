@@ -57,6 +57,11 @@ struct KeysView: View {
                     SectionLabel("Safety rules").padding(.top, 10)
                     GroupedCard {
                         ToggleRow(title: "Auto-run read-only commands", isOn: $settings.autoRunReadOnly)
+                        if settings.autoRunReadOnly {
+                            ToggleRow(title: "Let Claude approve commands",
+                                      subtitle: "Runs commands that do what you asked; tells you why when one needs your OK",
+                                      isOn: $settings.modelSafetyCheck)
+                        }
                         ToggleRow(title: "Face ID for sudo & deletes", isOn: $settings.biometricsForSudo)
                         ToggleRow(title: "Redact secrets before sending", subtitle: "Keys, tokens, .env values",
                                   isOn: $settings.redactSecrets)

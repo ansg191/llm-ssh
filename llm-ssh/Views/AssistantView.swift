@@ -77,7 +77,7 @@ struct AssistantView: View {
     private var isShowingProgress: Bool {
         switch assistant.items.last {
         case .reply: true
-        case .command(let proposal): proposal.state == .awaitingApproval || proposal.state == .running
+        case .command(let proposal): [.checking, .awaitingApproval, .running].contains(proposal.state)
         default: false
         }
     }
@@ -326,6 +326,12 @@ struct CommandCard: View {
                     .foregroundStyle(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if let note = proposal.safetyNote {
+                Label(note, systemImage: proposal.safetyNoteApproved ? "checkmark.shield" : "hand.raised")
+                    .font(.system(size: 13))
+                    .foregroundStyle(proposal.safetyNoteApproved ? Theme.success : Theme.accent)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Text(proposal.timeLimit == 0 ? "No time limit" : "Time limit \(Self.formatLimit(proposal.timeLimit))")
                 .font(.system(size: 11.5))
                 .foregroundStyle(proposal.timeLimit == 0 ? Theme.accent : Theme.textMuted)
@@ -338,6 +344,11 @@ struct CommandCard: View {
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.background))
 
             switch proposal.state {
+            case .checking:
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small).tint(Theme.accent)
+                    Text("Checking it against what you asked…").font(.system(size: 13)).foregroundStyle(Theme.textMuted)
+                }
             case .awaitingApproval:
                 HStack(spacing: 10) {
                     Button("Reject") { onDecide(.reject) }
@@ -393,8 +404,9 @@ struct CommandCard: View {
 
     private var title: String {
         switch proposal.state {
+        case .checking: "Safety check"
         case .awaitingApproval: "Wants to run"
-        case .running: proposal.autoApproved ? "Running (read-only)" : "Running"
+        case .running: proposal.safetyNoteApproved ? "Running · approved" : proposal.autoApproved ? "Running (read-only)" : "Running"
         case .finished(let status, let timedOut):
             if timedOut { "Stopped waiting: time limit" }
             else if let status { status == 0 ? "Ran · exit 0" : "Ran · exit \(status)" }
@@ -408,6 +420,7 @@ struct CommandCard: View {
 
     private var icon: String {
         switch proposal.state {
+        case .checking: "shield"
         case .awaitingApproval: "terminal"
         case .running: "hourglass"
         case .finished(let status, let timedOut): (status == 0 && !timedOut) ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
