@@ -169,23 +169,7 @@ nonisolated final class SSHConnection: @unchecked Sendable {
         onClose: @escaping @Sendable (Int?) -> Void
     ) async throws -> SSHShell {
         let handler = ShellChannelHandler(onData: onData, onClose: onClose)
-        let channel = self.channel
-        let child: Channel = try await channel.eventLoop.flatSubmit {
-            let promise = channel.eventLoop.makePromise(of: Channel.self)
-            do {
-                let ssh = try channel.pipeline.syncOperations.handler(type: NIOSSHHandler.self)
-                ssh.createChannel(promise, channelType: .session) { child, _ in
-                    child.eventLoop.makeCompletedFuture {
-                        try child.syncOptions?.setOption(ChannelOptions.allowRemoteHalfClosure, value: true)
-                        try child.pipeline.syncOperations.addHandler(handler)
-                    }
-                }
-            } catch {
-                promise.fail(error)
-            }
-            return promise.futureResult
-        }.get()
-
+        let child = try await openSessionChannel(handler)
         let shell = SSHShell(channel: child, handler: handler)
         let pty = SSHChannelRequestEvent.PseudoTerminalRequest(
             wantReply: true,
@@ -208,6 +192,69 @@ nonisolated final class SSHConnection: @unchecked Sendable {
             throw SSHClientError.shellRefused
         }
         return shell
+    }
+
+    /// Runs one command on its own channel (no PTY, no stdin) and collects its output.
+    ///
+    /// Output is capped at `maxBytes`, keeping the start and the end. When `timeout` passes or
+    /// the calling task is cancelled, the channel is closed and the output so far is returned.
+    func exec(_ command: String, timeout: Duration = .seconds(120), maxBytes: Int = 256 * 1024) async throws -> SSHExecResult {
+        let collector = ExecCollector(maxBytes: maxBytes)
+        let handler = ShellChannelHandler(
+            onData: { collector.append($0) },
+            onClose: { collector.finish($0) }
+        )
+        let child = try await openSessionChannel(handler)
+        let shell = SSHShell(channel: child, handler: handler)
+        guard try await shell.request(SSHChannelRequestEvent.ExecRequest(command: command, wantReply: true)) else {
+            shell.close()
+            throw SSHClientError.connectFailed("The server refused to run the command.")
+        }
+        // Nothing to send: EOF on stdin so commands that read it don't wait forever.
+        child.close(mode: .output, promise: nil)
+
+        let timedOut = await withTaskCancellationHandler {
+            await withTaskGroup(of: Bool.self) { group in
+                group.addTask { _ = await collector.wait(); return false }
+                group.addTask {
+                    try? await Task.sleep(for: timeout)
+                    if Task.isCancelled { return false }
+                    // OpenSSH confirms the close only once the process exits, so stop waiting now.
+                    // Without a TTY the process isn't hung up; it ends on its own or on its next write.
+                    child.close(promise: nil)
+                    collector.finish(nil)
+                    return true
+                }
+                let first = await group.next() ?? false
+                group.cancelAll()
+                return first
+            }
+        } onCancel: {
+            child.close(promise: nil)
+            collector.finish(nil)
+        }
+        let status = await collector.wait()
+        let (output, truncated) = collector.text()
+        return SSHExecResult(output: output, exitStatus: status, truncated: truncated, timedOut: timedOut)
+    }
+
+    private func openSessionChannel(_ handler: ShellChannelHandler) async throws -> Channel {
+        let channel = self.channel
+        return try await channel.eventLoop.flatSubmit {
+            let promise = channel.eventLoop.makePromise(of: Channel.self)
+            do {
+                let ssh = try channel.pipeline.syncOperations.handler(type: NIOSSHHandler.self)
+                ssh.createChannel(promise, channelType: .session) { child, _ in
+                    child.eventLoop.makeCompletedFuture {
+                        try child.syncOptions?.setOption(ChannelOptions.allowRemoteHalfClosure, value: true)
+                        try child.pipeline.syncOperations.addHandler(handler)
+                    }
+                }
+            } catch {
+                promise.fail(error)
+            }
+            return promise.futureResult
+        }.get()
     }
 
     func close() {
@@ -413,6 +460,85 @@ nonisolated private final class ConnectionEventsHandler: ChannelInboundHandler, 
     func channelInactive(context: ChannelHandlerContext) {
         authenticated.fail(lastError ?? SSHClientError.connectionClosed)
         context.fireChannelInactive()
+    }
+}
+
+/// What a command run with `SSHConnection.exec` produced. stdout and stderr are interleaved.
+nonisolated struct SSHExecResult: Sendable {
+    var output: String
+    var exitStatus: Int?
+    var truncated: Bool
+    var timedOut: Bool
+}
+
+/// Collects exec output from the event loop, keeping the head and tail when it gets long.
+nonisolated private final class ExecCollector: @unchecked Sendable {
+    private let lock = NSLock()
+    private let headLimit: Int
+    private let tailLimit: Int
+    private var head: [UInt8] = []
+    private var tail: [UInt8] = []
+    private var dropped = 0
+    private var finished: Int??
+    private var waiters: [CheckedContinuation<Int?, Never>] = []
+
+    init(maxBytes: Int) {
+        headLimit = maxBytes / 4
+        tailLimit = maxBytes - maxBytes / 4
+    }
+
+    func append(_ bytes: [UInt8]) {
+        lock.lock()
+        defer { lock.unlock() }
+        var rest = bytes[...]
+        if head.count < headLimit {
+            let take = min(headLimit - head.count, rest.count)
+            head.append(contentsOf: rest.prefix(take))
+            rest = rest.dropFirst(take)
+        }
+        tail.append(contentsOf: rest)
+        if tail.count > tailLimit * 2 {
+            let excess = tail.count - tailLimit
+            dropped += excess
+            tail.removeFirst(excess)
+        }
+    }
+
+    func finish(_ status: Int?) {
+        lock.lock()
+        guard finished == nil else { lock.unlock(); return }
+        finished = .some(status)
+        let pending = waiters
+        waiters = []
+        lock.unlock()
+        for waiter in pending { waiter.resume(returning: status) }
+    }
+
+    func wait() async -> Int? {
+        await withCheckedContinuation { continuation in
+            lock.lock()
+            if let finished {
+                lock.unlock()
+                continuation.resume(returning: finished)
+            } else {
+                waiters.append(continuation)
+                lock.unlock()
+            }
+        }
+    }
+
+    func text() -> (String, Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        var tailBytes = tail
+        var skipped = dropped
+        if tailBytes.count > tailLimit {
+            skipped += tailBytes.count - tailLimit
+            tailBytes.removeFirst(tailBytes.count - tailLimit)
+        }
+        guard skipped > 0 else { return (String(decoding: head + tailBytes, as: UTF8.self), false) }
+        let marker = "\n… [\(skipped) bytes of output not kept] …\n"
+        return (String(decoding: head, as: UTF8.self) + marker + String(decoding: tailBytes, as: UTF8.self), true)
     }
 }
 

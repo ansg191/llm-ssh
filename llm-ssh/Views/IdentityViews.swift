@@ -370,6 +370,45 @@ struct ProviderSettingsView: View {
             }
 
             Section {
+                ForEach(AIFeature.allCases) { feature in
+                    LabeledContent {
+                        Menu {
+                            Picker(feature.displayName, selection: Binding(
+                                get: { settings.model(for: feature) },
+                                set: { settings.setModel($0, for: feature) }
+                            )) {
+                                ForEach(ClaudeModelChoice.allCases) { choice in
+                                    VStack(alignment: .leading) {
+                                        Text(choice.displayName)
+                                        Text(choice.summary)
+                                    }
+                                    .tag(choice)
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(settings.model(for: feature).shortName)
+                                Image(systemName: "chevron.up.chevron.down").font(.system(size: 11, weight: .semibold))
+                            }
+                            .foregroundStyle(Theme.accent)
+                            .fixedSize()
+                        }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(feature.displayName)
+                            Text(feature.detail)
+                                .font(.system(size: 12))
+                                .foregroundStyle(Theme.textMuted)
+                        }
+                    }
+                }
+            } header: {
+                Text("Models")
+            } footer: {
+                Text("Opus 5.5: $4 / $20 per million tokens · Sonnet 5.5: $2 / $10 · Haiku 5.5: $0.10 / $0.50 · Fable 5.2: $8 / $40. You can also switch the assistant's model from its header. If Claude declines a request, the API retries it on a model it picks for that kind of request (Haiku has no fallback). Tasks aren't live yet; the choice is kept for when they are.")
+            }
+
+            Section {
                 if settings.hasAPIKey(for: settings.provider), !replacing {
                     LabeledContent("API key") {
                         Text("Saved in Keychain").foregroundStyle(Theme.success)
@@ -399,7 +438,7 @@ struct ProviderSettingsView: View {
             } header: {
                 Text("API key")
             } footer: {
-                Text("Kept only in this device's Keychain, never synced. The AI features are still mocked, so nothing uses the key yet.")
+                Text("Kept only in this device's Keychain, never synced.")
             }
 
             if let errorMessage {

@@ -41,6 +41,12 @@
       "version": {
         "up-to-next-major-version": "5.4.0",
       },
+    }, {
+      "kind": "remote",
+      "repository": "https://github.com/anthropics/ClaudeForFoundationModels.git",
+      "version": {
+        "up-to-next-minor-version": "0.2.3",
+      },
     },
   ],
   "files": [
@@ -66,6 +72,9 @@
       ],
       "package-product-members": [
         {
+          "product-name": "ClaudeForFoundationModels",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
           "product-name": "CryptoExtras",
           "build-phase": { "build-phase": "frameworks" },
         }, {
@@ -86,11 +95,13 @@
         "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME": "AccentColor",
         "CODE_SIGN_STYLE": "Automatic",
         "CURRENT_PROJECT_VERSION": "1",
+        "DEVELOPMENT_TEAM": "4ZHS4TSZCY",
         "ENABLE_APP_SANDBOX": "YES",
         "ENABLE_HARDENED_RUNTIME": "YES",
         "ENABLE_PREVIEWS": "YES",
         "ENABLE_USER_SELECTED_FILES": "readonly",
         "GENERATE_INFOPLIST_FILE": "YES",
+        "INFOPLIST_KEY_LSApplicationCategoryType": "public.app-category.developer-tools",
         "INFOPLIST_KEY_NSFaceIDUsageDescription": "Tern uses Face ID to unlock your SSH keys and to approve risky commands.",
         "INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]": "YES",
         "INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]": "YES",

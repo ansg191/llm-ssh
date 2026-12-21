@@ -36,8 +36,8 @@ final class AppModel {
 
     /// SSH sessions by host. Kept after leaving the screen so the shell keeps running.
     private(set) var sessions: [PersistentIdentifier: ShellSession] = [:]
-    /// The mocked AI assistant per host.
-    @ObservationIgnored private var assistants: [PersistentIdentifier: TerminalSession] = [:]
+    /// The AI assistant per host, kept so a conversation survives closing the sheet.
+    @ObservationIgnored private var assistants: [PersistentIdentifier: AssistantSession] = [:]
     @ObservationIgnored let context: ModelContext
     /// Bumped whenever the mock run is rescheduled, so stale timers do nothing.
     @ObservationIgnored private var runGeneration = 0
@@ -65,9 +65,12 @@ final class AppModel {
         return session
     }
 
-    func assistant(for host: HostRecord) -> TerminalSession {
-        if let existing = assistants[host.persistentModelID] { return existing }
-        let assistant = TerminalSession(host: host.sessionHost, model: self)
+    func assistant(for host: HostRecord) -> AssistantSession {
+        if let existing = assistants[host.persistentModelID] {
+            existing.update(host: host)
+            return existing
+        }
+        let assistant = AssistantSession(host: host, shell: shellSession(for: host), settings: settings)
         assistants[host.persistentModelID] = assistant
         return assistant
     }
@@ -98,6 +101,7 @@ final class AppModel {
             if case .terminal(let open) = route { return open.persistentModelID == id }
             return false
         }
+        assistants[id]?.reset()
         sessions[id]?.disconnect()
         sessions[id] = nil
         assistants[id] = nil

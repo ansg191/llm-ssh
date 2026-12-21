@@ -27,6 +27,11 @@ final class ShellTab: Identifiable {
         self.title = title
         terminalView = SwiftTerm.TerminalView(frame: CGRect(x: 0, y: 0, width: 390, height: 600))
         TerminalStyle.apply(to: terminalView)
+        #if canImport(UIKit)
+        // SessionView draws its own key bar inside the layout, so it clears the home indicator
+        // and the screen corners when the software keyboard is hidden.
+        terminalView.inputAccessoryView = nil
+        #endif
         terminalView.terminalDelegate = self
     }
 
@@ -50,6 +55,22 @@ final class ShellTab: Identifiable {
     /// Prints a dim status line, e.g. "[disconnected]".
     func note(_ text: String) {
         terminalView.feed(text: "\r\n\u{1B}[2m[\(text)]\u{1B}[0m\r\n")
+    }
+
+    /// The last `lines` lines of the screen and scrollback, without trailing blank lines.
+    func recentText(lines: Int) -> String {
+        let data = terminalView.getTerminal().getBufferAsData()
+        var rows = String(decoding: data, as: UTF8.self).components(separatedBy: "\n")
+        while let last = rows.last, last.trimmingCharacters(in: .whitespaces).isEmpty { rows.removeLast() }
+        return rows.suffix(lines).joined(separator: "\n")
+    }
+
+    func unfocus() {
+        #if canImport(UIKit)
+        _ = terminalView.resignFirstResponder()
+        #else
+        if terminalView.window?.firstResponder === terminalView { terminalView.window?.makeFirstResponder(nil) }
+        #endif
     }
 
     func focus() {
@@ -181,6 +202,7 @@ final class ShellSession {
         generation += 1
         let attempt = generation
         hostKeyChange = nil
+        remoteShell = nil
 
         guard let host = context.model(for: hostID) as? HostRecord else {
             phase = .failed("This host no longer exists.")
@@ -271,6 +293,113 @@ final class ShellSession {
             return
         }
         if await !shell.ping() { connection.close() }
+    }
+
+    // MARK: Assistant access
+
+    /// The user's login shell on the server, found out once per connection.
+    @ObservationIgnored private var remoteShell: String?
+
+    /// Printed by the watchdog when it stopped a command at its time limit.
+    nonisolated static let timeLimitMarker = "__TERN_TIME_LIMIT__"
+
+    /// A POSIX sh watchdog that needs only sleep and kill, so it works the same on GNU, BusyBox
+    /// and macOS servers. sshd starts each exec channel in its own session, so `kill 0` reaches
+    /// everything the command started. At the limit it sends TERM, then KILL 10 seconds later.
+    /// $0 is the login shell, $1 the command, $2 the limit in seconds.
+    /// (BusyBox's `timeout` only signals its direct child, which left grandchildren running.)
+    nonisolated static let watchdog = """
+        trap 't=1' TERM
+        ( trap '' TERM; sleep "$2"; kill -TERM 0; sleep 10; kill -KILL 0 ) </dev/null >/dev/null 2>&1 &
+        w=$!
+        "$0" -c "$1" &
+        c=$!
+        wait "$c"
+        s=$?
+        if [ -n "$t" ]; then wait "$c"; kill -KILL "$w" 2>/dev/null; echo "\(timeLimitMarker)" >&2; exit 124; fi
+        kill -KILL "$w" 2>/dev/null
+        exit "$s"
+        """
+
+    /// Runs a command on its own channel, for the assistant, stopping it after `timeLimit` seconds.
+    /// A `timeLimit` of 0 means no limit: it runs until it ends, the user stops it, or the connection drops.
+    func exec(_ command: String, timeLimit: Int) async throws -> SSHExecResult {
+        guard phase == .connected, let connection else { throw SSHClientError.connectionClosed }
+        if timeLimit == 0 {
+            return try await connection.exec(command, timeout: .seconds(7 * 24 * 3600))
+        }
+        if remoteShell == nil {
+            // Parses the same in sh, bash, zsh and fish.
+            let probe = try? await connection.exec("echo $SHELL", timeout: .seconds(10))
+            let path = probe?.output.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            remoteShell = path.hasPrefix("/") && !path.contains(where: \.isWhitespace) ? path : "/bin/sh"
+        }
+        // The command runs in the user's login shell, as it would without the watchdog.
+        let wrapped = "/bin/sh -c \(Self.shellQuote(Self.watchdog)) \(Self.shellQuote(remoteShell ?? "/bin/sh")) \(Self.shellQuote(command)) \(timeLimit)"
+        let started = ContinuousClock.now
+        // Tern's own limit is a backstop, after the watchdog's TERM and KILL.
+        var result = try await connection.exec(wrapped, timeout: .seconds(timeLimit + 20))
+        if let range = result.output.range(of: "\n" + Self.timeLimitMarker) ?? result.output.range(of: Self.timeLimitMarker) {
+            result.output.removeSubrange(range)
+            result.timedOut = true
+        } else if result.exitStatus == nil, ContinuousClock.now - started >= .seconds(timeLimit) {
+            // Killed by the watchdog's KILL, after the command ignored TERM.
+            result.timedOut = true
+        }
+        return result
+    }
+
+    /// Single-quotes a string for sh, bash, zsh and fish.
+    nonisolated static func shellQuote(_ text: String) -> String {
+        "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    func recentTerminalText(lines: Int) -> String? {
+        selectedTab?.recentText(lines: lines)
+    }
+
+    enum InsertResult { case inserted, fullScreenApp, notAtPrompt, noTerminal }
+
+    /// Replaces whatever is at the prompt of the current tab with `command`, without pressing
+    /// Return. Refuses while a full-screen program (vim, less, htop) has the screen.
+    func insertCommand(_ command: String) -> InsertResult {
+        guard let tab = selectedTab else { return .noTerminal }
+        let terminal = tab.terminalView.getTerminal()
+        if terminal.isCurrentBufferAlternate { return .fullScreenApp }
+        // Pagers like BusyBox less don't switch screens, so also check that the cursor is on a
+        // shell prompt line. Typing into a pager or a running program would send it commands.
+        guard Self.cursorIsAtPrompt(terminal) else { return .notAtPrompt }
+        // Ctrl-E then Ctrl-U: go to the end of the line and clear it (bash, zsh, fish).
+        tab.terminalView.send([0x05, 0x15])
+        tab.terminalView.send(txt: command)
+        return .inserted
+    }
+
+    /// Whether the text before the cursor ends a shell prompt ("user@host:~$ ", "% ", "❯ "),
+    /// possibly followed by something the user already typed.
+    nonisolated static func cursorIsAtPrompt(_ terminal: Terminal) -> Bool {
+        let rows = String(decoding: terminal.getBufferAsData(), as: UTF8.self).components(separatedBy: "\n").dropLast()
+        let cursor = terminal.getCursorLocation()
+        // The screen is the last `terminal.rows` lines of the buffer.
+        let index = rows.count - terminal.rows + cursor.y
+        guard rows.indices.contains(index) else { return false }
+        return lineLooksLikePrompt(String(rows[rows.startIndex + index].prefix(max(cursor.x, 0))))
+    }
+
+    nonisolated static func lineLooksLikePrompt(_ beforeCursor: String) -> Bool {
+        let markers: Set<Character> = ["$", "#", "%", ">", "❯", "➜", "λ", "»"]
+        let chars = Array(beforeCursor)
+        // A marker followed by a space, near the start of the line (prompts are short).
+        for i in chars.indices.prefix(120) where markers.contains(chars[i]) {
+            if i + 1 < chars.count, chars[i + 1] == " " { return true }
+            if i + 1 == chars.count, i > 0 { return true }
+        }
+        return false
+    }
+
+    /// Types text at the prompt of the current tab without pressing Return.
+    func typeInTerminal(_ text: String) {
+        selectedTab?.terminalView.send(txt: text)
     }
 
     // MARK: Tabs

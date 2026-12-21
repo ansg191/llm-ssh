@@ -22,6 +22,81 @@ enum LLMProvider: String, CaseIterable, Identifiable {
     }
 }
 
+/// The Claude models Tern offers. The raw value is the API model ID.
+enum ClaudeModelChoice: String, CaseIterable, Identifiable {
+    case opus5_5 = "claude-opus-5-5"
+    case sonnet5_5 = "claude-sonnet-5-5"
+    case haiku5_5 = "claude-haiku-5-5"
+    case fable5_2 = "claude-fable-5-2"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .opus5_5: "Claude Opus 5.5"
+        case .sonnet5_5: "Claude Sonnet 5.5"
+        case .haiku5_5: "Claude Haiku 5.5"
+        case .fable5_2: "Claude Fable 5.2"
+        }
+    }
+
+    var shortName: String {
+        switch self {
+        case .opus5_5: "Opus 5.5"
+        case .sonnet5_5: "Sonnet 5.5"
+        case .haiku5_5: "Haiku 5.5"
+        case .fable5_2: "Fable 5.2"
+        }
+    }
+
+    /// Prices are per million input / output tokens, from Anthropic's price list.
+    var summary: String {
+        switch self {
+        case .opus5_5: "Recommended for server work. $4 / $20 per million tokens."
+        case .sonnet5_5: "Faster, half the price of Opus. $2 / $10."
+        case .haiku5_5: "Fastest and cheapest, for quick questions. $0.10 / $0.50."
+        case .fable5_2: "Most capable, slower and pricier. $8 / $40. Not available to zero-data-retention accounts."
+        }
+    }
+}
+
+/// The features that call a model, each with its own model setting.
+enum AIFeature: String, CaseIterable, Identifiable {
+    /// The bar under the terminal that writes a command.
+    case commandBar
+    /// The ✦ assistant: questions, analysis, running commands with approval.
+    case assistant
+    /// Multi-host tasks from the Tasks tab.
+    case tasks
+    // Later: a model that classifies whether a command is safe.
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .commandBar: "Command bar"
+        case .assistant: "Assistant"
+        case .tasks: "Tasks"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .commandBar: "Writes a command from your description"
+        case .assistant: "The ✦ button: questions and fixes"
+        case .tasks: "Multi-host tasks"
+        }
+    }
+
+    fileprivate var defaultsKey: String {
+        switch self {
+        // The assistant keeps the key the single model setting used, so that choice carries over.
+        case .assistant: "settings.claudeModel"
+        default: "settings.model.\(rawValue)"
+        }
+    }
+}
+
 enum OfflineFallback: String, CaseIterable, Identifiable {
     case onDevice
     case off
@@ -55,6 +130,8 @@ final class AppSettings {
 
     var provider: LLMProvider { didSet { defaults.set(provider.rawValue, forKey: Key.provider) } }
     var customEndpoint: String { didSet { defaults.set(customEndpoint, forKey: Key.customEndpoint) } }
+    /// The Claude model each feature uses.
+    private(set) var models: [AIFeature: ClaudeModelChoice] = [:]
     var offlineFallback: OfflineFallback { didSet { defaults.set(offlineFallback.rawValue, forKey: Key.offlineFallback) } }
     var autoRunReadOnly: Bool { didSet { defaults.set(autoRunReadOnly, forKey: Key.autoRunReadOnly) } }
     var biometricsForSudo: Bool { didSet { defaults.set(biometricsForSudo, forKey: Key.biometricsForSudo) } }
@@ -72,10 +149,22 @@ final class AppSettings {
         biometricsForSudo = defaults.object(forKey: Key.biometricsForSudo) as? Bool ?? true
         redactSecrets = defaults.object(forKey: Key.redactSecrets) as? Bool ?? true
         agentOnProd = defaults.object(forKey: Key.agentOnProd) as? Bool ?? false
+        for feature in AIFeature.allCases {
+            models[feature] = ClaudeModelChoice(rawValue: defaults.string(forKey: feature.defaultsKey) ?? "") ?? .opus5_5
+        }
         for provider in LLMProvider.allCases
         where (try? Keychain.get(service: Self.apiKeyService, account: provider.rawValue)) != nil {
             providersWithKeys.insert(provider)
         }
+    }
+
+    func model(for feature: AIFeature) -> ClaudeModelChoice {
+        models[feature] ?? .opus5_5
+    }
+
+    func setModel(_ model: ClaudeModelChoice, for feature: AIFeature) {
+        models[feature] = model
+        defaults.set(model.rawValue, forKey: feature.defaultsKey)
     }
 
     func hasAPIKey(for provider: LLMProvider) -> Bool {

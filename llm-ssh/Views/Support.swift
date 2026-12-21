@@ -55,20 +55,41 @@ struct InfoRow: View {
     var valueColor = Theme.text
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(label).foregroundStyle(Theme.textMuted)
-            Spacer(minLength: 12)
-            Text(value)
-                .font(monospaced ? .mono(12) : .system(size: 14))
-                .foregroundStyle(valueColor)
-                .multilineTextAlignment(.trailing)
-                .fixedSize(horizontal: false, vertical: true)
-                .layoutPriority(1)
-                .textSelection(.enabled)
+        Group {
+            if monospaced {
+                // Long machine values (fingerprints, keys) get their own line under the label.
+                VStack(alignment: .leading, spacing: 4) {
+                    labelText
+                    Text(value)
+                        .font(.mono(12))
+                        .foregroundStyle(valueColor)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                }
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    labelText
+                    Spacer(minLength: 12)
+                    Text(value)
+                        .foregroundStyle(valueColor)
+                        .multilineTextAlignment(.trailing)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+            }
         }
         .font(.system(size: 14))
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
+    }
+
+    /// Never wraps: the value gives up width first.
+    private var labelText: some View {
+        Text(label)
+            .foregroundStyle(Theme.textMuted)
+            .lineLimit(1)
+            .fixedSize()
     }
 }
 

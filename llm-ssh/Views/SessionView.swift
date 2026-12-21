@@ -5,23 +5,55 @@ import SwiftUI
 struct SessionView: View {
     let host: HostRecord
     @Bindable var session: ShellSession
-    let assistant: TerminalSession
+    let assistant: AssistantSession
     @Environment(AppModel.self) private var model
     @State private var showAssistant = false
+    @State private var keyboardVisible = false
+    /// The command bar's natural height, so the key bar can take exactly its place.
+    @State private var dockHeight: CGFloat = 62
+    @FocusState private var askFocused: Bool
 
     var body: some View {
-        ZStack {
-            Theme.background.ignoresSafeArea()
-            ForEach(session.tabs) { tab in
-                let selected = tab.id == session.selectedTab?.id
-                TerminalSurface(tab: tab)
-                    .opacity(selected ? 1 : 0)
-                    .allowsHitTesting(selected)
-                    .accessibilityHidden(!selected)
+        VStack(spacing: 0) {
+            if session.tabs.count > 1 {
+                TabStrip(session: session)
             }
-            ConnectionOverlay(session: session) {
-                model.hostEditor = .edit(host)
+            ZStack {
+                ForEach(session.tabs) { tab in
+                    let selected = tab.id == session.selectedTab?.id
+                    TerminalSurface(tab: tab)
+                        .padding(.horizontal, 6)
+                        .padding(.top, 2)
+                        .opacity(selected ? 1 : 0)
+                        .allowsHitTesting(selected)
+                        .accessibilityHidden(!selected)
+                }
+                ConnectionOverlay(session: session) {
+                    model.hostEditor = .edit(host)
+                }
             }
+            #if os(iOS)
+            bottomBars
+            #else
+            dock
+            #endif
+        }
+        .background(Theme.background.ignoresSafeArea())
+        #if os(iOS)
+        .task {
+            for await _ in NotificationCenter.default.notifications(named: UIResponder.keyboardWillShowNotification) {
+                keyboardVisible = true
+            }
+        }
+        .task {
+            for await _ in NotificationCenter.default.notifications(named: UIResponder.keyboardWillHideNotification) {
+                keyboardVisible = false
+            }
+        }
+        #endif
+        .onChange(of: assistant.awaitingApproval) {
+            // The assistant is blocked until the user decides, so bring it back if it was closed.
+            if assistant.awaitingApproval { showAssistant = true }
         }
         .navigationTitle(session.hostName)
         .toolbar {
@@ -34,7 +66,7 @@ struct SessionView: View {
                 }
             }
             ToolbarItemGroup(placement: .primaryAction) {
-                tabSwitcher
+                newTabButton
                 Button {
                     showAssistant = true
                 } label: {
@@ -58,13 +90,16 @@ struct SessionView: View {
             }
         }
         .sheet(isPresented: $showAssistant) {
-            AssistantView(session: assistant)
+            AssistantView(assistant: assistant)
+        }
+        .onChange(of: showAssistant) {
+            if showAssistant { session.selectedTab?.unfocus() } else { session.selectedTab?.focus() }
         }
         .onChange(of: session.selectedTabID) {
-            session.selectedTab?.focus()
+            if !showAssistant { session.selectedTab?.focus() }
         }
         .onChange(of: session.phase) {
-            if session.phase == .connected { session.selectedTab?.focus() }
+            if session.phase == .connected, !showAssistant { session.selectedTab?.focus() }
         }
     }
 
@@ -83,29 +118,51 @@ struct SessionView: View {
         }
     }
 
-    private var tabSwitcher: some View {
-        HStack(spacing: 6) {
-            if session.tabs.count > 1 {
-                ForEach(Array(session.tabs.enumerated()), id: \.element.id) { index, tab in
-                    let selected = tab.id == session.selectedTab?.id
-                    Button("\(index + 1)") { session.selectedTabID = tab.id }
-                        .font(.mono(12, weight: .medium))
-                        .foregroundStyle(selected ? Theme.text : Theme.textMuted)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
-                        .background(RoundedRectangle(cornerRadius: 8).fill(selected ? Theme.surfaceRaised : .clear))
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Tab \(index + 1): \(tab.title)")
-                }
-            }
-            Button {
-                session.newTab()
-            } label: {
-                Image(systemName: "plus")
-            }
-            .disabled(session.phase != .connected)
-            .accessibilityLabel("New tab")
+    #if os(iOS)
+    /// The key bar and the command bar. Both stay mounted and are only shown or hidden: removing
+    /// one changed the terminal's height, which resized it on the server, and focusing a command
+    /// bar that wasn't mounted yet waited a frame. While the keyboard is up the two swap in a slot
+    /// of the same height, so switching between the shell and the command bar never resizes the terminal.
+    @ViewBuilder
+    private var bottomBars: some View {
+        let typingInShell = keyboardVisible && !askFocused
+        let showKeyBar = !askFocused
+        if session.phase == .connected, let tab = session.selectedTab {
+            TerminalKeyBar(tab: tab, onAsk: { askFocused = true })
+                .id(tab.id)
+                .frame(minHeight: typingInShell ? dockHeight : nil)
+                .background(Theme.bar)
+                .collapsed(!showKeyBar)
         }
+        // While typing in the shell the command bar steps aside; the ✦ key brings it back.
+        dock
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                if height > 0 { dockHeight = height }
+            }
+            .collapsed(typingInShell)
+    }
+    #endif
+
+    private var dock: some View {
+        CommandDock(
+            assistant: assistant,
+            focused: $askFocused,
+            // Hand focus straight to the terminal. Clearing askFocused first made the keyboard
+            // start to hide before the terminal took it back, a visible bounce; the focus state
+            // follows on its own once the text field loses first responder.
+            onShell: { session.selectedTab?.focus() },
+            onInserted: { session.selectedTab?.focus() }
+        )
+    }
+
+    private var newTabButton: some View {
+        Button {
+            session.newTab()
+        } label: {
+            Image(systemName: "plus")
+        }
+        .disabled(session.phase != .connected)
+        .accessibilityLabel("New tab")
     }
 
     private var sessionMenu: some View {
@@ -140,6 +197,17 @@ struct SessionView: View {
     }
 }
 
+private extension View {
+    /// Hides a view without removing it, so its state (and a text field's focus) survives.
+    func collapsed(_ isCollapsed: Bool) -> some View {
+        frame(height: isCollapsed ? 0 : nil, alignment: .top)
+            .clipped()
+            .opacity(isCollapsed ? 0 : 1)
+            .allowsHitTesting(!isCollapsed)
+            .accessibilityHidden(isCollapsed)
+    }
+}
+
 // MARK: - Terminal surface
 
 #if canImport(UIKit)
@@ -155,6 +223,73 @@ struct TerminalSurface: NSViewRepresentable {
     func updateNSView(_ view: SwiftTerm.TerminalView, context: Context) {}
 }
 #endif
+
+/// Open tabs, shown under the navigation bar once there's more than one.
+private struct TabStrip: View {
+    @Bindable var session: ShellSession
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(Array(session.tabs.enumerated()), id: \.element.id) { index, tab in
+                        chip(index: index, tab: tab).id(tab.id)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+            }
+            .onChange(of: session.selectedTabID) {
+                if let id = session.selectedTabID {
+                    withAnimation { proxy.scrollTo(id) }
+                }
+            }
+        }
+        .background(Theme.bar)
+        .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider).frame(height: 1) }
+    }
+
+    private func chip(index: Int, tab: ShellTab) -> some View {
+        let selected = tab.id == session.selectedTab?.id
+        return HStack(spacing: 6) {
+            Text("\(index + 1)")
+                .font(.mono(12, weight: .semibold))
+                .foregroundStyle(selected ? Theme.accent : Theme.textMuted)
+            Text(tab.title)
+                .font(.system(size: 13))
+                .foregroundStyle(selected ? Theme.text : Theme.textSecondary)
+                .lineLimit(1)
+                .frame(maxWidth: 140)
+            Button {
+                session.close(tab)
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(Theme.textMuted)
+                    .frame(width: 20, height: 20)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Close tab \(index + 1)")
+        }
+        .padding(.leading, 10)
+        .padding(.trailing, 4)
+        .frame(height: 30)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(selected ? Theme.surfaceRaised : Theme.surface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(selected ? Theme.accent.opacity(0.5) : Theme.border, lineWidth: 1)
+        )
+        .contentShape(Rectangle())
+        .onTapGesture { session.selectedTabID = tab.id }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Tab \(index + 1): \(tab.title)")
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+    }
+}
 
 // MARK: - Connection states
 
