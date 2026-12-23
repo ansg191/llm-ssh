@@ -2,7 +2,7 @@ import Foundation
 
 nonisolated enum HostKeyError: LocalizedError, Equatable {
     /// The server presented a different key than the one stored for it.
-    case mismatch(stored: String, presented: String, keyType: String)
+    case mismatch(stored: PresentedHostKey, presented: PresentedHostKey)
     case rejected
 
     var errorDescription: String? {
@@ -27,7 +27,7 @@ nonisolated struct PresentedHostKey: Sendable, Equatable {
 nonisolated enum HostKeyTrust: Equatable {
     case trusted
     case unknown
-    case changed(storedFingerprint: String)
+    case changed(from: PresentedHostKey)
 
     /// The known_hosts identity of a server: OpenSSH uses "[host]:port" for non-default ports.
     static func identity(host: String, port: Int) -> String {
@@ -35,13 +35,12 @@ nonisolated enum HostKeyTrust: Equatable {
         return port == 22 ? host : "[\(host)]:\(port)"
     }
 
-    /// Like OpenSSH, a stored key of the same type must match exactly. A key of a type we've never
-    /// stored for this server is treated as new rather than changed.
+    /// Only a server without any stored key is unknown. A different type of key counts as a change:
+    /// Tern always asks for the types in the same order, so a server shows the same one every time,
+    /// and someone in the middle could offer another type to pass for a first connection.
     static func evaluate(presented: PresentedHostKey, stored: [PresentedHostKey]) -> HostKeyTrust {
         if stored.contains(presented) { return .trusted }
-        if let sameType = stored.first(where: { $0.keyType == presented.keyType }) {
-            return .changed(storedFingerprint: sameType.fingerprint)
-        }
-        return .unknown
+        guard let old = stored.first(where: { $0.keyType == presented.keyType }) ?? stored.first else { return .unknown }
+        return .changed(from: old)
     }
 }

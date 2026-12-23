@@ -149,6 +149,30 @@ struct ShellSessionTests {
         }
     }
 
+    /// Someone in the middle could offer another type of key than the one that's known, to be met with
+    /// the harmless question of a first connection.
+    @Test func warnsWhenAKnownServerShowsAnotherTypeOfKey() async throws {
+        try await run {
+            let identity = HostKeyTrust.identity(host: TestServer.host, port: TestServer.port ?? 22)
+            for (type, byte) in [("ssh-rsa", UInt8(1)), ("ecdsa-sha2-nistp521", 2)] {
+                context.insert(KnownHostRecord(identity: identity, key: PresentedHostKey(keyType: type, blob: Data([byte]))))
+            }
+            try context.save()
+
+            Task { await session.connect() }
+            try await wait(for: "the warning") { session.hostKeyChange != nil || session.hostKeyPrompt != nil }
+            #expect(session.hostKeyPrompt == nil)
+            guard case .failed = session.phase else { Issue.record("\(session.phase)"); return }
+            let change = try #require(session.hostKeyChange)
+
+            // Trusting the new key forgets all the old ones.
+            await session.replaceHostKey(change)
+            #expect(session.phase == .connected)
+            let known = try context.fetch(FetchDescriptor<KnownHostRecord>()).map(\.presentedKey)
+            #expect(known == [change.presented])
+        }
+    }
+
     /// Stopping a task that is still connecting is no failure to show.
     @Test func goesIdleWhenItsTaskIsCancelled() async throws {
         try await run {

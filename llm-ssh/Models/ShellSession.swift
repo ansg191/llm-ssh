@@ -159,7 +159,7 @@ struct HostKeyChange: Identifiable, Equatable {
     let hostName: String
     let address: String
     let identity: String
-    let storedFingerprint: String
+    let stored: PresentedHostKey
     let presented: PresentedHostKey
 
     static func == (lhs: HostKeyChange, rhs: HostKeyChange) -> Bool { lhs.id == rhs.id }
@@ -277,13 +277,13 @@ final class ShellSession {
             connection = nil
             // The server may have hung up while the prompt was open.
             answerHostKeyPrompt(trust: false)
-            if case HostKeyError.mismatch(let stored, let presented, let keyType)? = error as? HostKeyError {
+            if case HostKeyError.mismatch(let stored, let presented)? = error as? HostKeyError {
                 hostKeyChange = HostKeyChange(
                     hostName: host.name,
                     address: host.address,
                     identity: HostKeyTrust.identity(host: host.hostname, port: host.port),
-                    storedFingerprint: stored,
-                    presented: PresentedHostKey(keyType: keyType, blob: Data(base64Encoded: presented) ?? Data())
+                    stored: stored,
+                    presented: presented
                 )
             }
             // Stopping a task cancels the connect that it started. That isn't a failure.
@@ -521,8 +521,8 @@ final class ShellSession {
         switch HostKeyTrust.evaluate(presented: key, stored: stored) {
         case .trusted:
             return
-        case .changed(let storedFingerprint):
-            throw HostKeyError.mismatch(stored: storedFingerprint, presented: key.blob.base64EncodedString(), keyType: key.keyType)
+        case .changed(let old):
+            throw HostKeyError.mismatch(stored: old, presented: key)
         case .unknown:
             phase = .connecting("Waiting for you to check the host key…")
             try await withCheckedThrowingContinuation { continuation in
@@ -544,11 +544,10 @@ final class ShellSession {
         }
     }
 
-    /// After the user confirms a legitimate key change: forget the old key, trust the new one, reconnect.
+    /// After the user confirms a legitimate key change: forget what was known of the server, trust the
+    /// new key, reconnect.
     func replaceHostKey(_ change: HostKeyChange) async {
-        for record in knownKeys(for: change.identity) where record.keyType == change.presented.keyType {
-            context.delete(record)
-        }
+        for record in knownKeys(for: change.identity) { context.delete(record) }
         context.insert(KnownHostRecord(identity: change.identity, key: change.presented))
         try? context.save()
         hostKeyChange = nil

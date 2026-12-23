@@ -117,8 +117,8 @@ final class HostTester {
         switch HostKeyTrust.evaluate(presented: key, stored: stored) {
         case .trusted:
             return
-        case .changed(let storedFingerprint):
-            throw HostKeyError.mismatch(stored: storedFingerprint, presented: key.blob.base64EncodedString(), keyType: key.keyType)
+        case .changed(let old):
+            throw HostKeyError.mismatch(stored: old, presented: key)
         case .unknown:
             state = .testing("Waiting for you to check the host key…")
             try await withCheckedThrowingContinuation { continuation in

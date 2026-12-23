@@ -449,12 +449,12 @@ struct HostKeyChangedView: View {
                 Text("Host key changed")
                     .font(.system(size: 22, weight: .bold))
                     .foregroundStyle(Theme.text)
-                Text("\(change.address) presented a different \(change.presented.keyType) key than the one you trusted. Someone may be intercepting this connection. Tern didn't sign in or send anything.")
+                Text("\(change.address) presented a different key than the one you trusted. Someone may be intercepting this connection. Tern didn't sign in or send anything.")
                     .font(.system(size: 14.5))
                     .foregroundStyle(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
-                fingerprint("Trusted key", change.storedFingerprint, color: Theme.textMuted)
-                fingerprint("Key presented now", change.presented.fingerprint, color: Theme.danger)
+                fingerprint("Trusted key", change.stored, color: Theme.textMuted)
+                fingerprint("Key presented now", change.presented, color: Theme.danger)
                 Text("Only trust the new key if you know the server was reinstalled or its keys were rotated, and you've checked the new fingerprint on the server.")
                     .font(.system(size: 13))
                     .foregroundStyle(Theme.textMuted)
@@ -475,10 +475,10 @@ struct HostKeyChangedView: View {
         }
     }
 
-    private func fingerprint(_ label: String, _ value: String, color: SwiftUI.Color) -> some View {
+    private func fingerprint(_ label: String, _ key: PresentedHostKey, color: SwiftUI.Color) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(label).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.textMuted)
-            Text(value)
+            Text("\(label) (\(key.keyType))").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.textMuted)
+            Text(key.fingerprint)
                 .font(.mono(13, weight: .medium))
                 .foregroundStyle(color)
                 .textSelection(.enabled)

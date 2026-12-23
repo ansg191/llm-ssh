@@ -34,8 +34,8 @@ const WEAK_KEX: &[&str] = &[
 /// Server host key algorithms, in the order that Tern has always asked for them.
 ///
 /// A server with several keys shows the first match, and the app remembers that one. Changing the
-/// order of the first four would show people a "new" key for servers they already trust, so add new
-/// algorithms at the end.
+/// order of the first four would warn people of a changed key on servers they already trust, so add
+/// new algorithms at the end.
 const HOST_KEYS: &[Algorithm] = &[
     Algorithm::Ed25519,
     ecdsa(EcdsaCurve::NistP384),

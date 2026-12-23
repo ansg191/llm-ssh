@@ -17,9 +17,9 @@ struct HostKeyTrustTests {
     @Test func decisions() {
         #expect(HostKeyTrust.evaluate(presented: p384, stored: []) == .unknown)
         #expect(HostKeyTrust.evaluate(presented: p384, stored: [ed25519, p384]) == .trusted)
-        #expect(HostKeyTrust.evaluate(presented: p384Changed, stored: [p384]) == .changed(storedFingerprint: p384.fingerprint))
-        // A key type never seen for this server is new, not changed.
-        #expect(HostKeyTrust.evaluate(presented: ed25519, stored: [p384]) == .unknown)
+        #expect(HostKeyTrust.evaluate(presented: p384Changed, stored: [ed25519, p384]) == .changed(from: p384))
+        // Another type of key than the one that's known is a change too.
+        #expect(HostKeyTrust.evaluate(presented: ed25519, stored: [p384]) == .changed(from: p384))
     }
 }
 
