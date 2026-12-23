@@ -162,6 +162,23 @@ struct ShellSessionTests {
         }
     }
 
+    /// Going back before the server has shown its host key. The question must not come up later.
+    @Test func disconnectsBeforeTheHostKeyArrives() async throws {
+        try await run {
+            var isDone = false
+            Task {
+                await session.connect()
+                isDone = true
+            }
+            while session.phase != .connecting("Connecting to \(TestServer.host)…") { await Task.yield() }
+            session.disconnect()
+            try await wait(for: "the attempt to end") { isDone || session.hostKeyPrompt != nil }
+            #expect(session.phase == .idle)
+            #expect(session.hostKeyPrompt == nil)
+            try await connect()
+        }
+    }
+
     /// Going back while the host key question is open.
     @Test func disconnectsDuringTheHostKeyQuestion() async throws {
         try await run {

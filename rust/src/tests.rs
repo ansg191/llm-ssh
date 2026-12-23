@@ -1,8 +1,11 @@
 //! Tests of the session layer against an SSH server in the same process.
 
 use std::borrow::Cow;
+use std::io;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -10,9 +13,11 @@ use russh::keys::{Algorithm, EcdsaCurve, HashAlg, PrivateKey};
 use russh::server::{self, Auth, ChannelOpenHandle, VerifiedPublicKey};
 use russh::{
     Channel as ServerChannel, ChannelId, ChannelOpenFailure, Disconnect, MethodKind, MethodSet,
-    Preferred, Sig, cipher, compression, kex, mac,
+    Preferred, Sig, SshId, cipher, compression, kex, mac,
 };
-use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, ReadHalf, WriteHalf};
+use tokio::io::{
+    AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf, ReadHalf, WriteHalf,
+};
 use tokio::sync::watch;
 
 use crate::error::{Error, TernErrorCode};
@@ -701,6 +706,72 @@ async fn servers_that_do_not_speak_ssh_2() {
         greeted_with(&junk, false).await.code,
         TernErrorCode::Protocol
     );
+}
+
+/// A server that says one thing and resets the connection, as Linux does when what the client sent
+/// was never read.
+struct ThenReset(&'static [u8]);
+
+impl AsyncRead for ThenReset {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        if self.0.is_empty() {
+            return Poll::Ready(Err(io::ErrorKind::ConnectionReset.into()));
+        }
+        buf.put_slice(std::mem::take(&mut self.0));
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl AsyncWrite for ThenReset {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Poll::Ready(Ok(buf.len()))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+#[tokio::test]
+async fn a_refusal_survives_a_reset() {
+    let error = async |says| {
+        Connection::open(ThenReset(says), Arc::new(|| {}), login(p384()), trusting())
+            .await
+            .err()
+            .expect("connected")
+    };
+    assert_eq!(
+        error(b"Not allowed at this time\r\n").await,
+        Error::new(
+            TernErrorCode::ServerDisconnected,
+            "Not allowed at this time"
+        )
+    );
+    // The network failed, whatever this server speaks.
+    assert_eq!(
+        error(b"hello\r\n").await,
+        TernErrorCode::TransportFailed.into()
+    );
+}
+
+#[tokio::test]
+async fn the_servers_greeting_is_safe_to_show() {
+    let mut setup = Setup::default();
+    setup.config.server_id = SshId::Standard("SSH-2.0-x\u{202e}y\u{2028}z\u{1b}[31m".into());
+    let live = setup.connect().await.unwrap();
+    assert_eq!(live.connection.banner(), "SSH-2.0-x y z [31m");
 }
 
 /// Giving up at any point must end russh's session too, not only the wait for it.

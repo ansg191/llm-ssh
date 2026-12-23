@@ -6,10 +6,10 @@
 use std::collections::VecDeque;
 use std::future::Future;
 use std::io;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::task::{Context, Poll, ready};
+use std::task::{Context, Poll, Waker, ready};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -151,8 +151,11 @@ impl Status {
             if let Some(banner) = &greeting.unsupported {
                 return Error::new(TernErrorCode::UnsupportedProtocol, printable(banner));
             }
+            // Linux ends a refusal with a reset when this side's greeting got there first, so that one
+            // counts however the connection broke.
             if let Some(foreign) = greeting.foreign()
-                && matches!(error, russh::Error::Version | russh::Error::Disconnect)
+                && (greeting.refusal.is_some()
+                    || matches!(error, russh::Error::Version | russh::Error::Disconnect))
             {
                 return foreign;
             }
@@ -540,7 +543,11 @@ impl Connection {
         unfinished.close_socket = None;
 
         let key_exchange = lock(&status.key_exchange).clone().unwrap_or_default();
-        let banner = lock(&status.greeting).banner.clone().unwrap_or_default();
+        let banner = lock(&status.greeting)
+            .banner
+            .as_deref()
+            .map(printable)
+            .unwrap_or_default();
         Ok(Self(Arc::new(Inner {
             handle,
             status,
@@ -555,7 +562,7 @@ impl Connection {
         &self.0.key_exchange
     }
 
-    /// The server's identification line.
+    /// The server's identification line, safe to show.
     pub(crate) fn banner(&self) -> &str {
         &self.0.banner
     }
@@ -865,6 +872,15 @@ struct Reader {
     exited: bool,
     /// The program's output has ended.
     output_ended: bool,
+}
+
+impl Drop for Reader {
+    /// russh keeps the queue of a channel that was closed from here until the connection ends, so
+    /// every stopped command would hold on to up to a window of output. Empty it.
+    fn drop(&mut self) {
+        let mut context = Context::from_waker(Waker::noop());
+        while let Poll::Ready(Some(_)) = pin!(self.half.wait()).poll(&mut context) {}
+    }
 }
 
 impl Reader {

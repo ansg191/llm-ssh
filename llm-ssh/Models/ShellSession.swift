@@ -251,7 +251,7 @@ final class ShellSession {
                 privateKey: key
             ) { [weak self] hostKey in
                 guard let self else { throw HostKeyError.rejected }
-                try await self.verify(hostKey, identity: trustIdentity, address: address)
+                try await self.verify(hostKey, identity: trustIdentity, address: address, attempt: attempt)
             }
             guard attempt == generation else {
                 connection.close()
@@ -514,7 +514,9 @@ final class ShellSession {
 
     // MARK: Host keys
 
-    private func verify(_ key: PresentedHostKey, identity: String, address: String) async throws {
+    private func verify(_ key: PresentedHostKey, identity: String, address: String, attempt: Int) async throws {
+        // Disconnected before the key arrived.
+        guard attempt == generation else { throw HostKeyError.rejected }
         let stored = knownKeys(for: identity).map(\.presentedKey)
         switch HostKeyTrust.evaluate(presented: key, stored: stored) {
         case .trusted:

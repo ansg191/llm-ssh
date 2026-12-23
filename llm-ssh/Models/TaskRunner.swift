@@ -189,6 +189,8 @@ final class TaskRunner {
             try Task.checkCancellation()
             _ = await connect(host.name)
         }
+        // Stopped while the last host was connecting. That's no failure.
+        try Task.checkCancellation()
         if !snapshot.hosts.contains(where: \.isReady) {
             finish(.failed(snapshot.hosts.count == 1
                 ? "Couldn't connect to \(snapshot.hosts[0].name)."
@@ -228,7 +230,7 @@ final class TaskRunner {
         case .failed(let message), .disconnected(let message): message
         default: "Couldn't connect."
         }
-        setStatus(of: [name], to: reason.map { .failed($0) } ?? .ready)
+        setStatus(of: [name], to: reason.map { Task.isCancelled ? .pending : .failed($0) } ?? .ready)
         return reason
     }
 
