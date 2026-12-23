@@ -105,12 +105,20 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Text from the server, safe to show: one line, no control characters, and not too long.
+/// Text from the server, safe to show: one line, in the order it was sent, and not too long.
 pub(crate) fn printable(text: &str) -> String {
     const LIMIT: usize = 200;
+    // Unicode's own line breaks, and the marks that change which way text runs.
+    let misleads = |c| matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
     let mut shown: String = text
         .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
+        .map(|c| {
+            if c.is_control() || misleads(c) {
+                ' '
+            } else {
+                c
+            }
+        })
         .take(LIMIT)
         .collect();
     if text.chars().nth(LIMIT).is_some() {
@@ -126,6 +134,16 @@ mod tests {
     #[test]
     fn server_text_is_cleaned() {
         assert_eq!(printable("bye\r\n\u{1b}[31mnow\n"), "bye   [31mnow");
+        // Line breaks that aren't control characters, and marks that turn the text around.
+        assert_eq!(
+            printable("a\u{2028}b\u{2029}c\u{202e}d\u{2066}e\u{2069}f\u{200f}g\u{61c}h"),
+            "a b c d e f g h"
+        );
+        // Persian and emoji need the joiners.
+        assert_eq!(
+            printable("می\u{200c}خواهم 👩\u{200d}💻"),
+            "می\u{200c}خواهم 👩\u{200d}💻"
+        );
         let long = printable(&"x".repeat(500));
         assert_eq!(long.chars().count(), 201);
         assert!(long.ends_with('…'));

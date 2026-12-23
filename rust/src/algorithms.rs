@@ -68,7 +68,7 @@ const fn rsa(hash: HashAlg) -> Algorithm {
 ///
 /// On a slow link all of it has to arrive before the answer to Ctrl-C can. This much passes in under
 /// half a second at 5 Mbit/s, and still fills most of a 10 Mbit/s link with a round trip of 200 ms.
-const WINDOW_SIZE: u32 = 256 * 1024;
+pub(crate) const WINDOW_SIZE: u32 = 256 * 1024;
 
 pub(crate) fn client_config() -> Arc<Config> {
     let mut config = Config::default();

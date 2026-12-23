@@ -11,6 +11,7 @@ nonisolated enum SSHClientError: LocalizedError, Equatable {
     case serverSilent
     case publicKeyNotAccepted
     case authenticationFailed
+    case mldsaKeyRejected
     case hostKeyRejected
     case connectionClosed
     case ptyRefused
@@ -35,6 +36,8 @@ nonisolated enum SSHClientError: LocalizedError, Equatable {
             "The server doesn't allow public key sign-in for this account."
         case .authenticationFailed:
             "The server rejected your key. Check that its public key is in ~/.ssh/authorized_keys for this user."
+        case .mldsaKeyRejected:
+            "The server rejected your ML-DSA key. Most servers, OpenSSH included, don't accept this key type yet: pick an ECDSA or RSA key for this host. If yours does, check that the public key is in ~/.ssh/authorized_keys for this user."
         case .hostKeyRejected:
             "Connection cancelled: the server's host key wasn't trusted."
         case .connectionClosed:
@@ -66,7 +69,7 @@ nonisolated enum SSHClientError: LocalizedError, Equatable {
         case TernErrorCode_MalformedServerHello: .malformedServerHello
         case TernErrorCode_ServerSilent: .serverSilent
         case TernErrorCode_BadHostKeySignature:
-            .connectFailed("The server's host key signature didn't verify. The connection may be tampered with.")
+            .connectFailed("The server's host key signature couldn't be verified. The connection may be tampered with, or the server's RSA key is larger than 8192 bits, which Tern can't check.")
         case TernErrorCode_HostKeyRejected: .hostKeyRejected
         case TernErrorCode_PublicKeyNotAccepted: .publicKeyNotAccepted
         case TernErrorCode_AuthenticationFailed: .authenticationFailed
@@ -152,6 +155,7 @@ nonisolated final class SSHConnection: @unchecked Sendable {
             switch error.code {
             case TernErrorCode_HostKeyRejected: throw check.failure ?? SSHClientError(error)
             case TernErrorCode_SigningFailed: throw privateKey.signingFailure ?? SSHClientError(error)
+            case TernErrorCode_AuthenticationFailed where privateKey.kind.isSecureEnclave: throw SSHClientError.mldsaKeyRejected
             default: throw describe(error, transport: transport)
             }
         }

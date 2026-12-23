@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Network
 import SwiftData
@@ -150,6 +151,16 @@ struct SSHIntegrationTests {
         }
     }
 
+    /// The usual advice, to check authorized_keys, would send people the wrong way.
+    @Test func explainsARejectedMLDSAKey() async throws {
+        let mldsa = try MLDSA65.PrivateKey()
+        let blob = SSHKeyFormat.mldsaPublicBlob(level: .mldsa65, raw: mldsa.publicKey.rawRepresentation)
+        let key = try SigningKey.external(publicBlob: blob) { try mldsa.signature(for: $0) }
+        await #expect(throws: SSHClientError.mldsaKeyRejected) {
+            _ = try await TestServer.connect(key: key)
+        }
+    }
+
     @Test func explainsAClosedPort() async throws {
         do {
             _ = try await TestServer.connect(port: 1)
@@ -261,6 +272,11 @@ struct ConnectingTests {
         await #expect(throws: SSHClientError.malformedServerHello) { try await connect(to: web) }
         let old = try await FakeServer(says: "SSH-1.5-old\r\n")
         await #expect(throws: SSHClientError.unsupportedProtocol("SSH-1.5-old")) { try await connect(to: old) }
+        // OpenSSH after too many failed sign-ins from one address.
+        let busy = try await FakeServer(says: "Not allowed at this time\r\n", thenCloses: true)
+        await #expect(throws: SSHClientError.connectFailed("The server closed the connection: Not allowed at this time")) {
+            try await connect(to: busy)
+        }
     }
 
     @Test func explainsAnUnknownName() async throws {

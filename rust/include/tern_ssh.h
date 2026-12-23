@@ -306,6 +306,9 @@ struct TernTask *tern_connection_wait_closed(const struct TernConnection *connec
                                              struct TernError **error);
 
 /// Asks the server for a sign of life. `alive` is set when the task finishes.
+///
+/// False once nothing at all has arrived for `timeout_ms`. While output still arrives, the answer may
+/// be queued behind it, so the wait goes on.
 struct TernTask *tern_connection_ping(const struct TernConnection *connection,
                                       uint32_t timeout_ms,
                                       bool *alive);

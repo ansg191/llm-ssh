@@ -563,6 +563,9 @@ pub unsafe extern "C" fn tern_connection_wait_closed(
 }
 
 /// Asks the server for a sign of life. `alive` is set when the task finishes.
+///
+/// False once nothing at all has arrived for `timeout_ms`. While output still arrives, the answer may
+/// be queued behind it, so the wait goes on.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tern_connection_ping(
     connection: *const TernConnection,

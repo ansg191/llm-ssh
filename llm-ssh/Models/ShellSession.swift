@@ -261,13 +261,16 @@ final class ShellSession {
             keyExchange = connection.info.keyExchange
             serverBanner = connection.info.serverBanner
             hostKeyFingerprint = connection.info.hostKey.fingerprint
-            watch(connection, attempt: attempt)
 
             phase = .connecting("Starting shell…")
             if tabs.isEmpty && openTerminal { tabs = [makeTab()] }
             for tab in tabs { try await openShell(in: tab, over: connection) }
+            // Disconnected just as the last shell opened.
+            guard attempt == generation else { return }
             if selectedTabID == nil { selectedTabID = tabs.first?.id }
             phase = .connected
+            // Only now: the end of a connection that isn't up yet would go unnoticed.
+            watch(connection, attempt: attempt)
         } catch {
             guard attempt == generation else { return }
             connection?.close()
@@ -283,7 +286,8 @@ final class ShellSession {
                     presented: PresentedHostKey(keyType: keyType, blob: Data(base64Encoded: presented) ?? Data())
                 )
             }
-            phase = .failed(error.localizedDescription)
+            // Stopping a task cancels the connect that it started. That isn't a failure.
+            phase = Task.isCancelled ? .idle : .failed(error.localizedDescription)
         }
     }
 

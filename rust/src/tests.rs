@@ -175,14 +175,25 @@ impl server::Handler for Server {
         session: &mut server::Session,
     ) -> Result<(), ServerError> {
         let command = String::from_utf8_lossy(command).into_owned();
+        self.log.push(format!("exec {command}"));
         let (name, argument) = command.split_once(' ').unwrap_or((&command, ""));
-        if name == "refuse" {
-            session.channel_failure(channel)?;
-            return Ok(());
+        match name {
+            "refuse" => {
+                session.channel_failure(channel)?;
+                return Ok(());
+            }
+            // Output, and never an answer to the request.
+            "babble" => {
+                session.data(channel, vec![b'x'; argument.parse().unwrap()])?;
+                return Ok(());
+            }
+            // Output before the answer.
+            "eager" => session.data(channel, &b"early "[..])?,
+            _ => {}
         }
         session.channel_success(channel)?;
         match name {
-            "full" => {
+            "full" | "eager" => {
                 session.data(channel, &b"out"[..])?;
                 session.extended_data(channel, 1, &b"err"[..])?;
                 session.exit_status_request(channel, 7)?;
@@ -670,6 +681,15 @@ async fn servers_that_do_not_speak_ssh_2() {
         greeted_with(b"", true).await,
         TernErrorCode::ConnectionClosed.into()
     );
+    // OpenSSH turns an address away in plain text, before its greeting.
+    for refusal in ["Not allowed at this time", "Exceeded MaxStartups"] {
+        for end in [true, false] {
+            assert_eq!(
+                greeted_with(format!("{refusal}\r\n").as_bytes(), end).await,
+                Error::new(TernErrorCode::ServerDisconnected, refusal)
+            );
+        }
+    }
     // A greeting, then nothing.
     assert_eq!(
         greeted_with(b"SSH-2.0-Slow\r\n", false).await,
@@ -891,6 +911,20 @@ async fn refusals_are_told_apart() {
     assert_eq!(read_all(&channel).await.1, Some(7));
 }
 
+/// Output may come before the answer to the request, but only so much of it.
+#[tokio::test]
+async fn output_before_the_answer() {
+    let live = live().await;
+    let channel = live.connection.exec(b"eager".to_vec()).await.unwrap();
+    assert_eq!(read_all(&channel).await.0, b"early outerr");
+
+    let babble = live.connection.exec(b"babble 4000000".to_vec());
+    let error = within(SOON, babble).await.err().unwrap();
+    assert_eq!(error, TernErrorCode::ExecRefused.into());
+    live.log.wait_for("close").await;
+    assert!(live.connection.ping(SOON).await);
+}
+
 #[tokio::test]
 async fn a_shell_echoes_resizes_and_closes() {
     let live = live().await;
@@ -933,7 +967,8 @@ async fn dropping_a_channel_closes_it() {
     live.log.wait_for("close").await;
 }
 
-/// Cancelling at any point of opening a channel must not leave one behind on the server.
+/// Cancelling at any point of opening a channel must not leave one behind on the server, and a command
+/// that hasn't left yet must not run.
 #[tokio::test]
 async fn giving_up_on_a_channel_closes_it() {
     let live = live().await;
@@ -941,6 +976,7 @@ async fn giving_up_on_a_channel_closes_it() {
     assert!(futures_poll_once(&mut opening).await.is_none());
     drop(opening);
     live.log.wait_for("close").await;
+    assert!(!live.log.lines().contains(&"exec wait".into()));
     assert!(live.connection.is_active());
 }
 
@@ -1097,6 +1133,49 @@ async fn ping_needs_a_live_connection() {
     live.link.send_replace(Link::Cut);
     within(SOON, live.connection.ended()).await;
     assert!(!live.connection.ping(SOON).await);
+}
+
+/// An app that was suspended finds its timers long overdue, before anything that arrived meanwhile.
+#[tokio::test(start_paused = true)]
+async fn a_ping_outlives_a_suspension() {
+    let limit = Duration::from_secs(10);
+    let (client, server) = slow_link(Duration::from_millis(100), usize::MAX);
+    serve(server_config(), Server::default(), server);
+    let connection = Connection::open(client, Arc::new(|| {}), login(p384()), trusting())
+        .await
+        .unwrap();
+    let mut ping = Box::pin(connection.ping(limit));
+    assert!(futures_poll_once(&mut ping).await.is_none());
+    tokio::time::advance(Duration::from_secs(300)).await;
+    assert!(ping.await);
+}
+
+/// The answer waits behind output that takes longer than the limit to arrive.
+#[tokio::test(start_paused = true)]
+async fn a_ping_waits_while_output_arrives() {
+    let limit = Duration::from_secs(2);
+    let (client, server) = slow_link(Duration::from_millis(100), 25_000);
+    serve(server_config(), Server::default(), server);
+    let connection = Connection::open(client, Arc::new(|| {}), login(p384()), trusting())
+        .await
+        .unwrap();
+    let flood = connection.exec(b"flood 1000000".to_vec()).await.unwrap();
+    assert!(matches!(flood.read().await, Output::Bytes(_)));
+    let start = tokio::time::Instant::now();
+    assert!(connection.ping(limit).await);
+    assert!(start.elapsed() > limit, "{:?}", start.elapsed());
+}
+
+/// What arrived before the link froze doesn't count as an answer.
+#[tokio::test(start_paused = true)]
+async fn a_ping_over_a_frozen_link_gives_up() {
+    let limit = Duration::from_secs(10);
+    let live = live().await;
+    live.link.send_replace(Link::Frozen);
+    let start = tokio::time::Instant::now();
+    assert!(!live.connection.ping(limit).await);
+    assert!(start.elapsed() < limit * 2, "{:?}", start.elapsed());
+    assert!(live.connection.is_active());
 }
 
 /// New session keys in the middle of a session must go unnoticed.

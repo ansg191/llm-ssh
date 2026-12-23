@@ -166,8 +166,16 @@ nonisolated final class NetworkTransport: Sendable {
         guard moved else { return }
         // From Wi-Fi to cellular, say. TCP can't move along, so without this the terminal would look
         // alive until the keepalive gives up. The old network gets a moment to come back.
-        queue.asyncAfter(deadline: .now() + networkChangeGrace) { [weak self] in
+        giveUp(unlessChangedSince: changes)
+    }
+
+    private func giveUp(unlessChangedSince changes: Int) {
+        let deadline = DispatchTime.now() + networkChangeGrace
+        queue.asyncAfter(deadline: deadline) { [weak self] in
             guard let self, state.withLock({ $0.pathChanges == changes }) else { return }
+            // This late means that iOS had suspended Tern. The old network may be back by now, and the
+            // news of it still in the queue.
+            guard DispatchTime.now() < deadline + .seconds(1) else { return giveUp(unlessChangedSince: changes) }
             fail(.networkChanged)
         }
     }

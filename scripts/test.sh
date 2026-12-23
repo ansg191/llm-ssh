@@ -71,6 +71,8 @@ PasswordAuthentication no
 KbdInteractiveAuthentication no
 UsePAM no
 StrictModes no
+# Some tests sign in with the wrong key. A few of those, and sshd would lock out the rest.
+PerSourcePenalties no
 EOF
     /usr/sbin/sshd -D -e -f "$work/sshd_config" 2>"$work/sshd.log" &
     sshd_pid=$!
