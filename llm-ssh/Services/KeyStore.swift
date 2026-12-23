@@ -1,4 +1,3 @@
-import CryptoExtras
 import CryptoKit
 import Foundation
 import LocalAuthentication
@@ -100,41 +99,18 @@ nonisolated enum KeyStore {
             return StoredKey(kind: .secureEnclaveMLDSA87, bits: 0,
                              publicBlob: SSHKeyFormat.mldsaPublicBlob(level: .mldsa87, raw: key.publicKey.rawRepresentation),
                              account: account)
-        case .ecdsaP384:
-            let key = P384.Signing.PrivateKey()
-            try storeSecret(key.rawRepresentation, account: account, requireUserPresence: requireUserPresence)
-            return StoredKey(kind: .ecdsaP384, bits: 384,
-                             publicBlob: SSHKeyFormat.ecdsaPublicBlob(curve: .p384, x963: key.publicKey.x963Representation),
-                             account: account)
-        case .ecdsaP521:
-            let key = P521.Signing.PrivateKey()
-            try storeSecret(key.rawRepresentation, account: account, requireUserPresence: requireUserPresence)
-            return StoredKey(kind: .ecdsaP521, bits: 521,
-                             publicBlob: SSHKeyFormat.ecdsaPublicBlob(curve: .p521, x963: key.publicKey.x963Representation),
-                             account: account)
-        case .rsa3072, .rsa4096:
-            let key = try _RSA.Signing.PrivateKey(keySize: _RSA.Signing.KeySize(bitCount: spec.bits))
-            let primitives = try key.publicKey.getKeyPrimitives()
-            try storeSecret(key.derRepresentation, account: account, requireUserPresence: requireUserPresence)
-            return StoredKey(kind: .rsa, bits: spec.bits,
-                             publicBlob: SSHKeyFormat.rsaPublicBlob(modulus: primitives.modulus, exponent: primitives.publicExponent),
-                             account: account)
+        case .ecdsaP384, .ecdsaP521, .rsa3072, .rsa4096:
+            return try store(SigningKey.generate(spec.kind, bits: spec.bits), account: account, requireUserPresence: requireUserPresence)
         }
     }
 
     static func importKey(_ parsed: ParsedPrivateKey, requireUserPresence: Bool) throws -> StoredKey {
-        let account = UUID().uuidString
-        switch parsed.key {
-        case .ecdsaP384(let key):
-            try storeSecret(key.rawRepresentation, account: account, requireUserPresence: requireUserPresence)
-            return StoredKey(kind: .ecdsaP384, bits: 384, publicBlob: parsed.publicBlob, account: account)
-        case .ecdsaP521(let key):
-            try storeSecret(key.rawRepresentation, account: account, requireUserPresence: requireUserPresence)
-            return StoredKey(kind: .ecdsaP521, bits: 521, publicBlob: parsed.publicBlob, account: account)
-        case .rsa(let der, let bits, let blob):
-            try storeSecret(der, account: account, requireUserPresence: requireUserPresence)
-            return StoredKey(kind: .rsa, bits: bits, publicBlob: blob, account: account)
-        }
+        try store(parsed.key, account: UUID().uuidString, requireUserPresence: requireUserPresence)
+    }
+
+    private static func store(_ key: SigningKey, account: String, requireUserPresence: Bool) throws -> StoredKey {
+        try storeSecret(key.secret, account: account, requireUserPresence: requireUserPresence)
+        return StoredKey(kind: key.kind, bits: key.bits, publicBlob: key.publicBlob, account: account)
     }
 
     static func deleteKey(account: String) {

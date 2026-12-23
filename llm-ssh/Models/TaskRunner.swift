@@ -426,7 +426,7 @@ final class TaskRunner {
                             report = AIBackend.report(exec, timeLimit: timeLimit, redact: settings.redactSecrets, limit: perHostLimit)
                         }
                     } catch {
-                        let message = SSHConnection.describe(error).localizedDescription
+                        let message = error.localizedDescription
                         result.error = message
                         if shell.phase != .connected || !shell.connectionIsActive {
                             result.error = "The connection dropped: \(message)"

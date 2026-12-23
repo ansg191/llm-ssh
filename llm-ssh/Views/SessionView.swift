@@ -107,7 +107,7 @@ struct SessionView: View {
     private var statusLine: some View {
         switch session.phase {
         case .connected:
-            Text("● \(KexPolicy.displayName(session.keyExchange ?? ""))")
+            Text("● \(session.keyExchange?.displayName ?? "connected")")
                 .foregroundStyle(Theme.success)
         case .connecting:
             Text("◌ connecting…").foregroundStyle(Theme.textMuted)
@@ -169,7 +169,7 @@ struct SessionView: View {
         Menu {
             Section("Connection") {
                 if let kex = session.keyExchange {
-                    Label("Key exchange: \(KexPolicy.displayName(kex)), not post-quantum", systemImage: "lock")
+                    Label("Key exchange: \(kex.displayName), \(kex.isPostQuantum ? "post-quantum" : "not post-quantum")", systemImage: "lock")
                 }
                 if let fingerprint = session.hostKeyFingerprint {
                     Label("Host key \(fingerprint)", systemImage: "checkmark.shield")

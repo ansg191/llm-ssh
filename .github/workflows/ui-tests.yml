@@ -45,6 +45,21 @@ jobs:
           path: build/SourcePackages
           key: spm-${{ runner.os }}-${{ hashFiles('llm-ssh.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
 
+      # Xcode's "Build tern-ssh" phase runs cargo.
+      - name: Install the Rust toolchain
+        working-directory: rust
+        run: rustup toolchain install
+
+      # CI saves this cache too.
+      - name: Restore Cargo
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            rust/target
+          key: cargo-app-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust/rust-toolchain.toml', 'rust/Cargo.toml', 'rust/Cargo.lock') }}
+
       - name: Download Metal toolchain
         run: xcodebuild -downloadComponent MetalToolchain
 

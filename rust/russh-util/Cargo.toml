@@ -1,0 +1,15 @@
+# russh-util 0.66.0 (https://github.com/warp-tech/russh, Apache-2.0), changed for Tern.
+# Only src/runtime.rs differs from upstream; its header says how. When russh is updated, take the
+# matching russh-util release and carry that change over.
+[package]
+name = "russh-util"
+version = "0.66.0"
+description = "Runtime abstraction utilities for russh."
+edition = "2024"
+rust-version = "1.89"
+license = "Apache-2.0"
+homepage = "https://github.com/warp-tech/russh"
+publish = false
+
+[dependencies]
+tokio = { version = "1.17.0", features = ["io-util", "rt", "sync", "macros"] }

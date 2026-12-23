@@ -1,7 +1,5 @@
-import CryptoKit
 import Foundation
-import NIOCore
-import NIOSSH
+import Network
 import SwiftData
 import Testing
 @testable import llm_ssh
@@ -23,6 +21,13 @@ nonisolated enum TestServer {
             .flatMap { String(data: $0, encoding: .utf8) }
     }
 
+    /// A P-521 and an RSA key that the server also accepts.
+    static var otherKeyTexts: [String] {
+        (environment["TERN_TEST_SSH_OTHER_KEYS"] ?? "").split(separator: ",")
+            .compactMap { Data(base64Encoded: String($0)) }
+            .compactMap { String(data: $0, encoding: .utf8) }
+    }
+
     static var isAvailable: Bool { port != nil && keyText != nil }
 
     struct Missing: Error {}
@@ -32,21 +37,16 @@ nonisolated enum TestServer {
         return try SSHKeyFormat.parsePrivateKey(keyText)
     }
 
-    static func signingKey() throws -> NIOSSHPrivateKey {
-        guard case .ecdsaP384(let key) = try parsedKey().key else { throw Missing() }
-        return NIOSSHPrivateKey(p384Key: key)
-    }
-
     static func connect(
         user: String = TestServer.user,
         port: Int? = nil,
-        key: NIOSSHPrivateKey? = nil,
-        validateHostKey: @escaping @Sendable (NIOSSHPublicKey) async throws -> Void = { _ in }
+        key: SigningKey? = nil,
+        validateHostKey: @escaping @Sendable (PresentedHostKey) async throws -> Void = { _ in }
     ) async throws -> SSHConnection {
         guard let serverPort = port ?? self.port else { throw Missing() }
         return try await SSHConnection.connect(
             host: host, port: serverPort, username: user,
-            privateKey: try key ?? signingKey(),
+            privateKey: try key ?? parsedKey().key,
             validateHostKey: validateHostKey
         )
     }
@@ -66,7 +66,8 @@ struct SSHIntegrationTests {
     @Test func runsCommandsAndReportsExitStatus() async throws {
         let connection = try await TestServer.connect()
         defer { connection.close() }
-        #expect(KexPolicy.allowed.contains(connection.info.keyExchange))
+        // Both test servers run an OpenSSH that has the hybrids.
+        #expect(connection.info.keyExchange.isPostQuantum, "\(connection.info.keyExchange)")
         #expect(connection.info.serverBanner.hasPrefix("SSH-2.0-"))
 
         let result = try await connection.exec("echo hello; exit 3")
@@ -129,22 +130,22 @@ struct SSHIntegrationTests {
 
     @Test func showsTheHostKeyAndHonoursARejection() async throws {
         let seen = Box<PresentedHostKey>()
-        let connection = try await TestServer.connect { seen.append(PresentedHostKey($0)) }
+        let connection = try await TestServer.connect { seen.append($0) }
         connection.close()
         let key = try #require(seen.values.first)
         #expect(key.fingerprint.hasPrefix("SHA256:"))
         #expect(!key.blob.isEmpty)
 
-        await #expect(throws: (any Error).self) {
+        await #expect(throws: HostKeyError.rejected) {
             _ = try await TestServer.connect { _ in throw HostKeyError.rejected }
         }
     }
 
     @Test func refusesAnUnknownKeyOrUser() async throws {
-        await #expect(throws: (any Error).self) {
-            _ = try await TestServer.connect(key: NIOSSHPrivateKey(p384Key: P384.Signing.PrivateKey()))
+        await #expect(throws: SSHClientError.authenticationFailed) {
+            _ = try await TestServer.connect(key: SigningKey.generate(.ecdsaP384, bits: 384))
         }
-        await #expect(throws: (any Error).self) {
+        await #expect(throws: SSHClientError.authenticationFailed) {
             _ = try await TestServer.connect(user: "nobody")
         }
     }
@@ -154,7 +155,7 @@ struct SSHIntegrationTests {
             _ = try await TestServer.connect(port: 1)
             Issue.record("Connected to a closed port")
         } catch {
-            #expect(SSHConnection.describe(error).localizedDescription.localizedCaseInsensitiveContains("refused"))
+            #expect(error.localizedDescription.localizedCaseInsensitiveContains("refused"))
         }
     }
 
@@ -162,10 +163,161 @@ struct SSHIntegrationTests {
         let connection = try await TestServer.connect()
         #expect(connection.isActive)
         connection.close()
-        _ = try? await connection.closed.get()
+        #expect(await connection.waitUntilClosed() == nil)
         #expect(!connection.isActive)
-        await #expect(throws: (any Error).self) { _ = try await connection.exec("true") }
+        #expect(await !connection.ping())
+        await #expect(throws: SSHClientError.connectionClosed) { _ = try await connection.exec("true") }
     }
+
+    /// Several checks can overlap: the app comes back to the foreground just as the network does.
+    @Test func answersPings() async throws {
+        let connection = try await TestServer.connect()
+        defer { connection.close() }
+        let answers = await withTaskGroup(of: Bool.self) { group in
+            for _ in 0..<5 { group.addTask { await connection.ping() } }
+            return await group.reduce(into: []) { $0.append($1) }
+        }
+        #expect(answers == [Bool](repeating: true, count: 5))
+        #expect(connection.isActive)
+    }
+
+    @Test func saysWhyAConnectionWasGivenUp() async throws {
+        let connection = try await TestServer.connect()
+        let reason = connection.abandon()
+        #expect(reason as? NetworkTransport.Failure == .unresponsive)
+        #expect(await connection.waitUntilClosed() as? NetworkTransport.Failure == .unresponsive)
+    }
+
+    @Test func runsAShell() async throws {
+        let connection = try await TestServer.connect()
+        defer { connection.close() }
+        let shell = try await connection.openShell(columns: 91, rows: 33)
+        shell.write(Data("stty size; exit 7\n".utf8))
+        var output: [UInt8] = []
+        var status: Int?
+        reading: while let event = await shell.read() {
+            switch event {
+            case .output(let bytes): output += bytes
+            case .closed(let exitStatus, let connectionLost):
+                status = exitStatus
+                #expect(!connectionLost)
+                break reading
+            }
+        }
+        #expect(String(decoding: output, as: UTF8.self).contains("33 91"))
+        #expect(status == 7)
+        #expect(connection.isActive)
+    }
+
+    @Test func keepsTheStartAndTheEndOfLongOutput() async throws {
+        let connection = try await TestServer.connect()
+        defer { connection.close() }
+        let result = try await connection.exec("echo first; head -c 3000000 /dev/zero | tr '\\0' x; echo; echo last", maxBytes: 4096)
+        #expect(result.output.hasPrefix("first\n"))
+        #expect(result.output.hasSuffix("x\nlast\n"))
+        #expect(result.truncated)
+        #expect(result.exitStatus == 0)
+        #expect(result.output.contains("[\(3_000_012 - 4096) bytes of output not kept]"))
+    }
+
+    @Test func returnsPartialOutputWhenCancelled() async throws {
+        let connection = try await TestServer.connect()
+        defer { connection.close() }
+        let command = Task { try await connection.exec("echo started; sleep 30") }
+        try await Task.sleep(for: .milliseconds(700))
+        command.cancel()
+        let result = try await command.value
+        #expect(result.output == "started\n")
+        #expect(!result.timedOut)
+        #expect(connection.isActive)
+    }
+
+    /// ssh-keygen made these, and the server knows them all.
+    @Test func signsInWithEveryKindOfSoftwareKey() async throws {
+        let keys = try TestServer.otherKeyTexts.map(SSHKeyFormat.parsePrivateKey)
+        #expect(keys.map(\.algorithmName) == ["ECDSA P-521", "RSA 3072"])
+        for parsed in keys {
+            // As if it came back from the Keychain.
+            let key = try SigningKey.load(parsed.key.kind, secret: parsed.key.secret)
+            let connection = try await TestServer.connect(key: key)
+            #expect(try await connection.exec("echo in").output == "in\n", "\(parsed.algorithmName)")
+            connection.close()
+        }
+    }
+}
+
+/// How connecting fails, without a server that speaks SSH.
+@Suite("Connecting")
+struct ConnectingTests {
+    private func connect(to server: FakeServer) async throws {
+        _ = try await SSHConnection.connect(
+            host: "127.0.0.1", port: Int(server.port), username: "me",
+            privateKey: SigningKey.generate(.ecdsaP384, bits: 384)
+        ) { _ in }
+    }
+
+    @Test func explainsWhatIsntSSH() async throws {
+        let web = try await FakeServer(says: "HTTP/1.1 400 Bad Request\r\n\r\n", thenCloses: true)
+        await #expect(throws: SSHClientError.malformedServerHello) { try await connect(to: web) }
+        let old = try await FakeServer(says: "SSH-1.5-old\r\n")
+        await #expect(throws: SSHClientError.unsupportedProtocol("SSH-1.5-old")) { try await connect(to: old) }
+    }
+
+    @Test func explainsAnUnknownName() async throws {
+        do {
+            _ = try await SSHConnection.connect(host: "tern-test.invalid", port: 22, username: "me",
+                                                privateKey: SigningKey.generate(.ecdsaP384, bits: 384)) { _ in }
+            Issue.record("Connected to a host that doesn't exist")
+        } catch {
+            #expect(error.localizedDescription == "The host name couldn't be found.")
+        }
+    }
+
+    /// The user taps Cancel while a server says nothing.
+    @Test(.timeLimit(.minutes(1))) func stopsWhenCancelled() async throws {
+        let silent = try await FakeServer(says: "")
+        let attempt = Task { try await connect(to: silent) }
+        try await Task.sleep(for: .milliseconds(300))
+        let start = ContinuousClock.now
+        attempt.cancel()
+        await #expect(throws: (any Error).self) { try await attempt.value }
+        #expect(ContinuousClock.now - start < .seconds(2))
+        // The socket closes as well, not just the wait.
+        await silent.waitUntilClientLeaves()
+    }
+}
+
+/// Accepts one connection on this Mac, says one thing, and waits.
+nonisolated private final class FakeServer: Sendable {
+    private let listener: NWListener
+    private let (left, leaving) = AsyncStream.makeStream(of: Void.self)
+    var port: UInt16 { listener.port?.rawValue ?? 0 }
+
+    init(says greeting: String, thenCloses closes: Bool = false) async throws {
+        listener = try NWListener(using: .tcp, on: .any)
+        let queue = DispatchQueue(label: "fake server")
+        listener.newConnectionHandler = { [leaving] connection in
+            connection.start(queue: queue)
+            if !greeting.isEmpty {
+                connection.send(content: Data(greeting.utf8), contentContext: closes ? .finalMessage : .defaultMessage,
+                                isComplete: closes, completion: .contentProcessed { _ in })
+            }
+            @Sendable func drain() {
+                connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { _, _, isComplete, error in
+                    if isComplete || error != nil { leaving.finish() } else { drain() }
+                }
+            }
+            drain()
+        }
+        let (ready, becomingReady) = AsyncStream.makeStream(of: Void.self)
+        listener.stateUpdateHandler = { if case .ready = $0 { becomingReady.finish() } }
+        listener.start(queue: queue)
+        for await _ in ready {}
+    }
+
+    deinit { listener.cancel() }
+
+    func waitUntilClientLeaves() async { for await _ in left {} }
 }
 
 /// The host editor's Test connection button, end to end.

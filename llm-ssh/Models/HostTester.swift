@@ -68,7 +68,7 @@ final class HostTester {
             let snapshot = identity.loaderSnapshot
             state = .testing("Unlocking \u{201C}\(snapshot.name)\u{201D}…")
             let key = try await Task.detached(priority: .userInitiated) {
-                try SSHIdentityLoader.privateKey(for: snapshot, host: name)
+                try SSHIdentityLoader.signingKey(for: snapshot, host: name)
             }.value
             try Task.checkCancellation()
 
@@ -81,7 +81,7 @@ final class HostTester {
                 privateKey: key
             ) { [weak self] hostKey in
                 guard let self else { throw HostKeyError.rejected }
-                try await self.verify(PresentedHostKey(hostKey), identity: trustIdentity, name: name, address: address)
+                try await self.verify(hostKey, identity: trustIdentity, name: name, address: address)
             }
             try Task.checkCancellation()
 
@@ -97,14 +97,15 @@ final class HostTester {
             }
         } catch {
             connection?.close()
-            hostKeyPrompt = nil
+            // The server may have hung up while the prompt was open.
+            answerHostKeyPrompt(trust: false)
             guard !Task.isCancelled else { return }
             if case HostKeyError.mismatch? = error as? HostKeyError {
                 state = .failed("The server's key doesn't match the one Tern saved for \(address). Connect from the host screen to review it.")
             } else if case HostKeyError.rejected? = error as? HostKeyError {
                 state = .failed("You didn't trust the server's key, so Tern didn't sign in.")
             } else {
-                state = .failed(SSHConnection.describe(error).localizedDescription)
+                state = .failed(error.localizedDescription)
             }
         }
     }

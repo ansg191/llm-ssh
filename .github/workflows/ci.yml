@@ -21,6 +21,43 @@ env:
   DESTINATION: platform=iOS Simulator,name=iPhone 18 Pro,OS=27.0
 
 jobs:
+  rust:
+    name: Rust
+    runs-on: xcode-27
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      # rust-toolchain.toml names the compiler, its components and the targets.
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+
+      - name: Cache Cargo
+        uses: actions/cache@v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            rust/target
+          key: cargo-check-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust/rust-toolchain.toml', 'rust/Cargo.toml', 'rust/Cargo.lock') }}
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --target aarch64-apple-ios-sim -- -D warnings
+
+      # Also checks that include/tern_ssh.h matches the code.
+      - name: Test
+        run: cargo test --locked
+
   build:
     name: Build
     runs-on: xcode-27
@@ -36,6 +73,20 @@ jobs:
         with:
           path: build/SourcePackages
           key: spm-${{ runner.os }}-${{ hashFiles('llm-ssh.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+
+      # Xcode's "Build tern-ssh" phase runs cargo.
+      - name: Install the Rust toolchain
+        working-directory: rust
+        run: rustup toolchain install
+
+      - name: Cache Cargo
+        uses: actions/cache@v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            rust/target
+          key: cargo-app-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust/rust-toolchain.toml', 'rust/Cargo.toml', 'rust/Cargo.lock') }}
 
       - name: Download Metal toolchain
         run: xcodebuild -downloadComponent MetalToolchain

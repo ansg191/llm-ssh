@@ -1,5 +1,4 @@
 import Foundation
-import NIOSSH
 
 nonisolated enum HostKeyError: LocalizedError, Equatable {
     /// The server presented a different key than the one stored for it.
@@ -20,17 +19,6 @@ nonisolated enum HostKeyError: LocalizedError, Equatable {
 nonisolated struct PresentedHostKey: Sendable, Equatable {
     let keyType: String
     let blob: Data
-
-    init(keyType: String, blob: Data) {
-        self.keyType = keyType
-        self.blob = blob
-    }
-
-    init(_ key: NIOSSHPublicKey) {
-        let parts = String(openSSHPublicKey: key).split(separator: " ")
-        keyType = parts.first.map(String.init) ?? "unknown"
-        blob = parts.count > 1 ? Data(base64Encoded: String(parts[1])) ?? Data() : Data()
-    }
 
     var fingerprint: String { SSHKeyFormat.fingerprint(blob) }
 }
@@ -54,6 +42,6 @@ nonisolated enum HostKeyTrust: Equatable {
         if let sameType = stored.first(where: { $0.keyType == presented.keyType }) {
             return .changed(storedFingerprint: sameType.fingerprint)
         }
-        return stored.isEmpty ? .unknown : .unknown
+        return .unknown
     }
 }

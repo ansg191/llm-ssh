@@ -1,0 +1,202 @@
+import Foundation
+import Synchronization
+import TernSSH
+
+/// Runs Rust futures on Swift's concurrency runtime.
+///
+/// The Rust side has no threads of its own for this: a Swift task polls the future on the cooperative
+/// pool, sleeps while it waits, and polls again when Rust's waker says so.
+nonisolated enum RustRuntime {
+    private static let started: Void = tern_runtime_install(TernSpawner(ctx: nil, spawn: { _, task in
+        guard let task else { return }
+        startInBackground(RustTask(task))
+    }))
+
+    /// Rust starts background tasks of its own (each connection's session loop). They come here.
+    /// Call this before connecting; only the first call does anything.
+    static func start() { started }
+
+    private static func startInBackground(_ task: consuming RustTask) {
+        // A closure can't consume a noncopyable value it captured, except out of an Optional.
+        var slot: RustTask? = consume task
+        Task.detached(priority: .userInitiated) {
+            if let task = slot.take() { await task.finish() }
+        }
+    }
+
+    /// Runs a task that ends with an object or an error. Throws `CancellationError`, and drops the
+    /// future, if this Swift task is cancelled first.
+    @concurrent
+    static func object(
+        _ start: (_ out: UnsafeMutablePointer<OpaquePointer?>, _ error: UnsafeMutablePointer<OpaquePointer?>) -> OpaquePointer?
+    ) async throws -> OpaquePointer {
+        // Rust writes here during a poll, so these have to outlive the task.
+        let out = Slot<OpaquePointer?>(nil), error = Slot<OpaquePointer?>(nil)
+        guard let task = start(out.pointer, error.pointer) else { throw RustError.unexplained }
+        guard await RustTask(task).finishUnlessCancelled() else { throw CancellationError() }
+        if let object = out.value { return object }
+        throw RustError(taking: error.value)
+    }
+}
+
+/// Memory at a fixed address, for Rust to write a result to.
+nonisolated final class Slot<Value>: @unchecked Sendable {
+    let pointer = UnsafeMutablePointer<Value>.allocate(capacity: 1)
+
+    init(_ value: Value) { pointer.initialize(to: value) }
+
+    deinit {
+        pointer.deinitialize(count: 1)
+        pointer.deallocate()
+    }
+
+    /// Read this only once the task that writes it is done.
+    var value: Value { withExtendedLifetime(self) { pointer.pointee } }
+}
+
+/// Owns a Rust future. It can't be copied, so it is freed exactly once, whichever way it goes.
+nonisolated struct RustTask: ~Copyable, @unchecked Sendable {
+    private let raw: OpaquePointer
+
+    init(_ raw: OpaquePointer) { self.raw = raw }
+
+    deinit { tern_task_free(raw) }
+
+    /// Polls to the end, even if this Swift task is cancelled.
+    ///
+    /// Without `@concurrent` this would run on the caller's actor, which for UI code is the main thread.
+    @concurrent
+    consuming func finish() async {
+        let signal = WakeSignal()
+        tern_task_set_waker(raw, signal.makeWaker())
+        while !tern_task_poll(raw) { await signal.wait() }
+    }
+
+    /// Polls to the end, or until this Swift task is cancelled. False if it was cancelled first.
+    @concurrent
+    consuming func finishUnlessCancelled() async -> Bool {
+        let signal = WakeSignal()
+        tern_task_set_waker(raw, signal.makeWaker())
+        return await withTaskCancellationHandler {
+            while !Task.isCancelled {
+                if tern_task_poll(raw) { return true }
+                await signal.wait()
+            }
+            return false
+        } onCancel: {
+            signal.wake()
+        }
+    }
+}
+
+/// The link between a Rust waker and the Swift task that polls. Any number of wakes between two
+/// polls count as one.
+nonisolated final class WakeSignal: Sendable {
+    private enum State {
+        case idle
+        case woken
+        case waiting(UnsafeContinuation<Void, Never>)
+    }
+
+    private let state = Mutex(State.idle)
+
+    /// Any thread, any number of times, also during a poll and after the last one.
+    func wake() {
+        let waiter = state.withLock { state -> UnsafeContinuation<Void, Never>? in
+            guard case .waiting(let continuation) = state else {
+                state = .woken
+                return nil
+            }
+            // Taken out under the lock, so nobody can resume it twice.
+            state = .idle
+            return continuation
+        }
+        waiter?.resume()
+    }
+
+    /// Waits for a wake since the last `wait()`. Only one task may wait.
+    func wait() async {
+        if takeWake() {
+            // Woken during the poll. Let others run first, or a busy future would keep this thread.
+            await Task.yield()
+            return
+        }
+        await withUnsafeContinuation { continuation in
+            let woken = state.withLock { state in
+                if case .woken = state {
+                    state = .idle
+                    return true
+                }
+                state = .waiting(continuation)
+                return false
+            }
+            if woken { continuation.resume() }
+        }
+    }
+
+    private func takeWake() -> Bool {
+        state.withLock { state in
+            guard case .woken = state else { return false }
+            state = .idle
+            return true
+        }
+    }
+
+    /// A waker that owns a reference to this signal, until Rust releases it.
+    func makeWaker() -> TernWaker {
+        TernWaker(
+            ctx: Unmanaged.passRetained(self).toOpaque(),
+            wake: { Unmanaged<WakeSignal>.fromOpaque($0!).takeUnretainedValue().wake() },
+            release: { Unmanaged<WakeSignal>.fromOpaque($0!).release() }
+        )
+    }
+}
+
+// MARK: - Values
+
+/// Why something failed in Rust. The callers turn it into `SSHClientError` or `KeyImportError`.
+nonisolated struct RustError: Error, Equatable {
+    let code: TernErrorCode
+    let detail: String
+
+    /// Rust gave neither a result nor a reason, which takes a bug there.
+    static let unexplained = RustError(code: TernErrorCode_Internal, detail: "")
+
+    init(code: TernErrorCode, detail: String) {
+        self.code = code
+        self.detail = detail
+    }
+
+    init(taking error: OpaquePointer?) {
+        guard let error else {
+            self = .unexplained
+            return
+        }
+        code = tern_error_code(error)
+        detail = tern_error_detail(error).string
+        tern_error_free(error)
+    }
+}
+
+extension TernSlice {
+    /// A copy of the bytes.
+    nonisolated var copy: Data { data.map { Data(bytes: $0, count: Int(len)) } ?? Data() }
+    nonisolated var string: String { String(decoding: copy, as: UTF8.self) }
+}
+
+extension TernBuffer {
+    /// Copies the bytes out, then wipes and frees Rust's.
+    nonisolated consuming func take<Copy>(_ copy: (UnsafeBufferPointer<UInt8>) -> Copy) -> Copy {
+        defer { tern_buffer_free(self) }
+        return copy(UnsafeBufferPointer(start: data, count: Int(len)))
+    }
+}
+
+extension ContiguousBytes {
+    /// Lends the bytes to Rust for one call.
+    nonisolated func withSlice<Result>(_ body: (TernSlice) throws -> Result) rethrows -> Result {
+        try withUnsafeBytes { bytes in
+            try body(TernSlice(data: bytes.bindMemory(to: UInt8.self).baseAddress, len: UInt(bytes.count)))
+        }
+    }
+}
