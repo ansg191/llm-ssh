@@ -377,8 +377,8 @@ void tern_host_key_finish(struct TernHostKeyReply *reply, bool trusted);
 /// `options` must point to valid options: `username` must be readable, and not change, during the
 /// call, and `key` must point to a live key. The functions in `transport` and `host_key_check` must
 /// keep the promises of [`TernTransport`] and [`TernHostKeyCheck`], from any thread, and accept their
-/// `ctx` until `release`. `out` and `error` must each be NULL or valid for writes until the task has
-/// finished or is freed.
+/// `ctx` until `release`. `out` and `error` must each be NULL or valid for writes from any thread
+/// until the task has finished or is freed.
 struct TernTask *tern_connect(const struct TernConnectOptions *options,
                               struct TernConnection **out,
                               struct TernError **error);
@@ -406,8 +406,8 @@ bool tern_connection_is_active(const struct TernConnection *connection);
 /// Waits for the connection to end. `error` says why, and stays NULL if it was simply closed.
 ///
 /// # Safety
-/// `connection` must point to a live connection. `error` must be NULL or valid for writes until the
-/// task has finished or is freed.
+/// `connection` must point to a live connection. `error` must be NULL or valid for writes from any
+/// thread until the task has finished or is freed.
 struct TernTask *tern_connection_wait_closed(const struct TernConnection *connection,
                                              struct TernError **error);
 
@@ -417,8 +417,8 @@ struct TernTask *tern_connection_wait_closed(const struct TernConnection *connec
 /// be queued behind it, so the wait goes on.
 ///
 /// # Safety
-/// `connection` must point to a live connection. `alive` must be NULL or valid for writes until the
-/// task has finished or is freed.
+/// `connection` must point to a live connection. `alive` must be NULL or valid for writes from any
+/// thread until the task has finished or is freed.
 struct TernTask *tern_connection_ping(const struct TernConnection *connection,
                                       uint32_t timeout_ms,
                                       bool *alive);
@@ -440,7 +440,7 @@ void tern_connection_free(struct TernConnection *connection);
 ///
 /// # Safety
 /// `connection` must point to a live connection. `out` and `error` must each be NULL or valid for
-/// writes until the task has finished or is freed.
+/// writes from any thread until the task has finished or is freed.
 struct TernTask *tern_connection_open_shell(const struct TernConnection *connection,
                                             uint32_t columns,
                                             uint32_t rows,
@@ -451,8 +451,8 @@ struct TernTask *tern_connection_open_shell(const struct TernConnection *connect
 ///
 /// # Safety
 /// `connection` must point to a live connection. `command` must be readable, and not change, during
-/// the call. `out` and `error` must each be NULL or valid for writes until the task has finished or
-/// is freed.
+/// the call. `out` and `error` must each be NULL or valid for writes from any thread until the task
+/// has finished or is freed.
 struct TernTask *tern_connection_exec(const struct TernConnection *connection,
                                       struct TernSlice command,
                                       struct TernChannel **out,
@@ -462,8 +462,8 @@ struct TernTask *tern_connection_exec(const struct TernConnection *connection,
 /// reader slows down this channel and no other. One read at a time.
 ///
 /// # Safety
-/// `channel` must point to a live channel. `event` must be NULL or valid for writes until the task
-/// has finished or is freed.
+/// `channel` must point to a live channel. `event` must be NULL or valid for writes from any thread
+/// until the task has finished or is freed.
 struct TernTask *tern_channel_read(const struct TernChannel *channel,
                                    struct TernChannelEvent *event);
 

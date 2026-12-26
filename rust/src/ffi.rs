@@ -64,6 +64,9 @@ pub struct TernBuffer {
     pub len: usize,
 }
 
+// SAFETY: it owns its bytes, as a `Box<[u8]>` does.
+unsafe impl Send for TernBuffer {}
+
 impl TernBuffer {
     const EMPTY: Self = Self { data: None, len: 0 };
 
@@ -146,50 +149,51 @@ pub unsafe extern "C" fn tern_error_free(error: Option<NonNull<TernError>>) {
 /// Where a result goes.
 struct Out<T>(*mut T);
 
-// SAFETY: the pointer is only written while its task is polled, by one thread at a time.
-unsafe impl<T> Send for Out<T> {}
+// SAFETY: `Out::new` asks for a pointer that any thread may write to, and a `T` may change threads.
+unsafe impl<T: Send> Send for Out<T> {}
 
 impl<T> Out<T> {
     /// # Safety
-    /// The pointer must be NULL or valid for writes.
-    unsafe fn set(&self, value: T) {
+    /// `pointer` must be NULL, or valid for writes from any thread for as long as the `Out` exists.
+    /// Nobody else may use what it points to while [`Out::set`] runs.
+    unsafe fn new(pointer: *mut T) -> Self {
+        Self(pointer)
+    }
+
+    /// Writes the result, unless nobody wants it. What was there before isn't dropped.
+    fn set(self, value: T) {
         if !self.0.is_null() {
-            // SAFETY: the caller's promise.
+            // SAFETY: `Out::new` asks for a pointer that is valid for this.
             unsafe { self.0.write(value) };
         }
     }
 }
 
 /// Hands a result over on the spot. `None` if it failed.
-///
-/// # Safety
-/// `error` must be NULL or valid for writes.
-unsafe fn give<T>(result: Result<T>, error: *mut *mut TernError) -> Option<NonNull<T>> {
+fn give<T>(result: Result<T>, error: Out<Option<Box<TernError>>>) -> Option<NonNull<T>> {
     match result {
         Ok(value) => Some(Box::into_non_null(Box::new(value))),
         Err(e) => {
-            // SAFETY: the caller's promise.
-            unsafe { Out(error).set(Box::into_raw(Box::new(TernError(e)))) };
+            error.set(Some(Box::new(TernError(e))));
             None
         }
     }
 }
 
 /// Makes a task that hands its result over when it finishes.
-fn task<F, T>(future: F, out: *mut *mut T, error: *mut *mut TernError) -> NonNull<TernTask>
+fn task<F, T>(
+    future: F,
+    out: Out<Option<Box<T>>>,
+    error: Out<Option<Box<TernError>>>,
+) -> NonNull<TernTask>
 where
     F: Future<Output = Result<T>> + Send + 'static,
-    T: 'static,
+    T: Send + 'static,
 {
-    let (out, error) = (Out(out), Out(error));
     TernTask::new(async move {
-        let result = future.await;
-        let (out, error) = (out, error);
-        // SAFETY: both stay valid until the task is freed, and this runs inside a poll.
-        unsafe {
-            if let Some(value) = give(result, error.0) {
-                out.set(value.as_ptr());
-            }
+        match future.await {
+            Ok(value) => out.set(Some(Box::new(value))),
+            Err(e) => error.set(Some(Box::new(TernError(e)))),
         }
     })
     .into_raw()
@@ -317,13 +321,13 @@ impl Drop for ForeignSigner {
 pub unsafe extern "C" fn tern_key_generate(
     kind: TernKeyKind,
     rsa_bits: u32,
-    error: *mut *mut TernError,
+    error: *mut Option<Box<TernError>>,
 ) -> Option<NonNull<TernKey>> {
     // SAFETY: `error` is valid for writes.
     unsafe {
         give(
             SigningKey::generate(kind, rsa_bits).map(TernKey::from),
-            error,
+            Out::new(error),
         )
     }
 }
@@ -338,13 +342,13 @@ pub unsafe extern "C" fn tern_key_generate(
 pub unsafe extern "C" fn tern_key_load(
     kind: TernKeyKind,
     secret: TernSlice,
-    error: *mut *mut TernError,
+    error: *mut Option<Box<TernError>>,
 ) -> Option<NonNull<TernKey>> {
     // SAFETY: `secret` is valid during this call and `error` for writes.
     unsafe {
         give(
             SigningKey::load(kind, secret.bytes()).map(TernKey::from),
-            error,
+            Out::new(error),
         )
     }
 }
@@ -359,7 +363,7 @@ pub unsafe extern "C" fn tern_key_load(
 pub unsafe extern "C" fn tern_key_parse(
     text: TernSlice,
     comment: *mut TernBuffer,
-    error: *mut *mut TernError,
+    error: *mut Option<Box<TernError>>,
 ) -> Option<NonNull<TernKey>> {
     // SAFETY: `text` is valid during this call, `comment` and `error` for writes.
     unsafe {
@@ -368,10 +372,10 @@ pub unsafe extern "C" fn tern_key_parse(
             .and_then(keys::parse);
         let key = parsed.and_then(|parsed| {
             let key = SigningKey::software(parsed.key)?;
-            Out(comment).set(TernBuffer::new(parsed.comment.into_bytes()));
+            Out::new(comment).set(TernBuffer::new(parsed.comment.into_bytes()));
             Ok(TernKey::from(key))
         });
-        give(key, error)
+        give(key, Out::new(error))
     }
 }
 
@@ -386,7 +390,7 @@ pub unsafe extern "C" fn tern_key_parse(
 pub unsafe extern "C" fn tern_key_external(
     public_blob: TernSlice,
     signer: TernSigner,
-    error: *mut *mut TernError,
+    error: *mut Option<Box<TernError>>,
 ) -> Option<NonNull<TernKey>> {
     let signer = ForeignSigner(signer);
     let sign = move |message: Vec<u8>| -> keys::Signing {
@@ -399,7 +403,7 @@ pub unsafe extern "C" fn tern_key_external(
     unsafe {
         give(
             SigningKey::external(public_blob.bytes(), Box::new(sign)).map(TernKey::from),
-            error,
+            Out::new(error),
         )
     }
 }
@@ -566,13 +570,13 @@ pub struct TernConnection(Connection);
 /// `options` must point to valid options: `username` must be readable, and not change, during the
 /// call, and `key` must point to a live key. The functions in `transport` and `host_key_check` must
 /// keep the promises of [`TernTransport`] and [`TernHostKeyCheck`], from any thread, and accept their
-/// `ctx` until `release`. `out` and `error` must each be NULL or valid for writes until the task has
-/// finished or is freed.
+/// `ctx` until `release`. `out` and `error` must each be NULL or valid for writes from any thread
+/// until the task has finished or is freed.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tern_connect(
     options: *const TernConnectOptions,
-    out: *mut *mut TernConnection,
-    error: *mut *mut TernError,
+    out: *mut Option<Box<TernConnection>>,
+    error: *mut Option<Box<TernError>>,
 ) -> NonNull<TernTask> {
     // SAFETY: the options and what they borrow are valid during this call.
     let (options, username, key) = unsafe {
@@ -603,6 +607,8 @@ pub unsafe extern "C" fn tern_connect(
         login,
         Box::new(ask),
     );
+    // SAFETY: both stay valid for as long as the task exists.
+    let (out, error) = unsafe { (Out::new(out), Out::new(error)) };
     task(
         async move { connecting.await.map(TernConnection) },
         out,
@@ -649,22 +655,20 @@ pub unsafe extern "C" fn tern_connection_is_active(connection: *const TernConnec
 /// Waits for the connection to end. `error` says why, and stays NULL if it was simply closed.
 ///
 /// # Safety
-/// `connection` must point to a live connection. `error` must be NULL or valid for writes until the
-/// task has finished or is freed.
+/// `connection` must point to a live connection. `error` must be NULL or valid for writes from any
+/// thread until the task has finished or is freed.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tern_connection_wait_closed(
     connection: *const TernConnection,
-    error: *mut *mut TernError,
+    error: *mut Option<Box<TernError>>,
 ) -> NonNull<TernTask> {
     // SAFETY: the caller passes a live connection.
     let ended = unsafe { &*connection }.0.ended();
-    let error = Out(error);
+    // SAFETY: `error` stays valid for as long as the task exists.
+    let error = unsafe { Out::new(error) };
     TernTask::new(async move {
-        let reason = ended.await;
-        let error = error;
-        if let Some(reason) = reason {
-            // SAFETY: `error` stays valid until the task is freed, and this runs inside a poll.
-            unsafe { error.set(Box::into_raw(Box::new(TernError(reason)))) };
+        if let Some(reason) = ended.await {
+            error.set(Some(Box::new(TernError(reason))));
         }
     })
     .into_raw()
@@ -676,8 +680,8 @@ pub unsafe extern "C" fn tern_connection_wait_closed(
 /// be queued behind it, so the wait goes on.
 ///
 /// # Safety
-/// `connection` must point to a live connection. `alive` must be NULL or valid for writes until the
-/// task has finished or is freed.
+/// `connection` must point to a live connection. `alive` must be NULL or valid for writes from any
+/// thread until the task has finished or is freed.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tern_connection_ping(
     connection: *const TernConnection,
@@ -688,14 +692,9 @@ pub unsafe extern "C" fn tern_connection_ping(
     let ping = unsafe { &*connection }
         .0
         .ping(Duration::from_millis(timeout_ms.into()));
-    let alive = Out(alive);
-    TernTask::new(async move {
-        let answered = ping.await;
-        let alive = alive;
-        // SAFETY: `alive` stays valid until the task is freed, and this runs inside a poll.
-        unsafe { alive.set(answered) };
-    })
-    .into_raw()
+    // SAFETY: `alive` stays valid for as long as the task exists.
+    let alive = unsafe { Out::new(alive) };
+    TernTask::new(async move { alive.set(ping.await) }).into_raw()
 }
 
 /// Says goodbye and closes. Returns at once; if the network is stuck, the socket closes soon anyway.
@@ -734,17 +733,19 @@ impl From<Channel> for TernChannel {
 ///
 /// # Safety
 /// `connection` must point to a live connection. `out` and `error` must each be NULL or valid for
-/// writes until the task has finished or is freed.
+/// writes from any thread until the task has finished or is freed.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tern_connection_open_shell(
     connection: *const TernConnection,
     columns: u32,
     rows: u32,
-    out: *mut *mut TernChannel,
-    error: *mut *mut TernError,
+    out: *mut Option<Box<TernChannel>>,
+    error: *mut Option<Box<TernError>>,
 ) -> NonNull<TernTask> {
     // SAFETY: the caller passes a live connection.
     let opening = unsafe { &*connection }.0.open_shell(columns, rows);
+    // SAFETY: both stay valid for as long as the task exists.
+    let (out, error) = unsafe { (Out::new(out), Out::new(error)) };
     task(
         async move { opening.await.map(TernChannel::from) },
         out,
@@ -756,17 +757,19 @@ pub unsafe extern "C" fn tern_connection_open_shell(
 ///
 /// # Safety
 /// `connection` must point to a live connection. `command` must be readable, and not change, during
-/// the call. `out` and `error` must each be NULL or valid for writes until the task has finished or
-/// is freed.
+/// the call. `out` and `error` must each be NULL or valid for writes from any thread until the task
+/// has finished or is freed.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tern_connection_exec(
     connection: *const TernConnection,
     command: TernSlice,
-    out: *mut *mut TernChannel,
-    error: *mut *mut TernError,
+    out: *mut Option<Box<TernChannel>>,
+    error: *mut Option<Box<TernError>>,
 ) -> NonNull<TernTask> {
     // SAFETY: the caller passes a live connection, and `command` is valid during this call.
     let opening = unsafe { (*connection).0.exec(command.bytes().to_vec()) };
+    // SAFETY: both stay valid for as long as the task exists.
+    let (out, error) = unsafe { (Out::new(out), Out::new(error)) };
     task(
         async move { opening.await.map(TernChannel::from) },
         out,
@@ -799,8 +802,8 @@ pub struct TernChannelEvent {
 /// reader slows down this channel and no other. One read at a time.
 ///
 /// # Safety
-/// `channel` must point to a live channel. `event` must be NULL or valid for writes until the task
-/// has finished or is freed.
+/// `channel` must point to a live channel. `event` must be NULL or valid for writes from any thread
+/// until the task has finished or is freed.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tern_channel_read(
     channel: *const TernChannel,
@@ -808,7 +811,8 @@ pub unsafe extern "C" fn tern_channel_read(
 ) -> NonNull<TernTask> {
     // SAFETY: the caller passes a live channel.
     let channel = unsafe { &*channel }.0.clone();
-    let event = Out(event);
+    // SAFETY: `event` stays valid for as long as the task exists.
+    let event = unsafe { Out::new(event) };
     TernTask::new(async move {
         let read = match channel.read().await {
             Output::Bytes(bytes) => TernChannelEvent {
@@ -829,9 +833,7 @@ pub unsafe extern "C" fn tern_channel_read(
                 connection_lost,
             },
         };
-        let event = event;
-        // SAFETY: `event` stays valid until the task is freed, and this runs inside a poll.
-        unsafe { event.set(read) };
+        event.set(read);
     })
     .into_raw()
 }
@@ -914,8 +916,8 @@ mod tests {
     }
 
     /// Takes the error, as Swift does.
-    fn take(error: *mut TernError) -> (TernErrorCode, String) {
-        let error = NonNull::new(error).expect("an error");
+    fn take(error: Option<Box<TernError>>) -> (TernErrorCode, String) {
+        let error = Box::into_non_null(error.expect("an error"));
         // SAFETY: the error is owned here, and freed once.
         unsafe {
             let taken = (
@@ -984,13 +986,11 @@ mod tests {
             let message = unsafe { message.bytes() }.to_vec();
             let signature: Vec<u8> = message.iter().rev().copied().collect();
             Self::from(ctx).messages.lock().unwrap().push(message);
-            let reply = Out(reply.as_ptr());
+            // SAFETY: the reply is owned here.
+            let reply = unsafe { Box::from_non_null(reply) };
             thread::spawn(move || {
-                let reply = reply;
                 // SAFETY: the reply is answered once.
-                unsafe {
-                    tern_sign_finish(NonNull::new(reply.0).unwrap(), TernSlice::new(&signature));
-                }
+                unsafe { tern_sign_finish(Box::into_non_null(reply), TernSlice::new(&signature)) };
             });
         }
 
@@ -1041,10 +1041,10 @@ mod tests {
                 sign: Self::sign,
                 release: Self::release,
             };
-            let mut error = null_mut();
+            let mut error = None;
             // SAFETY: all pointers are valid during the call.
             let key = unsafe { tern_key_external(TernSlice::new(blob), signer, &mut error) };
-            assert!(error.is_null());
+            assert!(error.is_none());
             key.unwrap()
         }
     }
@@ -1075,7 +1075,7 @@ mod tests {
     #[test]
     fn a_failure_hands_over_an_error() {
         let mut comment = TernBuffer::EMPTY;
-        let mut error = null_mut();
+        let mut error = None;
         // SAFETY: all pointers are valid during the call.
         let key = unsafe { tern_key_parse(TernSlice::new(b"hello"), &mut comment, &mut error) };
         assert!(key.is_none());
@@ -1146,7 +1146,7 @@ mod tests {
             sign: Swift::sign,
             release: Swift::release,
         };
-        let mut error = null_mut();
+        let mut error = None;
         // SAFETY: all pointers are valid during the call.
         let key =
             unsafe { tern_key_external(TernSlice::new(&string(b"ssh-rsa")), signer, &mut error) };
@@ -1158,8 +1158,8 @@ mod tests {
     /// Starts connecting to the web server above.
     fn connect(
         swift: &Arc<Swift>,
-        out: &mut *mut TernConnection,
-        error: &mut *mut TernError,
+        out: &mut Option<Box<TernConnection>>,
+        error: &mut Option<Box<TernError>>,
     ) -> NonNull<TernTask> {
         let key = swift.key(&mldsa_blob());
         let options = TernConnectOptions {
@@ -1190,9 +1190,9 @@ mod tests {
     #[test]
     fn a_failed_connection_hands_over_an_error_and_lets_go_of_everything() {
         let swift = Arc::new(Swift::default());
-        let (mut connection, mut error) = (null_mut(), null_mut());
+        let (mut connection, mut error) = (None, None);
         finish(connect(&swift, &mut connection, &mut error));
-        assert!(connection.is_null());
+        assert!(connection.is_none());
         assert_eq!(take(error).0, TernErrorCode::MalformedServerHello);
         assert!(
             swift
@@ -1209,11 +1209,11 @@ mod tests {
     #[test]
     fn a_connection_can_be_given_up_before_it_starts() {
         let swift = Arc::new(Swift::default());
-        let (mut connection, mut error) = (null_mut(), null_mut());
+        let (mut connection, mut error) = (None, None);
         let task = connect(&swift, &mut connection, &mut error);
         // SAFETY: the task is owned here, and freed once.
         unsafe { tern_task_free(Some(task)) };
-        assert!(connection.is_null() && error.is_null());
+        assert!(connection.is_none() && error.is_none());
         assert_eq!(swift.releases.load(Ordering::SeqCst), 3);
     }
 }
