@@ -7,6 +7,7 @@
 use std::ffi::c_void;
 use std::io;
 use std::pin::Pin;
+use std::ptr::NonNull;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
@@ -26,10 +27,10 @@ const SEND_SIZE: usize = 256 * 1024;
 pub struct TernTransport {
     pub ctx: *mut c_void,
     /// Receive between 1 and `max` bytes, then answer with `tern_receive_finish`.
-    pub receive: extern "C" fn(ctx: *mut c_void, max: usize, reply: *mut TernReceiveReply),
+    pub receive: extern "C" fn(ctx: *mut c_void, max: usize, reply: NonNull<TernReceiveReply>),
     /// Send all of `data`, then answer with `tern_send_finish`. `data` is only valid during the call.
     pub send:
-        extern "C" fn(ctx: *mut c_void, data: *const u8, len: usize, reply: *mut TernSendReply),
+        extern "C" fn(ctx: *mut c_void, data: *const u8, len: usize, reply: NonNull<TernSendReply>),
     /// Close the socket. Outstanding replies must still be answered. May be called more than once.
     pub close: extern "C" fn(ctx: *mut c_void),
     /// Gives `ctx` back. Called exactly once, after every other call returned.
@@ -106,14 +107,9 @@ impl Shared {
         if first {
             (self.foreign.0.close)(self.foreign.0.ctx);
         }
-        wake(reader);
-        wake(writer);
-    }
-}
-
-fn wake(waker: Option<Waker>) {
-    if let Some(waker) = waker {
-        waker.wake();
+        for waker in [reader, writer].into_iter().flatten() {
+            waker.wake();
+        }
     }
 }
 
@@ -181,7 +177,7 @@ impl AsyncRead for SwiftStream {
             state.flags.insert(Flags::RECEIVING);
         }
         // Outside the lock: Swift may answer before this returns.
-        let reply = Box::into_raw(Box::new(TernReceiveReply(shared.clone())));
+        let reply = NonNull::from(Box::leak(Box::new(TernReceiveReply(shared.clone()))));
         (shared.foreign.0.receive)(shared.foreign.0.ctx, RECEIVE_SIZE, reply);
         Poll::Pending
     }
@@ -212,7 +208,7 @@ impl AsyncWrite for SwiftStream {
             }
             state.flags.insert(Flags::SENDING);
         }
-        let reply = Box::into_raw(Box::new(TernSendReply(shared.clone())));
+        let reply = NonNull::from(Box::leak(Box::new(TernSendReply(shared.clone()))));
         (shared.foreign.0.send)(shared.foreign.0.ctx, data.as_ptr(), data.len(), reply);
         Poll::Ready(Ok(data.len()))
     }
@@ -256,7 +252,9 @@ impl TernReceiveReply {
             }
             state.reader.take()
         };
-        wake(reader);
+        if let Some(reader) = reader {
+            reader.wake();
+        }
     }
 }
 
@@ -273,8 +271,9 @@ impl TernSendReply {
                 (state.reader.take(), state.writer.take())
             }
         };
-        wake(reader);
-        wake(writer);
+        for waker in [reader, writer].into_iter().flatten() {
+            waker.wake();
+        }
     }
 }
 
@@ -287,18 +286,23 @@ mod tests {
     /// A socket that takes everything at once and remembers each send.
     type Sent = Mutex<Vec<Vec<u8>>>;
 
-    extern "C" fn ignore_receive(_: *mut c_void, _: usize, reply: *mut TernReceiveReply) {
+    extern "C" fn ignore_receive(_: *mut c_void, _: usize, reply: NonNull<TernReceiveReply>) {
         // SAFETY: the reply is owned here.
-        drop(unsafe { Box::from_raw(reply) });
+        drop(unsafe { Box::from_raw(reply.as_ptr()) });
     }
 
-    extern "C" fn send(ctx: *mut c_void, data: *const u8, len: usize, reply: *mut TernSendReply) {
+    extern "C" fn send(
+        ctx: *mut c_void,
+        data: *const u8,
+        len: usize,
+        reply: NonNull<TernSendReply>,
+    ) {
         // SAFETY: `ctx` is the `Sent` of the test, which outlives the stream; `data` is valid during
         // this call, and the reply is owned here.
         unsafe {
             let data = std::slice::from_raw_parts(data, len).to_vec();
             (*ctx.cast::<Sent>()).lock().unwrap().push(data);
-            Box::from_raw(reply).finish(TernIoStatus::Ok);
+            Box::from_raw(reply.as_ptr()).finish(TernIoStatus::Ok);
         }
     }
 

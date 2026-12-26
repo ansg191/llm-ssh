@@ -12,6 +12,7 @@ use std::ffi::c_void;
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
+use std::ptr::NonNull;
 use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll, Wake, Waker};
 
@@ -38,7 +39,7 @@ pub struct TernSpawner {
     pub ctx: *mut c_void,
     /// Takes ownership of `task`: poll it until it finishes, then free it. Called from any thread,
     /// also while another task is being polled, so it must not poll `task` before it returns.
-    pub spawn: extern "C" fn(ctx: *mut c_void, task: *mut TernTask),
+    pub spawn: extern "C" fn(ctx: *mut c_void, task: NonNull<TernTask>),
 }
 
 /// A Rust future that Swift polls.
@@ -92,8 +93,8 @@ impl TernTask {
         }
     }
 
-    pub fn into_raw(self) -> *mut TernTask {
-        Box::into_raw(Box::new(self))
+    pub fn into_raw(self) -> NonNull<TernTask> {
+        NonNull::from(Box::leak(Box::new(self)))
     }
 
     pub fn set_waker(&mut self, waker: TernWaker) {

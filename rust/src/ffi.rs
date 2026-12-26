@@ -13,7 +13,7 @@
 
 use std::ffi::c_void;
 use std::future::Future;
-use std::ptr::{null_mut, slice_from_raw_parts_mut};
+use std::ptr::NonNull;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -29,18 +29,18 @@ use crate::transport::{SwiftStream, TernIoStatus, TernReceiveReply, TernSendRepl
 
 // MARK: Bytes
 
-/// Bytes that belong to someone else. `data` may be NULL when `len` is 0.
+/// Bytes that belong to someone else, so nobody writes to them. `data` may be NULL when `len` is 0.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct TernSlice {
-    pub data: *const u8,
+    pub data: Option<NonNull<u8>>,
     pub len: usize,
 }
 
 impl TernSlice {
     fn new(bytes: &[u8]) -> Self {
         Self {
-            data: bytes.as_ptr(),
+            data: Some(NonNull::from(bytes).cast()),
             len: bytes.len(),
         }
     }
@@ -48,11 +48,10 @@ impl TernSlice {
     /// # Safety
     /// `data` must point to `len` readable bytes that don't change while the result is used.
     unsafe fn bytes<'a>(self) -> &'a [u8] {
-        if self.data.is_null() || self.len == 0 {
-            return &[];
-        }
-        // SAFETY: the caller's promise.
-        unsafe { std::slice::from_raw_parts(self.data, self.len) }
+        self.data.map_or(&[], |data| {
+            // SAFETY: the caller's promise.
+            unsafe { NonNull::slice_from_raw_parts(data, self.len).as_ref() }
+        })
     }
 }
 
@@ -60,43 +59,40 @@ impl TernSlice {
 #[repr(C)]
 #[derive(Debug)]
 pub struct TernBuffer {
-    pub data: *mut u8,
+    pub data: Option<NonNull<u8>>,
     pub len: usize,
 }
 
 impl TernBuffer {
-    const EMPTY: Self = Self {
-        data: null_mut(),
-        len: 0,
-    };
+    const EMPTY: Self = Self { data: None, len: 0 };
 
     fn new(bytes: &[u8]) -> Self {
         if bytes.is_empty() {
             return Self::EMPTY;
         }
-        let len = bytes.len();
         Self {
-            data: Box::into_raw(Box::<[u8]>::from(bytes)).cast(),
-            len,
+            data: Some(NonNull::from(Box::leak(Box::<[u8]>::from(bytes))).cast()),
+            len: bytes.len(),
         }
     }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tern_buffer_free(buffer: TernBuffer) {
-    if !buffer.data.is_null() {
+    if let Some(data) = buffer.data {
+        let bytes = NonNull::slice_from_raw_parts(data, buffer.len);
         // SAFETY: `TernBuffer::new` made it from a boxed slice of this length.
-        let mut bytes = unsafe { Box::from_raw(slice_from_raw_parts_mut(buffer.data, buffer.len)) };
+        let mut bytes = unsafe { Box::from_raw(bytes.as_ptr()) };
         bytes.zeroize();
     }
 }
 
 /// # Safety
-/// `pointer` must be NULL or come from `Box::into_raw`, and not be used again.
-unsafe fn free<T>(pointer: *mut T) {
-    if !pointer.is_null() {
+/// `pointer` must come from a `Box`, and not be used again.
+unsafe fn free<T>(pointer: Option<NonNull<T>>) {
+    if let Some(pointer) = pointer {
         // SAFETY: the caller's promise.
-        drop(unsafe { Box::from_raw(pointer) });
+        drop(unsafe { Box::from_raw(pointer.as_ptr()) });
     }
 }
 
@@ -119,7 +115,7 @@ pub unsafe extern "C" fn tern_error_detail(error: *const TernError) -> TernSlice
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tern_error_free(error: *mut TernError) {
+pub unsafe extern "C" fn tern_error_free(error: Option<NonNull<TernError>>) {
     // SAFETY: the caller owns it.
     unsafe { free(error) };
 }
@@ -141,23 +137,23 @@ impl<T> Out<T> {
     }
 }
 
-/// Hands a result over on the spot. NULL if it failed.
+/// Hands a result over on the spot. `None` if it failed.
 ///
 /// # Safety
 /// `error` must be NULL or valid for writes.
-unsafe fn give<T>(result: Result<T>, error: *mut *mut TernError) -> *mut T {
+unsafe fn give<T>(result: Result<T>, error: *mut *mut TernError) -> Option<NonNull<T>> {
     match result {
-        Ok(value) => Box::into_raw(Box::new(value)),
+        Ok(value) => Some(NonNull::from(Box::leak(Box::new(value)))),
         Err(e) => {
             // SAFETY: the caller's promise.
             unsafe { Out(error).set(Box::into_raw(Box::new(TernError(e)))) };
-            null_mut()
+            None
         }
     }
 }
 
 /// Makes a task that hands its result over when it finishes.
-fn task<F, T>(future: F, out: *mut *mut T, error: *mut *mut TernError) -> *mut TernTask
+fn task<F, T>(future: F, out: *mut *mut T, error: *mut *mut TernError) -> NonNull<TernTask>
 where
     F: Future<Output = Result<T>> + Send + 'static,
     T: 'static,
@@ -168,9 +164,8 @@ where
         let (out, error) = (out, error);
         // SAFETY: both stay valid until the task is freed, and this runs inside a poll.
         unsafe {
-            let value = give(result, error.0);
-            if !value.is_null() {
-                out.set(value);
+            if let Some(value) = give(result, error.0) {
+                out.set(value.as_ptr());
             }
         }
     })
@@ -188,21 +183,21 @@ pub extern "C" fn tern_runtime_install(spawner: TernSpawner) {
 
 /// Sets who hears that the task can go on. Call this once, before the first poll.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tern_task_set_waker(task: *mut TernTask, waker: TernWaker) {
+pub unsafe extern "C" fn tern_task_set_waker(mut task: NonNull<TernTask>, waker: TernWaker) {
     // SAFETY: the caller passes a live task that nobody else is using.
-    unsafe { &mut *task }.set_waker(waker);
+    unsafe { task.as_mut() }.set_waker(waker);
 }
 
 /// Runs the task until it has to wait. True once it has finished; until then, poll again after a wake.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tern_task_poll(task: *mut TernTask) -> bool {
+pub unsafe extern "C" fn tern_task_poll(mut task: NonNull<TernTask>) -> bool {
     // SAFETY: the caller passes a live task that nobody else is using.
-    unsafe { &mut *task }.poll()
+    unsafe { task.as_mut() }.poll()
 }
 
 /// Frees a task. If it hasn't finished, this cancels it.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tern_task_free(task: *mut TernTask) {
+pub unsafe extern "C" fn tern_task_free(task: Option<NonNull<TernTask>>) {
     // SAFETY: the caller owns it.
     unsafe { free(task) };
 }
@@ -212,19 +207,19 @@ pub unsafe extern "C" fn tern_task_free(task: *mut TernTask) {
 /// Answers a receive. `data` is copied. `Ok` without any bytes just asks for more.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tern_receive_finish(
-    reply: *mut TernReceiveReply,
+    reply: NonNull<TernReceiveReply>,
     data: TernSlice,
     status: TernIoStatus,
 ) {
     // SAFETY: the caller answers each reply once, with bytes that are valid during this call.
-    unsafe { Box::from_raw(reply).finish(data.bytes(), status) };
+    unsafe { Box::from_raw(reply.as_ptr()).finish(data.bytes(), status) };
 }
 
 /// Answers a send.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tern_send_finish(reply: *mut TernSendReply, status: TernIoStatus) {
+pub unsafe extern "C" fn tern_send_finish(reply: NonNull<TernSendReply>, status: TernIoStatus) {
     // SAFETY: the caller answers each reply once.
-    unsafe { Box::from_raw(reply).finish(status) };
+    unsafe { Box::from_raw(reply.as_ptr()).finish(status) };
 }
 
 // MARK: Keys
@@ -244,7 +239,7 @@ impl From<SigningKey> for TernKey {
 pub struct TernSigner {
     pub ctx: *mut c_void,
     /// Sign `message` and answer with `tern_sign_finish`. It may take as long as a Face ID prompt.
-    pub sign: extern "C" fn(ctx: *mut c_void, message: TernSlice, reply: *mut TernSignReply),
+    pub sign: extern "C" fn(ctx: *mut c_void, message: TernSlice, reply: NonNull<TernSignReply>),
     pub release: extern "C" fn(ctx: *mut c_void),
 }
 
@@ -259,7 +254,7 @@ unsafe impl Send for ForeignSigner {}
 unsafe impl Sync for ForeignSigner {}
 
 impl ForeignSigner {
-    fn sign(&self, message: &[u8], reply: *mut TernSignReply) {
+    fn sign(&self, message: &[u8], reply: NonNull<TernSignReply>) {
         (self.0.sign)(self.0.ctx, TernSlice::new(message), reply);
     }
 }
@@ -277,7 +272,7 @@ pub unsafe extern "C" fn tern_key_generate(
     kind: TernKeyKind,
     rsa_bits: u32,
     error: *mut *mut TernError,
-) -> *mut TernKey {
+) -> Option<NonNull<TernKey>> {
     // SAFETY: `error` is valid for writes.
     unsafe {
         give(
@@ -294,7 +289,7 @@ pub unsafe extern "C" fn tern_key_load(
     kind: TernKeyKind,
     secret: TernSlice,
     error: *mut *mut TernError,
-) -> *mut TernKey {
+) -> Option<NonNull<TernKey>> {
     // SAFETY: `secret` is valid during this call and `error` for writes.
     unsafe {
         give(
@@ -311,7 +306,7 @@ pub unsafe extern "C" fn tern_key_parse(
     text: TernSlice,
     comment: *mut TernBuffer,
     error: *mut *mut TernError,
-) -> *mut TernKey {
+) -> Option<NonNull<TernKey>> {
     // SAFETY: `text` is valid during this call, `comment` and `error` for writes.
     unsafe {
         let parsed = std::str::from_utf8(text.bytes())
@@ -333,11 +328,11 @@ pub unsafe extern "C" fn tern_key_external(
     public_blob: TernSlice,
     signer: TernSigner,
     error: *mut *mut TernError,
-) -> *mut TernKey {
+) -> Option<NonNull<TernKey>> {
     let signer = ForeignSigner(signer);
     let sign = move |message: Vec<u8>| -> keys::Signing {
         let (sender, answer) = oneshot::channel();
-        let reply = Box::into_raw(Box::new(TernSignReply(sender)));
+        let reply = NonNull::from(Box::leak(Box::new(TernSignReply(sender))));
         signer.sign(&message, reply);
         Box::pin(async move { answer.await.ok().flatten() })
     };
@@ -352,11 +347,11 @@ pub unsafe extern "C" fn tern_key_external(
 
 /// Answers a signature request with the raw signature. An empty one means that signing failed.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tern_sign_finish(reply: *mut TernSignReply, signature: TernSlice) {
+pub unsafe extern "C" fn tern_sign_finish(reply: NonNull<TernSignReply>, signature: TernSlice) {
     // SAFETY: the caller answers each reply once, with bytes that are valid during this call.
     unsafe {
         let signature = signature.bytes();
-        let _ = Box::from_raw(reply)
+        let _ = Box::from_raw(reply.as_ptr())
             .0
             .send((!signature.is_empty()).then(|| signature.to_vec()));
     }
@@ -391,7 +386,7 @@ pub unsafe extern "C" fn tern_key_secret(key: *const TernKey) -> TernBuffer {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tern_key_free(key: *mut TernKey) {
+pub unsafe extern "C" fn tern_key_free(key: Option<NonNull<TernKey>>) {
     // SAFETY: the caller owns it.
     unsafe { free(key) };
 }
@@ -419,7 +414,7 @@ pub struct TernHostKeyCheck {
         ctx: *mut c_void,
         algorithm: TernSlice,
         blob: TernSlice,
-        reply: *mut TernHostKeyReply,
+        reply: NonNull<TernHostKeyReply>,
     ),
     pub release: extern "C" fn(ctx: *mut c_void),
 }
@@ -435,7 +430,7 @@ unsafe impl Send for ForeignCheck {}
 unsafe impl Sync for ForeignCheck {}
 
 impl ForeignCheck {
-    fn check(&self, host_key: &HostKey, reply: *mut TernHostKeyReply) {
+    fn check(&self, host_key: &HostKey, reply: NonNull<TernHostKeyReply>) {
         (self.0.check)(
             self.0.ctx,
             TernSlice::new(host_key.algorithm.as_bytes()),
@@ -452,9 +447,9 @@ impl Drop for ForeignCheck {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tern_host_key_finish(reply: *mut TernHostKeyReply, trusted: bool) {
+pub unsafe extern "C" fn tern_host_key_finish(reply: NonNull<TernHostKeyReply>, trusted: bool) {
     // SAFETY: the caller answers each reply once.
-    let _ = unsafe { Box::from_raw(reply) }.0.send(trusted);
+    let _ = unsafe { Box::from_raw(reply.as_ptr()) }.0.send(trusted);
 }
 
 #[repr(C)]
@@ -480,7 +475,7 @@ pub unsafe extern "C" fn tern_connect(
     options: *const TernConnectOptions,
     out: *mut *mut TernConnection,
     error: *mut *mut TernError,
-) -> *mut TernTask {
+) -> NonNull<TernTask> {
     // SAFETY: the options and what they borrow are valid during this call.
     let (options, username, key) = unsafe {
         let options = *options;
@@ -500,7 +495,7 @@ pub unsafe extern "C" fn tern_connect(
     };
     let ask = move |host_key: HostKey| -> std::pin::Pin<Box<dyn Future<Output = bool> + Send>> {
         let (sender, answer) = oneshot::channel();
-        let reply = Box::into_raw(Box::new(TernHostKeyReply(sender)));
+        let reply = NonNull::from(Box::leak(Box::new(TernHostKeyReply(sender))));
         check.check(&host_key, reply);
         Box::pin(async move { answer.await.unwrap_or(false) })
     };
@@ -547,7 +542,7 @@ pub unsafe extern "C" fn tern_connection_is_active(connection: *const TernConnec
 pub unsafe extern "C" fn tern_connection_wait_closed(
     connection: *const TernConnection,
     error: *mut *mut TernError,
-) -> *mut TernTask {
+) -> NonNull<TernTask> {
     // SAFETY: the caller passes a live connection.
     let ended = unsafe { &*connection }.0.ended();
     let error = Out(error);
@@ -571,7 +566,7 @@ pub unsafe extern "C" fn tern_connection_ping(
     connection: *const TernConnection,
     timeout_ms: u32,
     alive: *mut bool,
-) -> *mut TernTask {
+) -> NonNull<TernTask> {
     // SAFETY: the caller passes a live connection.
     let ping = unsafe { &*connection }
         .0
@@ -595,7 +590,7 @@ pub unsafe extern "C" fn tern_connection_close(connection: *const TernConnection
 
 /// Closes the connection, if it's still open, and frees it.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tern_connection_free(connection: *mut TernConnection) {
+pub unsafe extern "C" fn tern_connection_free(connection: Option<NonNull<TernConnection>>) {
     // SAFETY: the caller owns it.
     unsafe { free(connection) };
 }
@@ -619,7 +614,7 @@ pub unsafe extern "C" fn tern_connection_open_shell(
     rows: u32,
     out: *mut *mut TernChannel,
     error: *mut *mut TernError,
-) -> *mut TernTask {
+) -> NonNull<TernTask> {
     // SAFETY: the caller passes a live connection.
     let opening = unsafe { &*connection }.0.open_shell(columns, rows);
     task(
@@ -636,7 +631,7 @@ pub unsafe extern "C" fn tern_connection_exec(
     command: TernSlice,
     out: *mut *mut TernChannel,
     error: *mut *mut TernError,
-) -> *mut TernTask {
+) -> NonNull<TernTask> {
     // SAFETY: the caller passes a live connection, and `command` is valid during this call.
     let opening = unsafe { (*connection).0.exec(command.bytes().to_vec()) };
     task(
@@ -673,7 +668,7 @@ pub struct TernChannelEvent {
 pub unsafe extern "C" fn tern_channel_read(
     channel: *const TernChannel,
     event: *mut TernChannelEvent,
-) -> *mut TernTask {
+) -> NonNull<TernTask> {
     // SAFETY: the caller passes a live channel.
     let channel = unsafe { &*channel }.0.clone();
     let event = Out(event);
@@ -735,11 +730,11 @@ pub unsafe extern "C" fn tern_channel_close(channel: *const TernChannel) {
 
 /// Closes the channel, if it's still open, and frees it.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tern_channel_free(channel: *mut TernChannel) {
+pub unsafe extern "C" fn tern_channel_free(channel: Option<NonNull<TernChannel>>) {
     // SAFETY: the caller owns it.
     unsafe {
-        if !channel.is_null() {
-            (*channel).0.close();
+        if let Some(channel) = channel {
+            channel.as_ref().0.close();
         }
         free(channel);
     }
