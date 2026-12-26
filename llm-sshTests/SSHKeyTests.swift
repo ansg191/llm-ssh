@@ -48,6 +48,27 @@ private func blob(_ type: String, _ fields: Data...) -> Data {
     return writer.data
 }
 
+private func ecdsaBlob(_ curve: String, x963: Data) -> Data {
+    blob("ecdsa-sha2-\(curve)", Data(curve.utf8), x963)
+}
+
+private func rsaBlob(bits: Int) -> Data {
+    // The modulus starts with a one bit, so as an SSH integer it needs a zero in front.
+    blob("ssh-rsa", Data([1, 0, 1]), Data([0]) + modulus(bits: bits))
+}
+
+extension SSHWriter {
+    /// Positive multi-precision integer: minimal big-endian, with a zero in front if the top bit is set.
+    fileprivate mutating func mpint(_ magnitude: Data) {
+        var value = Data(magnitude.drop { $0 == 0 })
+        if let first = value.first, first & 0x80 != 0 { value.insert(0, at: 0) }
+        bytes(value)
+    }
+}
+
+private let p256Reason = "ECDSA P-256 is a 256-bit elliptic-curve key, which isn't allowed."
+private let ed25519Reason = "Ed25519 is a 256-bit elliptic-curve key, which isn't allowed."
+
 /// An RSA modulus of exactly this many bits (the value doesn't matter to the policy).
 private func modulus(bits: Int) -> Data {
     var bytes = Data(repeating: 0xFF, count: bits / 8)
@@ -64,7 +85,7 @@ struct PrivateKeyImportTests {
         let parsed = try SSHKeyFormat.parsePrivateKey(text)
         #expect(parsed.algorithmName == "ECDSA P-384")
         #expect(parsed.comment == "me@laptop")
-        #expect(parsed.publicBlob == SSHKeyFormat.ecdsaPublicBlob(curve: .p384, x963: key.publicKey.x963Representation))
+        #expect(parsed.publicBlob == ecdsaBlob("nistp384", x963: key.publicKey.x963Representation))
     }
 
     @Test func opensshP521() throws {
@@ -88,7 +109,7 @@ struct PrivateKeyImportTests {
         let key = P256.Signing.PrivateKey()
         let text = ecdsaFile(type: "ecdsa-sha2-nistp256", curve: "nistp256",
                              point: key.publicKey.x963Representation, scalar: key.rawRepresentation)
-        #expect(throws: KeyImportError.disallowed(KeyPolicy.p256Reason)) { try SSHKeyFormat.parsePrivateKey(text) }
+        #expect(throws: KeyImportError.disallowed(p256Reason)) { try SSHKeyFormat.parsePrivateKey(text) }
     }
 
     @Test func opensshEd25519IsRefused() {
@@ -100,7 +121,7 @@ struct PrivateKeyImportTests {
             section.bytes(key.rawRepresentation + key.publicKey.rawRepresentation)
             section.string("")
         }
-        #expect(throws: KeyImportError.disallowed(KeyPolicy.ed25519Reason)) { try SSHKeyFormat.parsePrivateKey(text) }
+        #expect(throws: KeyImportError.disallowed(ed25519Reason)) { try SSHKeyFormat.parsePrivateKey(text) }
     }
 
     @Test func opensshEncryptedIsRefused() {
@@ -112,11 +133,11 @@ struct PrivateKeyImportTests {
         let key = P384.Signing.PrivateKey()
         let parsed = try SSHKeyFormat.parsePrivateKey(key.pemRepresentation)
         #expect(parsed.algorithmName == "ECDSA P-384")
-        #expect(parsed.publicBlob == SSHKeyFormat.ecdsaPublicBlob(curve: .p384, x963: key.publicKey.x963Representation))
+        #expect(parsed.publicBlob == ecdsaBlob("nistp384", x963: key.publicKey.x963Representation))
     }
 
     @Test func pemP256IsRefused() {
-        #expect(throws: KeyImportError.disallowed(KeyPolicy.p256Reason)) {
+        #expect(throws: KeyImportError.disallowed(p256Reason)) {
             try SSHKeyFormat.parsePrivateKey(P256.Signing.PrivateKey().pemRepresentation)
         }
     }
@@ -126,7 +147,7 @@ struct PrivateKeyImportTests {
         let der = Data([0x30, 0x2E, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2B, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20])
             + Curve25519.Signing.PrivateKey().rawRepresentation
         let pem = "-----BEGIN PRIVATE KEY-----\n\(der.base64EncodedString())\n-----END PRIVATE KEY-----"
-        #expect(throws: KeyImportError.disallowed(KeyPolicy.ed25519Reason)) { try SSHKeyFormat.parsePrivateKey(pem) }
+        #expect(throws: KeyImportError.disallowed(ed25519Reason)) { try SSHKeyFormat.parsePrivateKey(pem) }
     }
 
     @Test(arguments: [
@@ -147,53 +168,69 @@ struct KeyPolicyTests {
     @Test func allowedKeys() {
         let p384 = P384.Signing.PrivateKey().publicKey.x963Representation
         let p521 = P521.Signing.PrivateKey().publicKey.x963Representation
-        #expect(KeyPolicy.violation(forPublicBlob: SSHKeyFormat.ecdsaPublicBlob(curve: .p384, x963: p384)) == nil)
-        #expect(KeyPolicy.violation(forPublicBlob: SSHKeyFormat.ecdsaPublicBlob(curve: .p521, x963: p521)) == nil)
-        for level in MLDSALevel.allCases {
-            let raw = Data(repeating: 7, count: level.publicKeySize)
+        #expect(KeyPolicy.violation(forPublicBlob: ecdsaBlob("nistp384", x963: p384)) == nil)
+        #expect(KeyPolicy.violation(forPublicBlob: ecdsaBlob("nistp521", x963: p521)) == nil)
+        // FIPS 204 public key sizes.
+        for (level, size) in [(MLDSALevel.mldsa44, 1312), (.mldsa65, 1952), (.mldsa87, 2592)] {
+            let raw = Data(repeating: 7, count: size)
             #expect(KeyPolicy.violation(forPublicBlob: SSHKeyFormat.mldsaPublicBlob(level: level, raw: raw)) == nil)
         }
-        let rsa3072 = SSHKeyFormat.rsaPublicBlob(modulus: modulus(bits: 3072), exponent: Data([1, 0, 1]))
+        let rsa3072 = rsaBlob(bits: 3072)
         #expect(KeyPolicy.violation(forPublicBlob: rsa3072) == nil)
     }
 
     @Test func refusedKeys() {
         let p256 = P256.Signing.PrivateKey().publicKey.x963Representation
         let ed25519 = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation
-        #expect(KeyPolicy.violation(forPublicBlob: blob("ecdsa-sha2-nistp256", Data("nistp256".utf8), p256)) == KeyPolicy.p256Reason)
-        #expect(KeyPolicy.violation(forPublicBlob: blob("ssh-ed25519", ed25519)) == KeyPolicy.ed25519Reason)
-        let rsa2048 = SSHKeyFormat.rsaPublicBlob(modulus: modulus(bits: 2048), exponent: Data([1, 0, 1]))
+        #expect(KeyPolicy.violation(forPublicBlob: blob("ecdsa-sha2-nistp256", Data("nistp256".utf8), p256)) == p256Reason)
+        #expect(KeyPolicy.violation(forPublicBlob: blob("ssh-ed25519", ed25519)) == ed25519Reason)
+        let rsa2048 = rsaBlob(bits: 2048)
         #expect(KeyPolicy.violation(forPublicBlob: rsa2048) == "RSA 2048-bit keys are below the 3072-bit minimum.")
         #expect(KeyPolicy.violation(forPublicBlob: blob("ssh-dss", Data([1]))) == "ssh-dss keys aren't allowed.")
         #expect(KeyPolicy.violation(forPublicBlob: SSHKeyFormat.mldsaPublicBlob(level: .mldsa65, raw: Data(count: 10))) == "The key can't be read.")
         #expect(KeyPolicy.violation(forPublicBlob: Data([0, 0, 0, 9, 1])) == "The key can't be read.")
     }
 
-    @Test func rsaFloor() throws {
-        #expect(throws: KeyImportError.self) { try KeyPolicy.checkRSA(bits: 2048) }
-        try KeyPolicy.checkRSA(bits: 3072)
-        try KeyPolicy.checkRSA(bits: 4096)
+    @Test func rsaFloor() {
+        #expect(KeyPolicy.violation(forPublicBlob: rsaBlob(bits: 3064)) == "RSA 3064-bit keys are below the 3072-bit minimum.")
+        #expect(KeyPolicy.violation(forPublicBlob: rsaBlob(bits: 4096)) == nil)
+    }
+}
+
+/// Keys that Tern already stored have to keep working, whatever library reads them.
+@Suite("Stored keys")
+struct StoredKeyTests {
+    @Test func loadsWhatCryptoKitStored() throws {
+        let p384 = P384.Signing.PrivateKey()
+        let small = try SigningKey.load(.ecdsaP384, secret: p384.rawRepresentation)
+        #expect(small.publicBlob == ecdsaBlob("nistp384", x963: p384.publicKey.x963Representation))
+        #expect(small.secret == p384.rawRepresentation)
+        let p521 = P521.Signing.PrivateKey()
+        let large = try SigningKey.load(.ecdsaP521, secret: p521.rawRepresentation)
+        #expect(large.publicBlob == ecdsaBlob("nistp521", x963: p521.publicKey.x963Representation))
+        #expect(large.secret == p521.rawRepresentation)
     }
 
-    @Test(arguments: [
-        (Data(), 0), (Data([0]), 0), (Data([1]), 1), (Data([0, 0, 1]), 1), (Data([0x80, 0]), 16), (Data([0x7F, 0xFF]), 15),
-    ])
-    func bitLength(bytes: Data, bits: Int) {
-        #expect(KeyPolicy.bitLength(bytes) == bits)
+    @Test(arguments: [KeySpec.ecdsaP384, .ecdsaP521, .rsa3072])
+    func generatedKeysComeBackTheSame(spec: KeySpec) throws {
+        let key = try SigningKey.generate(spec.kind, bits: spec.bits)
+        #expect(key.kind == spec.kind)
+        #expect(key.bits == spec.bits)
+        #expect(KeyPolicy.violation(forPublicBlob: key.publicBlob) == nil)
+        #expect(SSHKeyFormat.algorithm(of: key.publicBlob) == spec.kind.algorithm)
+        let loaded = try SigningKey.load(spec.kind, secret: key.secret)
+        #expect(loaded.publicBlob == key.publicBlob)
+        #expect(loaded.bits == key.bits)
+    }
+
+    @Test func refusesDamagedKeys() {
+        #expect(throws: KeyImportError.corrupt) { try SigningKey.load(.ecdsaP384, secret: Data(count: 48)) }
+        #expect(throws: KeyImportError.corrupt) { try SigningKey.load(.rsa, secret: Data([1, 2, 3])) }
     }
 }
 
 @Suite("SSH wire format")
 struct SSHWireFormatTests {
-    @Test func mpintIsMinimalAndPositive() {
-        var writer = SSHWriter()
-        writer.mpint(Data([0x00, 0x00, 0x80, 0x01]))
-        #expect(writer.data == Data([0, 0, 0, 3, 0x00, 0x80, 0x01]))
-        var small = SSHWriter()
-        small.mpint(Data([0x00, 0x7F]))
-        #expect(small.data == Data([0, 0, 0, 1, 0x7F]))
-    }
-
     @Test func readerRoundTrip() throws {
         var writer = SSHWriter()
         writer.uint32(42)
@@ -212,7 +249,7 @@ struct SSHWireFormatTests {
     }
 
     @Test func publicKeyLineAndFingerprint() {
-        let key = SSHKeyFormat.ecdsaPublicBlob(curve: .p384, x963: P384.Signing.PrivateKey().publicKey.x963Representation)
+        let key = ecdsaBlob("nistp384", x963: P384.Signing.PrivateKey().publicKey.x963Representation)
         #expect(SSHKeyFormat.algorithm(of: key) == "ecdsa-sha2-nistp384")
         #expect(SSHKeyFormat.publicKeyLine(key, comment: "me") == "ecdsa-sha2-nistp384 \(key.base64EncodedString()) me")
         #expect(SSHKeyFormat.publicKeyLine(key, comment: "") == "ecdsa-sha2-nistp384 \(key.base64EncodedString())")

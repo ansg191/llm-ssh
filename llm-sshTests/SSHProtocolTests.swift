@@ -1,4 +1,5 @@
 import Foundation
+import TernSSH
 import Testing
 @testable import llm_ssh
 
@@ -16,69 +17,82 @@ struct HostKeyTrustTests {
     @Test func decisions() {
         #expect(HostKeyTrust.evaluate(presented: p384, stored: []) == .unknown)
         #expect(HostKeyTrust.evaluate(presented: p384, stored: [ed25519, p384]) == .trusted)
-        #expect(HostKeyTrust.evaluate(presented: p384Changed, stored: [p384]) == .changed(storedFingerprint: p384.fingerprint))
-        // A key type never seen for this server is new, not changed.
-        #expect(HostKeyTrust.evaluate(presented: ed25519, stored: [p384]) == .unknown)
+        #expect(HostKeyTrust.evaluate(presented: p384Changed, stored: [ed25519, p384]) == .changed(from: p384))
+        // Another type of key than the one that's known is a change too.
+        #expect(HostKeyTrust.evaluate(presented: ed25519, stored: [p384]) == .changed(from: p384))
     }
 }
 
-@Suite("Key exchange policy")
-struct KexPolicyTests {
-    @Test func picksTheFirstClientAlgorithmTheServerHas() throws {
-        #expect(try KexPolicy.check(serverOffer: ["ecdh-sha2-nistp256", "ecdh-sha2-nistp384"]) == "ecdh-sha2-nistp384")
-        #expect(try KexPolicy.check(serverOffer: ["curve25519-sha256", "ecdh-sha2-nistp521"]) == "ecdh-sha2-nistp521")
-    }
-
-    @Test func refusesWeakOrMissingExchanges() {
-        #expect(throws: SSHClientError.weakKeyExchange("ecdh-sha2-nistp256")) {
-            try KexPolicy.check(serverOffer: ["ecdh-sha2-nistp256", "ecdh-sha2-nistp521"])
-        }
-        #expect(throws: SSHClientError.weakKeyExchange("curve25519-sha256")) {
-            try KexPolicy.check(serverOffer: ["curve25519-sha256"])
-        }
-        #expect(throws: SSHClientError.noCommonKeyExchange(["diffie-hellman-group14-sha256"])) {
-            try KexPolicy.check(serverOffer: ["diffie-hellman-group14-sha256"])
-        }
+@Suite("Key exchange")
+struct KeyExchangeTests {
+    @Test(arguments: [
+        ("mlkem1024nistp384-sha384", "ML-KEM-1024 + P-384", true),
+        ("mlkem768x25519-sha256", "ML-KEM-768 + X25519", true),
+        ("ecdh-sha2-nistp384", "ECDH P-384", false),
+        ("ecdh-sha2-nistp521", "ECDH P-521", false),
+    ])
+    func names(algorithm: String, name: String, isPostQuantum: Bool) {
+        let exchange = KeyExchange(algorithm: algorithm)
+        #expect(exchange.displayName == name)
+        #expect(exchange.isPostQuantum == isPostQuantum)
     }
 }
 
-@Suite("Server hello parsing")
-struct ServerHelloParserTests {
-    private func nameList(_ names: [String]) -> [UInt8] {
-        let bytes = Array(names.joined(separator: ",").utf8)
-        return withUnsafeBytes(of: UInt32(bytes.count).bigEndian, Array.init) + bytes
+/// Everything Rust can report reaches the user as a sentence.
+@Suite("SSH errors")
+struct SSHErrorTests {
+    @Test(arguments: [
+        (TernErrorCode_NoCommonKeyExchange, "The server offered: DETAIL."),
+        (TernErrorCode_WeakKeyExchange, "only agree to DETAIL, a 256-bit key exchange"),
+        (TernErrorCode_NoCommonCipher, "The server offered: DETAIL."),
+        (TernErrorCode_NoCommonHostKey, "The server offered: DETAIL."),
+        (TernErrorCode_UnsupportedProtocol, "(DETAIL)"),
+        (TernErrorCode_MalformedServerHello, "may not be an SSH server"),
+        (TernErrorCode_ServerSilent, "didn't respond"),
+        (TernErrorCode_BadHostKeySignature, "may be tampered with"),
+        (TernErrorCode_HostKeyRejected, "wasn't trusted"),
+        (TernErrorCode_PublicKeyNotAccepted, "doesn't allow public key sign-in"),
+        (TernErrorCode_AuthenticationFailed, "authorized_keys"),
+        (TernErrorCode_MoreAuthenticationNeeded, "another sign-in step"),
+        (TernErrorCode_SigningFailed, "couldn't sign in"),
+        (TernErrorCode_RsaSha1Only, "SHA-1"),
+        (TernErrorCode_ConnectionClosed, "was closed"),
+        (TernErrorCode_TransportFailed, "was closed"),
+        (TernErrorCode_ServerDisconnected, "closed the connection: DETAIL"),
+        (TernErrorCode_Protocol, "SSH error: DETAIL."),
+        (TernErrorCode_ChannelRefused, "refused to open a session: DETAIL."),
+        (TernErrorCode_PtyRefused, "refused to open a terminal"),
+        (TernErrorCode_ShellRefused, "refused to start a shell"),
+        (TernErrorCode_ExecRefused, "refused to run the command"),
+        (TernErrorCode_Internal, "inside Tern. DETAIL"),
+    ])
+    func hasASentence(code: TernErrorCode, text: String) {
+        let message = SSHClientError(RustError(code: code, detail: "DETAIL")).localizedDescription
+        #expect(message.localizedCaseInsensitiveContains(text), "\(message)")
+    }
+}
+
+@Suite("Command output")
+struct OutputCaptureTests {
+    private func capture(_ chunks: [String], maxBytes: Int) -> SSHExecResult {
+        var capture = OutputCapture(maxBytes: maxBytes)
+        for chunk in chunks { capture.append(Array(chunk.utf8)) }
+        return capture.result(exitStatus: 0)
     }
 
-    private func hello(banner: String = "SSH-2.0-OpenSSH_9.9", messageType: UInt8 = 20,
-                       kex: [String] = ["ecdh-sha2-nistp384", "curve25519-sha256"],
-                       hostKeys: [String] = ["ecdsa-sha2-nistp384"]) -> [UInt8] {
-        let payload = [messageType] + [UInt8](repeating: 0, count: 16) + nameList(kex) + nameList(hostKeys)
-        let padding = [UInt8](repeating: 0, count: 4)
-        let packetLength = UInt32(1 + payload.count + padding.count)
-        let packet = withUnsafeBytes(of: packetLength.bigEndian, Array.init) + [UInt8(padding.count)] + payload + padding
-        return Array("Welcome\r\n\(banner)\r\n".utf8) + packet
+    @Test func keepsShortOutputWhole() {
+        let result = capture(["abc", "defgh"], maxBytes: 8)
+        #expect(result.output == "abcdefgh")
+        #expect(!result.truncated)
     }
 
-    @Test func parsesBannerAndAlgorithms() throws {
-        let outcome = try ServerHelloParser.parse(hello())
-        #expect(outcome == .parsed(.init(banner: "SSH-2.0-OpenSSH_9.9",
-                                         keyExchangeAlgorithms: ["ecdh-sha2-nistp384", "curve25519-sha256"],
-                                         hostKeyAlgorithms: ["ecdsa-sha2-nistp384"])))
-    }
-
-    @Test func waitsForTheWholePacket() throws {
-        let bytes = hello()
-        for cut in [5, 20, bytes.count - 1] {
-            #expect(try ServerHelloParser.parse(Array(bytes.prefix(cut))) == .needMoreData)
-        }
-    }
-
-    @Test func rejectsBadInput() {
-        #expect(throws: SSHClientError.unsupportedProtocol("SSH-1.5-old")) { try ServerHelloParser.parse(hello(banner: "SSH-1.5-old")) }
-        #expect(throws: SSHClientError.malformedServerHello) { try ServerHelloParser.parse(hello(messageType: 21)) }
-        #expect(throws: SSHClientError.malformedServerHello) {
-            try ServerHelloParser.parse([UInt8](repeating: 0x41, count: ServerHelloParser.maximumBytes + 1))
-        }
+    @Test(arguments: [1, 2, 3, 7, 26])
+    func keepsTheHeadAndTheTail(chunkSize: Int) {
+        let text = Array("abcdefghijklmnopqrstuvwxyz")
+        let chunks = stride(from: 0, to: text.count, by: chunkSize).map { String(text[$0..<min($0 + chunkSize, text.count)]) }
+        let result = capture(chunks, maxBytes: 8)
+        #expect(result.output == "ab\n… [18 bytes of output not kept] …\nuvwxyz")
+        #expect(result.truncated)
     }
 }
 

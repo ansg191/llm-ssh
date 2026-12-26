@@ -45,6 +45,19 @@ jobs:
           path: build/SourcePackages
           key: spm-${{ runner.os }}-${{ hashFiles('llm-ssh.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
 
+      # Xcode's "Build tern-ssh" phase runs cargo.
+      - name: Install the Rust toolchain
+        working-directory: rust
+        run: rustup toolchain install
+
+      # CI saves this cache too.
+      - name: Restore Cargo
+        uses: Swatinem/rust-cache@v2.9.3
+        with:
+          workspaces: rust
+          shared-key: app
+          save-if: false
+
       - name: Download Metal toolchain
         run: xcodebuild -downloadComponent MetalToolchain
 
