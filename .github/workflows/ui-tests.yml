@@ -52,13 +52,11 @@ jobs:
 
       # CI saves this cache too.
       - name: Restore Cargo
-        uses: actions/cache/restore@v6.1.0
+        uses: Swatinem/rust-cache@v2.9.3
         with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            rust/target
-          key: cargo-app-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust/rust-toolchain.toml', 'rust/Cargo.toml', 'rust/Cargo.lock') }}
+          workspaces: rust
+          shared-key: app
+          save-if: false
 
       - name: Download Metal toolchain
         run: xcodebuild -downloadComponent MetalToolchain

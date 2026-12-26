@@ -33,18 +33,15 @@ jobs:
         with:
           persist-credentials: false
 
-      # rust-toolchain.toml names the compiler, its components and the targets.
+      # rust-toolchain.toml names the compiler, its components and the targets, and Xcode builds with it
+      # too. rustup reads it; dtolnay/rust-toolchain would need all three repeated here.
       - name: Install the Rust toolchain
         run: rustup toolchain install
 
       - name: Cache Cargo
-        uses: actions/cache@v6.1.0
+        uses: Swatinem/rust-cache@v2.9.3
         with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            rust/target
-          key: cargo-check-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust/rust-toolchain.toml', 'rust/Cargo.toml', 'rust/Cargo.lock') }}
+          workspaces: rust
 
       - name: Format
         run: cargo fmt --check
@@ -79,14 +76,12 @@ jobs:
         working-directory: rust
         run: rustup toolchain install
 
+      # Shared with the UI tests.
       - name: Cache Cargo
-        uses: actions/cache@v6.1.0
+        uses: Swatinem/rust-cache@v2.9.3
         with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            rust/target
-          key: cargo-app-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust/rust-toolchain.toml', 'rust/Cargo.toml', 'rust/Cargo.lock') }}
+          workspaces: rust
+          shared-key: app
 
       - name: Download Metal toolchain
         run: xcodebuild -downloadComponent MetalToolchain
