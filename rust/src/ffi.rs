@@ -67,13 +67,18 @@ pub struct TernBuffer {
 impl TernBuffer {
     const EMPTY: Self = Self { data: None, len: 0 };
 
-    fn new(bytes: &[u8]) -> Self {
+    /// Takes over the allocation of a `Vec` without spare room, and copies a slice.
+    fn new<B>(bytes: B) -> Self
+    where
+        B: Into<Box<[u8]>>,
+    {
+        let bytes = bytes.into();
         if bytes.is_empty() {
             return Self::EMPTY;
         }
         Self {
-            data: Some(Box::into_non_null(Box::<[u8]>::from(bytes)).cast()),
             len: bytes.len(),
+            data: Some(Box::into_non_null(bytes).cast()),
         }
     }
 }
@@ -363,7 +368,7 @@ pub unsafe extern "C" fn tern_key_parse(
             .and_then(keys::parse);
         let key = parsed.and_then(|parsed| {
             let key = SigningKey::software(parsed.key)?;
-            Out(comment).set(TernBuffer::new(parsed.comment.as_bytes()));
+            Out(comment).set(TernBuffer::new(parsed.comment.into_bytes()));
             Ok(TernKey::from(key))
         });
         give(key, error)
@@ -453,7 +458,10 @@ pub unsafe extern "C" fn tern_key_public_blob(key: *const TernKey) -> TernSlice 
 pub unsafe extern "C" fn tern_key_secret(key: *const TernKey) -> TernBuffer {
     // SAFETY: the caller passes a live key.
     let secret = unsafe { &*key }.0.secret();
-    secret.map_or(TernBuffer::EMPTY, |secret| TernBuffer::new(&secret))
+    // A copy, while the original is wiped. Taking it over could move it, and leave the old bytes behind.
+    secret.map_or(TernBuffer::EMPTY, |secret| {
+        TernBuffer::new(secret.as_slice())
+    })
 }
 
 /// Frees a key. Connections that sign in with it keep what they need.
@@ -476,7 +484,7 @@ pub unsafe extern "C" fn tern_key_policy_violation(public_blob: TernSlice) -> Te
     // SAFETY: `public_blob` is valid during this call.
     let reason = keys::violation(unsafe { public_blob.bytes() });
     reason.map_or(TernBuffer::EMPTY, |reason| {
-        TernBuffer::new(reason.as_bytes())
+        TernBuffer::new(reason.into_bytes())
     })
 }
 
@@ -805,7 +813,7 @@ pub unsafe extern "C" fn tern_channel_read(
         let read = match channel.read().await {
             Output::Bytes(bytes) => TernChannelEvent {
                 kind: TernChannelEventKind::Output,
-                output: TernBuffer::new(&bytes),
+                output: TernBuffer::new(Vec::from(bytes)),
                 has_exit_status: false,
                 exit_status: 0,
                 connection_lost: false,
@@ -1086,6 +1094,18 @@ mod tests {
             assert!(!std::str::from_utf8(bytes.as_ref()).unwrap().is_empty());
             tern_buffer_free(reason);
         }
+    }
+
+    #[test]
+    fn a_buffer_takes_over_an_allocation() {
+        let bytes = Vec::from(Bytes::from(b"output".to_vec()));
+        let (data, len) = (bytes.as_ptr(), bytes.len());
+        let buffer = TernBuffer::new(bytes);
+        assert_eq!(buffer.data.unwrap().as_ptr().cast_const(), data);
+        assert_eq!(buffer.len, len);
+        // SAFETY: the buffer is owned here, and freed once.
+        unsafe { tern_buffer_free(buffer) };
+        assert!(TernBuffer::new(Vec::new()).data.is_none());
     }
 
     #[test]
