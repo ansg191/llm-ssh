@@ -198,7 +198,7 @@ impl AsyncRead for SwiftStream {
             state.flags.insert(Flags::RECEIVING);
         }
         // Outside the lock: Swift may answer before this returns.
-        let reply = NonNull::from(Box::leak(Box::new(TernReceiveReply(shared.clone()))));
+        let reply = Box::into_non_null(Box::new(TernReceiveReply(shared.clone())));
         (shared.transport.0.receive)(shared.transport.0.ctx, RECEIVE_SIZE, reply);
         Poll::Pending
     }
@@ -229,7 +229,7 @@ impl AsyncWrite for SwiftStream {
             }
             state.flags.insert(Flags::SENDING);
         }
-        let reply = NonNull::from(Box::leak(Box::new(TernSendReply(shared.clone()))));
+        let reply = Box::into_non_null(Box::new(TernSendReply(shared.clone())));
         (shared.transport.0.send)(shared.transport.0.ctx, data.as_ptr(), data.len(), reply);
         Poll::Ready(Ok(data.len()))
     }
@@ -309,7 +309,7 @@ mod tests {
 
     extern "C" fn ignore_receive(_: *mut c_void, _: usize, reply: NonNull<TernReceiveReply>) {
         // SAFETY: the reply is owned here.
-        drop(unsafe { Box::from_raw(reply.as_ptr()) });
+        drop(unsafe { Box::from_non_null(reply) });
     }
 
     extern "C" fn send(
@@ -323,7 +323,7 @@ mod tests {
         unsafe {
             let data = std::slice::from_raw_parts(data, len).to_vec();
             (*ctx.cast::<Sent>()).lock().unwrap().push(data);
-            Box::from_raw(reply.as_ptr()).finish(TernIoStatus::Ok);
+            Box::from_non_null(reply).finish(TernIoStatus::Ok);
         }
     }
 

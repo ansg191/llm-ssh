@@ -94,7 +94,7 @@ impl TernTask {
     }
 
     pub fn into_raw(self) -> NonNull<TernTask> {
-        NonNull::from(Box::leak(Box::new(self)))
+        Box::into_non_null(Box::new(self))
     }
 
     pub fn set_waker(&mut self, waker: TernWaker) {

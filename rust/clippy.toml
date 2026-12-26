@@ -1,0 +1,2 @@
+# Private unsafe functions need a Safety section as well.
+check-private-items = true
