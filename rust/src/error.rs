@@ -4,70 +4,71 @@ use std::fmt;
 
 /// Why an operation failed. Swift maps each code to its own error type and wording.
 ///
-/// The numbers are part of the C interface: add new ones, never renumber.
+/// The numbers are part of the C interface: add new ones, never renumber. `code >> 4` is the
+/// group: 1 for the handshake, 2 for signing in, 3 for the connection, 4 for channels and 5 for keys.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TernErrorCode {
     /// Something in this library went wrong that no one planned for (a caught panic, say).
-    Internal = 1,
+    Internal = 0x01,
 
     /// No key exchange in common. The detail lists the server's, separated by commas.
-    NoCommonKeyExchange = 10,
+    NoCommonKeyExchange = 0x10,
     /// The server only offers 256-bit key exchanges. The detail names the one it would have used.
-    WeakKeyExchange = 11,
+    WeakKeyExchange = 0x11,
     /// No packet cipher in common. The detail lists the server's.
-    NoCommonCipher = 12,
+    NoCommonCipher = 0x12,
     /// No host key algorithm in common. The detail lists the server's.
-    NoCommonHostKey = 13,
+    NoCommonHostKey = 0x13,
     /// The server speaks a different SSH version. The detail is its greeting.
-    UnsupportedProtocol = 14,
+    UnsupportedProtocol = 0x14,
     /// The server answered with something that isn't SSH.
-    MalformedServerHello = 15,
+    MalformedServerHello = 0x15,
     /// The server didn't finish its greeting in time.
-    ServerSilent = 16,
+    ServerSilent = 0x16,
     /// The server couldn't prove it owns its host key.
-    BadHostKeySignature = 17,
+    BadHostKeySignature = 0x17,
     /// The app turned the server's host key down.
-    HostKeyRejected = 18,
+    HostKeyRejected = 0x18,
 
     /// The account doesn't allow public key sign-in.
-    PublicKeyNotAccepted = 30,
+    PublicKeyNotAccepted = 0x20,
     /// The server turned the key down.
-    AuthenticationFailed = 31,
+    AuthenticationFailed = 0x21,
     /// The key was right, but the server wants another sign-in step as well.
-    MoreAuthenticationNeeded = 32,
+    MoreAuthenticationNeeded = 0x22,
     /// The key couldn't sign: the user cancelled Face ID, or the Secure Enclave refused.
-    SigningFailed = 33,
+    SigningFailed = 0x23,
     /// The server only takes RSA signatures made with SHA-1.
-    RsaSha1Only = 34,
+    RsaSha1Only = 0x24,
 
     /// The connection is gone.
-    ConnectionClosed = 50,
+    ConnectionClosed = 0x30,
     /// The network failed. Swift holds the reason, since it owns the socket.
-    TransportFailed = 51,
+    TransportFailed = 0x31,
     /// The server hung up and said why. The detail is its message.
-    ServerDisconnected = 52,
+    ServerDisconnected = 0x32,
     /// The server broke the SSH protocol. The detail says how.
-    Protocol = 53,
+    Protocol = 0x33,
 
     /// The server refused to open a session channel. The detail says why.
-    ChannelRefused = 60,
-    PtyRefused = 61,
-    ShellRefused = 62,
-    ExecRefused = 63,
+    ChannelRefused = 0x40,
+    PtyRefused = 0x41,
+    ShellRefused = 0x42,
+    ExecRefused = 0x43,
 
     /// The text isn't a private key.
-    KeyNotPrivateKey = 80,
+    KeyNotPrivateKey = 0x50,
     /// The text is a public key.
-    KeyIsPublic = 81,
+    KeyIsPublic = 0x51,
     /// The key is protected by a passphrase.
-    KeyEncrypted = 82,
+    KeyEncrypted = 0x52,
     /// The key is damaged.
-    KeyCorrupt = 83,
+    KeyCorrupt = 0x53,
     /// The key type isn't supported. The detail names it.
-    KeyUnsupported = 84,
+    KeyUnsupported = 0x54,
     /// The key breaks Tern's key policy. The detail says how.
-    KeyDisallowed = 85,
+    KeyDisallowed = 0x55,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

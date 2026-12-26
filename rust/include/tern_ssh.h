@@ -13,51 +13,52 @@
 
 /// Why an operation failed. Swift maps each code to its own error type and wording.
 ///
-/// The numbers are part of the C interface: add new ones, never renumber.
+/// The numbers are part of the C interface: add new ones, never renumber. `code >> 4` is the
+/// group: 1 for the handshake, 2 for signing in, 3 for the connection, 4 for channels and 5 for keys.
 typedef enum TernErrorCode {
   /// Something in this library went wrong that no one planned for (a caught panic, say).
   TernErrorCode_Internal = 1,
   /// No key exchange in common. The detail lists the server's, separated by commas.
-  TernErrorCode_NoCommonKeyExchange = 10,
+  TernErrorCode_NoCommonKeyExchange = 16,
   /// The server only offers 256-bit key exchanges. The detail names the one it would have used.
-  TernErrorCode_WeakKeyExchange = 11,
+  TernErrorCode_WeakKeyExchange = 17,
   /// No packet cipher in common. The detail lists the server's.
-  TernErrorCode_NoCommonCipher = 12,
+  TernErrorCode_NoCommonCipher = 18,
   /// No host key algorithm in common. The detail lists the server's.
-  TernErrorCode_NoCommonHostKey = 13,
+  TernErrorCode_NoCommonHostKey = 19,
   /// The server speaks a different SSH version. The detail is its greeting.
-  TernErrorCode_UnsupportedProtocol = 14,
+  TernErrorCode_UnsupportedProtocol = 20,
   /// The server answered with something that isn't SSH.
-  TernErrorCode_MalformedServerHello = 15,
+  TernErrorCode_MalformedServerHello = 21,
   /// The server didn't finish its greeting in time.
-  TernErrorCode_ServerSilent = 16,
+  TernErrorCode_ServerSilent = 22,
   /// The server couldn't prove it owns its host key.
-  TernErrorCode_BadHostKeySignature = 17,
+  TernErrorCode_BadHostKeySignature = 23,
   /// The app turned the server's host key down.
-  TernErrorCode_HostKeyRejected = 18,
+  TernErrorCode_HostKeyRejected = 24,
   /// The account doesn't allow public key sign-in.
-  TernErrorCode_PublicKeyNotAccepted = 30,
+  TernErrorCode_PublicKeyNotAccepted = 32,
   /// The server turned the key down.
-  TernErrorCode_AuthenticationFailed = 31,
+  TernErrorCode_AuthenticationFailed = 33,
   /// The key was right, but the server wants another sign-in step as well.
-  TernErrorCode_MoreAuthenticationNeeded = 32,
+  TernErrorCode_MoreAuthenticationNeeded = 34,
   /// The key couldn't sign: the user cancelled Face ID, or the Secure Enclave refused.
-  TernErrorCode_SigningFailed = 33,
+  TernErrorCode_SigningFailed = 35,
   /// The server only takes RSA signatures made with SHA-1.
-  TernErrorCode_RsaSha1Only = 34,
+  TernErrorCode_RsaSha1Only = 36,
   /// The connection is gone.
-  TernErrorCode_ConnectionClosed = 50,
+  TernErrorCode_ConnectionClosed = 48,
   /// The network failed. Swift holds the reason, since it owns the socket.
-  TernErrorCode_TransportFailed = 51,
+  TernErrorCode_TransportFailed = 49,
   /// The server hung up and said why. The detail is its message.
-  TernErrorCode_ServerDisconnected = 52,
+  TernErrorCode_ServerDisconnected = 50,
   /// The server broke the SSH protocol. The detail says how.
-  TernErrorCode_Protocol = 53,
+  TernErrorCode_Protocol = 51,
   /// The server refused to open a session channel. The detail says why.
-  TernErrorCode_ChannelRefused = 60,
-  TernErrorCode_PtyRefused = 61,
-  TernErrorCode_ShellRefused = 62,
-  TernErrorCode_ExecRefused = 63,
+  TernErrorCode_ChannelRefused = 64,
+  TernErrorCode_PtyRefused = 65,
+  TernErrorCode_ShellRefused = 66,
+  TernErrorCode_ExecRefused = 67,
   /// The text isn't a private key.
   TernErrorCode_KeyNotPrivateKey = 80,
   /// The text is a public key.
