@@ -261,7 +261,8 @@ typedef struct TernConnectOptions {
   struct TernTransport transport;
   /// Decides whether to trust the server.
   struct TernHostKeyCheck host_key_check;
-  /// How long the server may take to show its host key, in milliseconds.
+  /// How long the server may take to show its host key, in milliseconds. Starts over if the app
+  /// was suspended meanwhile.
   uint32_t greeting_timeout_ms;
 } TernConnectOptions;
 

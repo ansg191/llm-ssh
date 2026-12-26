@@ -1235,6 +1235,35 @@ async fn a_ping_outlives_a_suspension() {
     assert!(ping.await);
 }
 
+/// Switching to another app while connecting takes nothing off the server's time.
+#[tokio::test(start_paused = true)]
+async fn a_greeting_outlives_a_suspension() {
+    let (client, server) = slow_link(Duration::from_millis(100), usize::MAX);
+    serve(server_config(), Server::default(), server);
+    let login = login(p384());
+    let limit = login.greeting_time;
+    let mut opening = Box::pin(Connection::open(client, Arc::new(|| {}), login, trusting()));
+    assert!(futures_poll_once(&mut opening).await.is_none());
+    tokio::time::advance(limit * 30).await;
+    opening.await.unwrap();
+}
+
+/// A suspension only starts the wait over. It doesn't make it endless.
+#[tokio::test(start_paused = true)]
+async fn a_silent_server_is_given_up_after_a_suspension() {
+    let (client, _server) = tokio::io::duplex(64 * 1024);
+    let login = login(p384());
+    let limit = login.greeting_time;
+    let mut opening = Box::pin(Connection::open(client, Arc::new(|| {}), login, trusting()));
+    assert!(futures_poll_once(&mut opening).await.is_none());
+    tokio::time::advance(limit * 30).await;
+    let resumed = tokio::time::Instant::now();
+    let error = opening.await.err().expect("connected");
+    assert_eq!(error, TernErrorCode::ServerSilent.into());
+    let waited = resumed.elapsed();
+    assert!(waited >= limit && waited < limit * 2, "{waited:?}");
+}
+
 /// The answer waits behind output that takes longer than the limit to arrive.
 #[tokio::test(start_paused = true)]
 async fn a_ping_waits_while_output_arrives() {

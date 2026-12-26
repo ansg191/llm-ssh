@@ -117,13 +117,22 @@ impl Status {
     }
 
     /// Finishes when the server has taken too long to show its host key.
+    ///
+    /// When the app was suspended, the server's answer may be there but not read yet, so the wait
+    /// starts over.
     async fn too_slow(&self, limit: Duration) {
         let mut greeted = self.greeted.subscribe();
-        if timeout(limit, greeted.wait_for(|greeted| *greeted))
-            .await
-            .is_ok()
-        {
-            std::future::pending::<()>().await;
+        loop {
+            let start = Instant::now();
+            if timeout(limit, greeted.wait_for(|greeted| *greeted))
+                .await
+                .is_ok()
+            {
+                std::future::pending::<()>().await;
+            }
+            if start.elapsed() < limit + OVERSLEPT {
+                break;
+            }
         }
     }
 

@@ -694,7 +694,8 @@ pub struct TernConnectOptions {
     pub transport: TernTransport,
     /// Decides whether to trust the server.
     pub host_key_check: TernHostKeyCheck,
-    /// How long the server may take to show its host key, in milliseconds.
+    /// How long the server may take to show its host key, in milliseconds. Starts over if the app
+    /// was suspended meanwhile.
     pub greeting_timeout_ms: u32,
 }
 
