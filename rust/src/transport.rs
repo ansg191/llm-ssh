@@ -41,15 +41,36 @@ const SEND_SIZE: usize = 256 * 1024;
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct TernTransport {
+    /// Passed to every call. Rust doesn't look at it.
     pub ctx: *mut c_void,
-    /// Receive between 1 and `max` bytes, then answer with `tern_receive_finish`.
+    /// Receives at least one byte, then answers with `tern_receive_finish`. The next receive only
+    /// comes after the answer.
+    ///
+    /// # Arguments
+    /// - `ctx`: the field above.
+    /// - `max`: the most bytes to receive.
+    /// - `reply`: where the answer goes. It has to be answered exactly once.
     pub receive: extern "C" fn(ctx: *mut c_void, max: usize, reply: NonNull<TernReceiveReply>),
-    /// Send all of `data`, then answer with `tern_send_finish`. `data` is only valid during the call.
+    /// Sends all the bytes, then answers with `tern_send_finish`. The next send only comes after
+    /// the answer.
+    ///
+    /// # Arguments
+    /// - `ctx`: the field above.
+    /// - `data`: the first byte to send. Only valid during the call.
+    /// - `len`: how many bytes to send. Never 0.
+    /// - `reply`: where the answer goes. It has to be answered exactly once.
     pub send:
         extern "C" fn(ctx: *mut c_void, data: *const u8, len: usize, reply: NonNull<TernSendReply>),
-    /// Close the socket. Outstanding replies must still be answered. May be called more than once.
+    /// Closes the socket. Called at most once. Outstanding replies must still be answered.
+    ///
+    /// # Arguments
+    /// - `ctx`: the field above.
     pub close: extern "C" fn(ctx: *mut c_void),
-    /// Gives `ctx` back. Called exactly once, after every other call returned.
+    /// Gives `ctx` back. Called exactly once, after every other call returned and every reply was
+    /// answered.
+    ///
+    /// # Arguments
+    /// - `ctx`: the field above.
     pub release: extern "C" fn(ctx: *mut c_void),
 }
 
@@ -57,9 +78,11 @@ pub struct TernTransport {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TernIoStatus {
+    /// It worked.
     Ok = 0,
     /// The other side finished sending. Bytes that came with it still count.
     EndOfStream = 1,
+    /// It didn't work, and the socket is of no more use.
     Failed = 2,
 }
 
@@ -261,6 +284,7 @@ impl AsyncWrite for SwiftStream {
 }
 
 impl TernReceiveReply {
+    /// Hands over what arrived, and lets the next receive start.
     pub fn finish(self, data: &[u8], status: TernIoStatus) {
         let reader = {
             let mut state = self.0.state.lock().unwrap();
@@ -280,6 +304,7 @@ impl TernReceiveReply {
 }
 
 impl TernSendReply {
+    /// Lets the next send start, or fails the connection.
     pub fn finish(self, status: TernIoStatus) {
         let (reader, writer) = {
             let mut state = self.0.state.lock().unwrap();

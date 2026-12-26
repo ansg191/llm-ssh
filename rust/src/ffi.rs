@@ -6,7 +6,11 @@
 //!   with the matching `..._free`. The free functions accept NULL.
 //! - A function that starts something slow returns a `TernTask`. Its result goes to the `out` and
 //!   `error` pointers while the task is polled, so they have to stay valid until it is freed. Exactly
-//!   one of the two is set when it finishes, and both start as NULL.
+//!   one of the two is set when it finishes, and both start as NULL. If neither is, this library has
+//!   a bug: it panicked.
+//! - What an output pointer pointed to before is overwritten, not freed.
+//! - A function borrows the keys, connections and channels it gets. A task keeps what it needs, so
+//!   they may be freed before it.
 //! - A callback's `ctx` belongs to Rust from the call that passes it until `release`.
 //! - A reply is answered exactly once, from any thread, and is gone afterwards.
 
@@ -32,8 +36,10 @@ use crate::transport::{SwiftStream, TernIoStatus, TernReceiveReply, TernSendRepl
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct TernSlice {
+    /// The first byte.
     // Not `Option<NonNull<u8>>`, which would lose the `const` in the header.
     pub data: *const u8,
+    /// How many bytes there are.
     pub len: usize,
 }
 
@@ -60,8 +66,10 @@ impl TernSlice {
 #[repr(C)]
 #[derive(Debug)]
 pub struct TernBuffer {
-    pub data: Option<NonNull<u8>>,
-    pub len: usize,
+    /// The first byte. NULL when `len` is 0.
+    data: Option<NonNull<u8>>,
+    /// How many bytes there are.
+    len: usize,
 }
 
 // SAFETY: it owns its bytes, as a `Box<[u8]>` does.
@@ -86,19 +94,28 @@ impl TernBuffer {
     }
 }
 
+impl Drop for TernBuffer {
+    fn drop(&mut self) {
+        if let Some(data) = self.data {
+            let bytes = NonNull::slice_from_raw_parts(data, self.len);
+            // SAFETY: `TernBuffer::new` made it from a boxed slice of this length.
+            let mut bytes = unsafe { Box::from_non_null(bytes) };
+            bytes.zeroize();
+        }
+    }
+}
+
 /// Wipes a buffer and frees it.
 ///
+/// # Arguments
+/// - `buffer`: the buffer to free. One without any bytes is fine, and nothing happens.
+///
 /// # Safety
-/// `buffer` must have a NULL `data`, or come from this library with both fields unchanged and not be
-/// freed yet. Its bytes must not be used again.
+/// `buffer` must have a NULL `data`, or come from this library with both fields unchanged and not
+/// be freed yet. Its bytes must not be used again.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tern_buffer_free(buffer: TernBuffer) {
-    if let Some(data) = buffer.data {
-        let bytes = NonNull::slice_from_raw_parts(data, buffer.len);
-        // SAFETY: `TernBuffer::new` made it from a boxed slice of this length.
-        let mut bytes = unsafe { Box::from_non_null(bytes) };
-        bytes.zeroize();
-    }
+    drop(buffer);
 }
 
 /// # Safety
@@ -117,6 +134,12 @@ pub struct TernError(Error);
 
 /// What went wrong.
 ///
+/// # Arguments
+/// - `error`: the error to look at.
+///
+/// # Returns
+/// The code to pick a message by.
+///
 /// # Safety
 /// `error` must point to a live error.
 #[unsafe(no_mangle)]
@@ -125,7 +148,14 @@ pub unsafe extern "C" fn tern_error_code(error: *const TernError) -> TernErrorCo
     unsafe { &*error }.0.code
 }
 
-/// Text that goes with the code, or nothing. Valid as long as the error is.
+/// Text that goes with the code.
+///
+/// # Arguments
+/// - `error`: the error to look at.
+///
+/// # Returns
+/// UTF-8 text, or nothing if the code says it all. What it means depends on the code. It belongs to
+/// the error, and is valid as long as the error is.
 ///
 /// # Safety
 /// `error` must point to a live error. The slice must not be used after the error is freed.
@@ -137,9 +167,12 @@ pub unsafe extern "C" fn tern_error_detail(error: *const TernError) -> TernSlice
 
 /// Frees an error.
 ///
+/// # Arguments
+/// - `error`: the error to free. NULL is fine, and nothing happens.
+///
 /// # Safety
-/// `error` must be NULL or an error from this library that nobody freed yet. Nobody may be using it,
-/// and nobody may use it again, nor the detail it lent.
+/// `error` must be NULL or an error from this library that nobody freed yet. Nobody may be using
+/// it, and nobody may use it again, nor the detail it lent.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tern_error_free(error: Option<NonNull<TernError>>) {
     // SAFETY: the caller owns it.
@@ -201,8 +234,11 @@ where
 
 // MARK: Tasks
 
-/// Tells Rust how to start background tasks. Call this once, before anything else.
-/// `spawner.ctx` is never released.
+/// Tells Rust how to start background tasks. Call this once, before anything else. Later calls do
+/// nothing.
+///
+/// # Arguments
+/// - `spawner`: who runs the tasks. Its `ctx` is never released, so it has to stay valid for good.
 #[unsafe(no_mangle)]
 pub extern "C" fn tern_runtime_install(spawner: TernSpawner) {
     task::install(spawner);
@@ -210,16 +246,28 @@ pub extern "C" fn tern_runtime_install(spawner: TernSpawner) {
 
 /// Sets who hears that the task can go on. Call this once, before the first poll.
 ///
+/// # Arguments
+/// - `task`: the task that is about to be polled.
+/// - `waker`: who to tell. Its `ctx` belongs to Rust from here on, until `release`, which can come
+///   later than `tern_task_free`.
+///
 /// # Safety
-/// `task` must point to a live task. Nobody else may use it during the call. The functions in `waker`
-/// must keep the promises of [`TernWaker`], and accept its `ctx` until `release`.
+/// `task` must point to a live task. Nobody else may use it during the call. The functions in
+/// `waker` must keep the promises of [`TernWaker`], and accept its `ctx` until `release`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tern_task_set_waker(mut task: NonNull<TernTask>, waker: TernWaker) {
     // SAFETY: the caller passes a live task that nobody else is using.
     unsafe { task.as_mut() }.set_waker(waker);
 }
 
-/// Runs the task until it has to wait. True once it has finished; until then, poll again after a wake.
+/// Runs the task until it has to wait.
+///
+/// # Arguments
+/// - `task`: the task to run.
+///
+/// # Returns
+/// True once the task has finished and its results are in place. Polling it again does nothing.
+/// False if it has to wait: poll again after the next wake.
 ///
 /// # Safety
 /// `task` must point to a live task. Nobody else may use it during the call. The pointers that its
@@ -231,11 +279,14 @@ pub unsafe extern "C" fn tern_task_poll(mut task: NonNull<TernTask>) -> bool {
     unsafe { task.as_mut() }.poll()
 }
 
-/// Frees a task. If it hasn't finished, this cancels it.
+/// Frees a task. If it hasn't finished, this cancels it, and its results are never set.
+///
+/// # Arguments
+/// - `task`: the task to free. NULL is fine, and nothing happens.
 ///
 /// # Safety
-/// `task` must be NULL or a task from this library that nobody freed yet. Nobody may be using it, and
-/// nobody may use it again.
+/// `task` must be NULL or a task from this library that nobody freed yet. Nobody may be using it,
+/// and nobody may use it again.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tern_task_free(task: Option<NonNull<TernTask>>) {
     // SAFETY: the caller owns it.
@@ -244,11 +295,16 @@ pub unsafe extern "C" fn tern_task_free(task: Option<NonNull<TernTask>>) {
 
 // MARK: Transport
 
-/// Answers a receive. `data` is copied. `Ok` without any bytes just asks for more.
+/// Answers a receive. This may wake a task, or release the transport, before it returns.
+///
+/// # Arguments
+/// - `reply`: the reply that came with the receive. It's gone afterwards.
+/// - `data`: what arrived. It is copied. No bytes with `Ok` just asks for more.
+/// - `status`: how the receive went. The bytes in `data` count whatever it says.
 ///
 /// # Safety
 /// `reply` must come from a receive that nobody answered yet, and not be used again. `data` must be
-/// readable, and not change, during the call.
+/// readable, and not change, during the call. `status` must be one of the listed values.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tern_receive_finish(
     reply: NonNull<TernReceiveReply>,
@@ -259,10 +315,15 @@ pub unsafe extern "C" fn tern_receive_finish(
     unsafe { Box::from_non_null(reply).finish(data.bytes(), status) };
 }
 
-/// Answers a send.
+/// Answers a send. This may wake a task, or release the transport, before it returns.
+///
+/// # Arguments
+/// - `reply`: the reply that came with the send. It's gone afterwards.
+/// - `status`: `Ok` once all the bytes are on their way. Anything else fails the connection.
 ///
 /// # Safety
-/// `reply` must come from a send that nobody answered yet, and not be used again.
+/// `reply` must come from a send that nobody answered yet, and not be used again. `status` must be
+/// one of the listed values.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tern_send_finish(reply: NonNull<TernSendReply>, status: TernIoStatus) {
     // SAFETY: the caller answers each reply once.
@@ -284,9 +345,21 @@ impl From<SigningKey> for TernKey {
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct TernSigner {
+    /// Passed to every call. Rust doesn't look at it.
     pub ctx: *mut c_void,
-    /// Sign `message` and answer with `tern_sign_finish`. It may take as long as a Face ID prompt.
+    /// Signs a message, then answers with `tern_sign_finish`. Called from any thread. It must not
+    /// block, but the answer may take as long as a Face ID prompt.
+    ///
+    /// # Arguments
+    /// - `ctx`: the field above.
+    /// - `message`: what to sign. Only valid during the call.
+    /// - `reply`: where the answer goes. It has to be answered exactly once.
     pub sign: extern "C" fn(ctx: *mut c_void, message: TernSlice, reply: NonNull<TernSignReply>),
+    /// Gives `ctx` back. Called exactly once, after every `sign` returned, though a reply may still
+    /// be waiting for its answer.
+    ///
+    /// # Arguments
+    /// - `ctx`: the field above.
     pub release: extern "C" fn(ctx: *mut c_void),
 }
 
@@ -312,11 +385,23 @@ impl Drop for ForeignSigner {
     }
 }
 
-/// Makes a new software key: ECDSA P-384 or P-521, or RSA with `rsa_bits` (3072 or 4096) bits.
-/// RSA can take seconds, so don't call this on the main thread.
+/// Makes a new software key. RSA can take seconds, so don't call this on the main thread.
+///
+/// # Arguments
+/// - `kind`: `EcdsaP384`, `EcdsaP521` or `Rsa`.
+/// - `rsa_bits`: the size of an RSA key, 3072 or 4096. The other kinds ignore it.
+/// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
+///   nobody wants it.
+///
+/// # Returns
+/// The key, to free with `tern_key_free`. NULL if it failed.
+///
+/// # Errors
+/// - `KeyUnsupported`: Tern doesn't make keys of this kind or size.
+/// - `Internal`: AWS-LC failed.
 ///
 /// # Safety
-/// `error` must be NULL or valid for writes.
+/// `error` must be NULL or valid for writes. `kind` must be one of the listed values.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tern_key_generate(
     kind: TernKeyKind,
@@ -332,12 +417,26 @@ pub unsafe extern "C" fn tern_key_generate(
     }
 }
 
-/// Loads a software key from what `tern_key_secret` returned: the big-endian scalar for ECDSA,
-/// PKCS#1 DER for RSA.
+/// Loads a software key that was stored.
+///
+/// # Arguments
+/// - `kind`: the kind of the key, as `tern_key_kind` gave it.
+/// - `secret`: what `tern_key_secret` returned: the big-endian scalar for ECDSA, PKCS#1 DER for
+///   RSA.
+/// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
+///   nobody wants it.
+///
+/// # Returns
+/// The key, to free with `tern_key_free`. NULL if it failed.
+///
+/// # Errors
+/// - `KeyCorrupt`: `secret` isn't a key of this kind.
+/// - `KeyDisallowed`: the RSA key is too small for Tern's key policy.
+/// - `KeyUnsupported`: the RSA key is too large, or `kind` is ML-DSA, which has no software keys.
 ///
 /// # Safety
 /// `secret` must be readable, and not change, during the call. `error` must be NULL or valid for
-/// writes.
+/// writes. `kind` must be one of the listed values.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tern_key_load(
     kind: TernKeyKind,
@@ -353,12 +452,29 @@ pub unsafe extern "C" fn tern_key_load(
     }
 }
 
-/// Reads a private key file (OpenSSH, PKCS#8, SEC1 or PKCS#1 PEM) and applies Tern's key policy.
-/// `comment` gets the key's comment, which may be empty.
+/// Reads a private key file and applies Tern's key policy.
+///
+/// # Arguments
+/// - `text`: the file: OpenSSH, or PKCS#8, SEC1 or PKCS#1 in PEM.
+/// - `comment`: gets the key's comment as UTF-8, to free with `tern_buffer_free`. It may be empty.
+///   Set only on success. NULL if nobody wants it.
+/// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
+///   nobody wants it.
+///
+/// # Returns
+/// The key, to free with `tern_key_free`. NULL if it failed.
+///
+/// # Errors
+/// - `KeyNotPrivateKey`: the text is something else.
+/// - `KeyIsPublic`: the text is a public key.
+/// - `KeyEncrypted`: the key needs a passphrase.
+/// - `KeyCorrupt`: the key is damaged.
+/// - `KeyUnsupported`: Tern can't read keys of this type or size. The detail names it.
+/// - `KeyDisallowed`: the key breaks the policy. The detail says how.
 ///
 /// # Safety
-/// `text` must be readable, and not change, during the call. `comment` and `error` must each be NULL
-/// or valid for writes.
+/// `text` must be readable, and not change, during the call. `comment` and `error` must each be
+/// NULL or valid for writes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tern_key_parse(
     text: TernSlice,
@@ -379,8 +495,22 @@ pub unsafe extern "C" fn tern_key_parse(
     }
 }
 
-/// Makes a key whose private half stays elsewhere. `public_blob` is its SSH public key.
-/// Takes ownership of `signer.ctx`, also when it fails.
+/// Makes a key whose private half stays elsewhere, such as in the Secure Enclave.
+///
+/// # Arguments
+/// - `public_blob`: its SSH public key, as `tern_key_public_blob` gives it. ML-DSA-65 or ML-DSA-87.
+/// - `signer`: who signs with it. Its `ctx` belongs to Rust from here on, until `release`. If this
+///   fails, that is before it returns.
+/// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
+///   nobody wants it.
+///
+/// # Returns
+/// The key, to free with `tern_key_free`. NULL if it failed.
+///
+/// # Errors
+/// - `KeyDisallowed`: the key breaks Tern's key policy, or can't be read. The detail says which.
+/// - `KeyUnsupported`: only software keys can be of this type.
+/// - `KeyCorrupt`: the key is damaged.
 ///
 /// # Safety
 /// `public_blob` must be readable, and not change, during the call. The functions in `signer` must
@@ -408,7 +538,12 @@ pub unsafe extern "C" fn tern_key_external(
     }
 }
 
-/// Answers a signature request with the raw signature. An empty one means that signing failed.
+/// Answers a signature request.
+///
+/// # Arguments
+/// - `reply`: the reply that came with the request. It's gone afterwards.
+/// - `signature`: the raw signature, without SSH's wrapping. It is copied. An empty one means that
+///   signing failed, and the sign-in then fails with `SigningFailed`.
 ///
 /// # Safety
 /// `reply` must come from a signature request that nobody answered yet, and not be used again.
@@ -426,6 +561,12 @@ pub unsafe extern "C" fn tern_sign_finish(reply: NonNull<TernSignReply>, signatu
 
 /// What kind of key this is.
 ///
+/// # Arguments
+/// - `key`: the key to look at.
+///
+/// # Returns
+/// The kind, which `tern_key_load` needs to load the key again.
+///
 /// # Safety
 /// `key` must point to a live key.
 #[unsafe(no_mangle)]
@@ -434,7 +575,13 @@ pub unsafe extern "C" fn tern_key_kind(key: *const TernKey) -> TernKeyKind {
     unsafe { &*key }.0.kind()
 }
 
-/// The size of the curve or the RSA modulus. 0 for ML-DSA.
+/// How large a key is.
+///
+/// # Arguments
+/// - `key`: the key to look at.
+///
+/// # Returns
+/// The size in bits of the curve or of the RSA modulus. 0 for ML-DSA.
 ///
 /// # Safety
 /// `key` must point to a live key.
@@ -444,7 +591,14 @@ pub unsafe extern "C" fn tern_key_bits(key: *const TernKey) -> u32 {
     unsafe { &*key }.0.bits()
 }
 
-/// The SSH public key, as in an `authorized_keys` line but not base64. Valid as long as the key is.
+/// The public half of a key.
+///
+/// # Arguments
+/// - `key`: the key to look at.
+///
+/// # Returns
+/// The SSH public key, as in an `authorized_keys` line but not base64. It belongs to the key, and
+/// is valid as long as the key is.
 ///
 /// # Safety
 /// `key` must point to a live key. The slice must not be used after the key is freed.
@@ -454,7 +608,14 @@ pub unsafe extern "C" fn tern_key_public_blob(key: *const TernKey) -> TernSlice 
     TernSlice::new(unsafe { &*key }.0.public_blob())
 }
 
-/// What to store so that `tern_key_load` can bring a software key back. Empty for an external key.
+/// What to store so that `tern_key_load` can bring a software key back.
+///
+/// # Arguments
+/// - `key`: the key to store.
+///
+/// # Returns
+/// The private key, to free with `tern_buffer_free`. Empty for an external key, which can't be
+/// stored, and if AWS-LC failed.
 ///
 /// # Safety
 /// `key` must point to a live key.
@@ -470,6 +631,9 @@ pub unsafe extern "C" fn tern_key_secret(key: *const TernKey) -> TernBuffer {
 
 /// Frees a key. Connections that sign in with it keep what they need.
 ///
+/// # Arguments
+/// - `key`: the key to free. NULL is fine, and nothing happens.
+///
 /// # Safety
 /// `key` must be NULL or a key from this library that nobody freed yet. Nobody may be using it, and
 /// nobody may use it again, nor the public key it lent.
@@ -479,7 +643,14 @@ pub unsafe extern "C" fn tern_key_free(key: Option<NonNull<TernKey>>) {
     unsafe { free(key) };
 }
 
-/// Why a public key breaks Tern's policy for sign-in keys. Empty if it's fine.
+/// Checks the type and size of a public key against Tern's policy for sign-in keys.
+///
+/// # Arguments
+/// - `public_blob`: the SSH public key, as `tern_key_public_blob` gives it.
+///
+/// # Returns
+/// What is wrong with the key, as a UTF-8 sentence to show, to free with `tern_buffer_free`. Empty
+/// if the key is fine.
 ///
 /// # Safety
 /// `public_blob` must be readable, and not change, during the call.
@@ -498,15 +669,30 @@ pub unsafe extern "C" fn tern_key_policy_violation(public_blob: TernSlice) -> Te
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct TernHostKeyCheck {
+    /// Passed to every call. Rust doesn't look at it.
     pub ctx: *mut c_void,
-    /// Look at the server's host key and answer with `tern_host_key_finish`. The signature that proves
-    /// the server owns it has been checked. It may take as long as a person needs.
+    /// Looks at the server's host key, then answers with `tern_host_key_finish`. Called from any
+    /// thread. It must not block, but the answer may take as long as a person needs. The signature
+    /// that proves the server owns the key has been checked.
+    ///
+    /// # Arguments
+    /// - `ctx`: the field above.
+    /// - `algorithm`: the SSH name of the key's type, such as `ssh-ed25519`. Only valid during the
+    ///   call.
+    /// - `blob`: the SSH public key, as in a `known_hosts` line but not base64. Only valid during
+    ///   the call.
+    /// - `reply`: where the answer goes. It has to be answered exactly once.
     pub check: extern "C" fn(
         ctx: *mut c_void,
         algorithm: TernSlice,
         blob: TernSlice,
         reply: NonNull<TernHostKeyReply>,
     ),
+    /// Gives `ctx` back. Called exactly once, after every `check` returned, though a reply may
+    /// still be waiting for its answer.
+    ///
+    /// # Arguments
+    /// - `ctx`: the field above.
     pub release: extern "C" fn(ctx: *mut c_void),
 }
 
@@ -539,6 +725,10 @@ impl Drop for ForeignCheck {
 
 /// Answers a host key check.
 ///
+/// # Arguments
+/// - `reply`: the reply that came with the check. It's gone afterwards.
+/// - `trusted`: whether to go on. If not, connecting fails with `HostKeyRejected`.
+///
 /// # Safety
 /// `reply` must come from a check that nobody answered yet, and not be used again.
 #[unsafe(no_mangle)]
@@ -547,31 +737,51 @@ pub unsafe extern "C" fn tern_host_key_finish(reply: NonNull<TernHostKeyReply>, 
     let _ = unsafe { Box::from_non_null(reply) }.0.send(trusted);
 }
 
+/// Where to sign in, and how.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct TernConnectOptions {
+    /// The account to sign in to, as UTF-8.
     pub username: TernSlice,
-    /// Borrowed during the call.
+    /// The key to sign in with. Borrowed during the call.
     pub key: *const TernKey,
     /// An open socket to the server.
     pub transport: TernTransport,
+    /// Decides whether to trust the server.
     pub host_key_check: TernHostKeyCheck,
-    /// How long the server may take to show its host key.
+    /// How long the server may take to show its host key, in milliseconds.
     pub greeting_timeout_ms: u32,
 }
 
 /// An authenticated SSH connection.
 pub struct TernConnection(Connection);
 
-/// Runs the SSH handshake over an open socket and signs in. Freeing the task early closes the socket.
-/// Takes ownership of the `ctx` of both callbacks.
+/// Runs the SSH handshake over an open socket and signs in. Freeing the task early closes the
+/// socket.
+///
+/// # Arguments
+/// - `options`: where to sign in, and how. Borrowed during the call, except for the `ctx` of both
+///   callbacks: they belong to Rust from here on, until `release`.
+/// - `out`: gets the connection, to free with `tern_connection_free`. Set only on success. NULL if
+///   nobody wants it, which closes the connection.
+/// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
+///   nobody wants it.
+///
+/// # Returns
+/// A task to poll with `tern_task_poll` and to free with `tern_task_free`. Never NULL.
+///
+/// # Errors
+/// - Any code of the handshake or sign-in group.
+/// - `ConnectionClosed`, `TransportFailed`, `ServerDisconnected` or `Protocol`: the connection
+///   broke off before the sign-in was done.
+/// - `Internal`: something in this library went wrong.
 ///
 /// # Safety
 /// `options` must point to valid options: `username` must be readable, and not change, during the
 /// call, and `key` must point to a live key. The functions in `transport` and `host_key_check` must
-/// keep the promises of [`TernTransport`] and [`TernHostKeyCheck`], from any thread, and accept their
-/// `ctx` until `release`. `out` and `error` must each be NULL or valid for writes from any thread
-/// until the task has finished or is freed.
+/// keep the promises of [`TernTransport`] and [`TernHostKeyCheck`], from any thread, and accept
+/// their `ctx` until `release`. `out` and `error` must each be NULL or valid for writes from any
+/// thread until the task has finished or is freed.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tern_connect(
     options: *const TernConnectOptions,
@@ -616,7 +826,14 @@ pub unsafe extern "C" fn tern_connect(
     )
 }
 
-/// The negotiated key exchange, by its SSH name. Valid as long as the connection is.
+/// The key exchange that the two sides agreed on.
+///
+/// # Arguments
+/// - `connection`: the connection to look at.
+///
+/// # Returns
+/// Its SSH name, such as `mlkem768x25519-sha256`. It belongs to the connection, and is valid as
+/// long as the connection is.
 ///
 /// # Safety
 /// `connection` must point to a live connection. The slice must not be used after the connection is
@@ -629,7 +846,14 @@ pub unsafe extern "C" fn tern_connection_key_exchange(
     TernSlice::new(unsafe { &*connection }.0.key_exchange().as_bytes())
 }
 
-/// The server's identification line. Valid as long as the connection is.
+/// The line that the server introduced itself with, such as `SSH-2.0-OpenSSH_10.0`.
+///
+/// # Arguments
+/// - `connection`: the connection to look at.
+///
+/// # Returns
+/// The line as UTF-8, shortened and cleaned so that it's safe to show. It belongs to the
+/// connection, and is valid as long as the connection is.
 ///
 /// # Safety
 /// `connection` must point to a live connection. The slice must not be used after the connection is
@@ -642,6 +866,12 @@ pub unsafe extern "C" fn tern_connection_server_banner(
     TernSlice::new(unsafe { &*connection }.0.banner().as_bytes())
 }
 
+/// Whether the connection can still be used.
+///
+/// # Arguments
+/// - `connection`: the connection to look at.
+///
+/// # Returns
 /// False as soon as either side has started to close.
 ///
 /// # Safety
@@ -652,7 +882,22 @@ pub unsafe extern "C" fn tern_connection_is_active(connection: *const TernConnec
     unsafe { &*connection }.0.is_active()
 }
 
-/// Waits for the connection to end. `error` says why, and stays NULL if it was simply closed.
+/// Waits for the connection to end.
+///
+/// # Arguments
+/// - `connection`: the connection to wait for. Freeing it closes it, which also ends the wait.
+/// - `error`: gets the reason, to free with `tern_error_free`. Stays unset if the connection was
+///   simply closed, by either side. NULL if nobody wants it.
+///
+/// # Returns
+/// A task to poll with `tern_task_poll` and to free with `tern_task_free`. Never NULL.
+///
+/// # Errors
+/// - `TransportFailed`: the network failed.
+/// - `ServerDisconnected`: the server hung up and said why.
+/// - `Protocol`: the server broke the SSH protocol.
+/// - Any code of the handshake group, if a later key exchange failed.
+/// - `Internal`: something in this library went wrong.
 ///
 /// # Safety
 /// `connection` must point to a live connection. `error` must be NULL or valid for writes from any
@@ -674,10 +919,17 @@ pub unsafe extern "C" fn tern_connection_wait_closed(
     .into_raw()
 }
 
-/// Asks the server for a sign of life. `alive` is set when the task finishes.
+/// Asks the server for a sign of life.
 ///
-/// False once nothing at all has arrived for `timeout_ms`. While output still arrives, the answer may
-/// be queued behind it, so the wait goes on.
+/// # Arguments
+/// - `connection`: the connection to test.
+/// - `timeout_ms`: how long nothing at all may arrive before this gives up, in milliseconds. While
+///   output still arrives, the answer may be queued behind it, so the wait goes on.
+/// - `alive`: gets true if the server answered, and false if this gave up or the connection ended.
+///   NULL if nobody wants it.
+///
+/// # Returns
+/// A task to poll with `tern_task_poll` and to free with `tern_task_free`. Never NULL.
 ///
 /// # Safety
 /// `connection` must point to a live connection. `alive` must be NULL or valid for writes from any
@@ -697,7 +949,12 @@ pub unsafe extern "C" fn tern_connection_ping(
     TernTask::new(async move { alive.set(ping.await) }).into_raw()
 }
 
-/// Says goodbye and closes. Returns at once; if the network is stuck, the socket closes soon anyway.
+/// Says goodbye and closes. Returns at once; if the network is stuck, the socket closes soon
+/// anyway.
+///
+/// # Arguments
+/// - `connection`: the connection to close. It still has to be freed. If it's closed already,
+///   nothing happens.
 ///
 /// # Safety
 /// `connection` must point to a live connection.
@@ -707,7 +964,11 @@ pub unsafe extern "C" fn tern_connection_close(connection: *const TernConnection
     unsafe { &*connection }.0.close();
 }
 
-/// Closes the connection, if it's still open, and frees it.
+/// Closes the connection, if it's still open, and frees it. Its channels close too, but still have
+/// to be freed.
+///
+/// # Arguments
+/// - `connection`: the connection to free. NULL is fine, and nothing happens.
 ///
 /// # Safety
 /// `connection` must be NULL or a connection from this library that nobody freed yet. Nobody may be
@@ -729,7 +990,26 @@ impl From<Channel> for TernChannel {
     }
 }
 
-/// Opens a login shell in a terminal of this size.
+/// Opens a login shell in a terminal. Freeing the task early closes the shell.
+///
+/// # Arguments
+/// - `connection`: the connection to open it on.
+/// - `columns`: the width of the terminal in characters.
+/// - `rows`: the height of the terminal in characters.
+/// - `out`: gets the channel, to free with `tern_channel_free`. Set only on success. NULL if nobody
+///   wants it, which closes the channel.
+/// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
+///   nobody wants it.
+///
+/// # Returns
+/// A task to poll with `tern_task_poll` and to free with `tern_task_free`. Never NULL.
+///
+/// # Errors
+/// - `ChannelRefused`: the server refused to open a channel. The detail says why.
+/// - `PtyRefused`: the server refused the terminal.
+/// - `ShellRefused`: the server refused the shell.
+/// - `ConnectionClosed`, or what `tern_connection_wait_closed` reports: the connection ended.
+/// - `Internal`: something in this library went wrong.
 ///
 /// # Safety
 /// `connection` must point to a live connection. `out` and `error` must each be NULL or valid for
@@ -753,7 +1033,24 @@ pub unsafe extern "C" fn tern_connection_open_shell(
     )
 }
 
-/// Runs a command with an empty stdin and no terminal.
+/// Runs a command with an empty stdin and no terminal. Freeing the task early closes its channel.
+///
+/// # Arguments
+/// - `connection`: the connection to run it on.
+/// - `command`: the command line, which the server hands to the user's shell. It is copied.
+/// - `out`: gets the channel, to free with `tern_channel_free`. Set only on success, which means
+///   that the command was started. NULL if nobody wants it, which closes the channel.
+/// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
+///   nobody wants it.
+///
+/// # Returns
+/// A task to poll with `tern_task_poll` and to free with `tern_task_free`. Never NULL.
+///
+/// # Errors
+/// - `ChannelRefused`: the server refused to open a channel. The detail says why.
+/// - `ExecRefused`: the server refused the command.
+/// - `ConnectionClosed`, or what `tern_connection_wait_closed` reports: the connection ended.
+/// - `Internal`: something in this library went wrong.
 ///
 /// # Safety
 /// `connection` must point to a live connection. `command` must be readable, and not change, during
@@ -777,6 +1074,7 @@ pub unsafe extern "C" fn tern_connection_exec(
     )
 }
 
+/// What happened on a channel.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TernChannelEventKind {
@@ -790,16 +1088,29 @@ pub enum TernChannelEventKind {
 #[repr(C)]
 #[derive(Debug)]
 pub struct TernChannelEvent {
+    /// What happened. It decides which of the other fields count.
     pub kind: TernChannelEventKind,
+    /// What the program wrote. Empty for `Closed`.
     pub output: TernBuffer,
+    /// Whether `exit_status` counts. False if a signal ended the program, or the channel closed
+    /// first.
     pub has_exit_status: bool,
+    /// What the program exited with.
     pub exit_status: u32,
     /// The channel closed because the whole connection went away.
     pub connection_lost: bool,
 }
 
 /// Waits for the next event. The server is only allowed to send as much as gets read, so a slow
-/// reader slows down this channel and no other. One read at a time.
+/// reader slows down this channel and no other.
+///
+/// # Arguments
+/// - `channel`: the channel to read. One read at a time. Closing or freeing it ends the read.
+/// - `event`: gets the event, whose `output` is to be freed with `tern_buffer_free`. After `Closed`
+///   there is nothing more to read. NULL if nobody wants it, which loses the output.
+///
+/// # Returns
+/// A task to poll with `tern_task_poll` and to free with `tern_task_free`. Never NULL.
 ///
 /// # Safety
 /// `channel` must point to a live channel. `event` must be NULL or valid for writes from any thread
@@ -838,10 +1149,16 @@ pub unsafe extern "C" fn tern_channel_read(
     .into_raw()
 }
 
-/// Queues bytes for the program's stdin. They are copied, and leave in the order they were written.
+/// Queues bytes for the program's stdin. They leave in the order they were written. Once the
+/// channel is closed, they are dropped.
+///
+/// # Arguments
+/// - `channel`: the channel of a shell. The stdin of a command has already ended.
+/// - `data`: the bytes to send. They are copied.
 ///
 /// # Safety
-/// `channel` must point to a live channel. `data` must be readable, and not change, during the call.
+/// `channel` must point to a live channel. `data` must be readable, and not change, during the
+/// call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tern_channel_write(channel: *const TernChannel, data: TernSlice) {
     // SAFETY: the caller passes a live channel, and `data` is valid during this call.
@@ -850,7 +1167,13 @@ pub unsafe extern "C" fn tern_channel_write(channel: *const TernChannel, data: T
     }
 }
 
-/// Tells the program that its terminal has a new size.
+/// Tells the program that its terminal has a new size. Once the channel is closed, this does
+/// nothing.
+///
+/// # Arguments
+/// - `channel`: the channel of a shell.
+/// - `columns`: the new width in characters.
+/// - `rows`: the new height in characters.
 ///
 /// # Safety
 /// `channel` must point to a live channel.
@@ -860,6 +1183,12 @@ pub unsafe extern "C" fn tern_channel_resize(channel: *const TernChannel, column
     unsafe { &*channel }.0.resize(columns, rows);
 }
 
+/// Whether the channel can still be used.
+///
+/// # Arguments
+/// - `channel`: the channel to look at.
+///
+/// # Returns
 /// False once the channel is closed, or its connection.
 ///
 /// # Safety
@@ -870,7 +1199,12 @@ pub unsafe extern "C" fn tern_channel_is_active(channel: *const TernChannel) -> 
     unsafe { &*channel }.0.is_active()
 }
 
-/// Closes the channel. A read that is waiting finishes at once.
+/// Closes the channel. A read that is waiting finishes at once; the server may take longer to stop
+/// the program.
+///
+/// # Arguments
+/// - `channel`: the channel to close. It still has to be freed. If it's closed already, nothing
+///   happens.
 ///
 /// # Safety
 /// `channel` must point to a live channel.
@@ -881,6 +1215,9 @@ pub unsafe extern "C" fn tern_channel_close(channel: *const TernChannel) {
 }
 
 /// Closes the channel, if it's still open, and frees it.
+///
+/// # Arguments
+/// - `channel`: the channel to free. NULL is fine, and nothing happens.
 ///
 /// # Safety
 /// `channel` must be NULL or a channel from this library that nobody freed yet. Nobody may be using

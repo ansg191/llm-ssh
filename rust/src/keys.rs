@@ -69,11 +69,15 @@ fn this_key_type() -> Error {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TernKeyKind {
+    /// ECDSA on the 384-bit NIST curve.
     EcdsaP384 = 1,
+    /// ECDSA on the 521-bit NIST curve.
     EcdsaP521 = 2,
+    /// RSA with at least 3072 bits.
     Rsa = 3,
-    /// Only as an external key: the Secure Enclave makes and holds these.
+    /// Post-quantum ML-DSA-65. Only as an external key: the Secure Enclave makes and holds these.
     MlDsa65 = 4,
+    /// Post-quantum ML-DSA-87. Only as an external key, as above.
     MlDsa87 = 5,
 }
 

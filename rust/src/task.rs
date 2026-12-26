@@ -24,11 +24,18 @@ pub type BoxFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct TernWaker {
+    /// Passed to every call. Rust doesn't look at it.
     pub ctx: *mut c_void,
     /// Asks for another poll. Called from any thread, any number of times, also while the task is
     /// being polled and after it finished.
+    ///
+    /// # Arguments
+    /// - `ctx`: the field above.
     pub wake: extern "C" fn(ctx: *mut c_void),
     /// Gives `ctx` back. Called exactly once, after the last `wake` returned.
+    ///
+    /// # Arguments
+    /// - `ctx`: the field above.
     pub release: extern "C" fn(ctx: *mut c_void),
 }
 
@@ -36,9 +43,15 @@ pub struct TernWaker {
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct TernSpawner {
+    /// Passed to every call. Rust doesn't look at it.
     pub ctx: *mut c_void,
-    /// Takes ownership of `task`: poll it until it finishes, then free it. Called from any thread,
-    /// also while another task is being polled, so it must not poll `task` before it returns.
+    /// Runs a task in the background. Called from any thread, also while another task is being
+    /// polled, so it must not poll `task` before it returns.
+    ///
+    /// # Arguments
+    /// - `ctx`: the field above.
+    /// - `task`: the task to poll until it finishes, and then to free. It belongs to Swift from
+    ///   here on.
     pub spawn: extern "C" fn(ctx: *mut c_void, task: NonNull<TernTask>),
 }
 
@@ -83,6 +96,7 @@ unsafe impl Sync for Spawner {}
 static SPAWNER: OnceLock<Spawner> = OnceLock::new();
 
 impl TernTask {
+    /// Wraps a future. It does nothing until the first poll.
     pub fn new<F>(future: F) -> Self
     where
         F: Future<Output = ()> + Send + 'static,
@@ -93,10 +107,12 @@ impl TernTask {
         }
     }
 
+    /// Moves the task to the heap, for `tern_task_free` to free.
     pub fn into_raw(self) -> NonNull<TernTask> {
         Box::into_non_null(Box::new(self))
     }
 
+    /// Sets who hears that the task can go on.
     pub fn set_waker(&mut self, waker: TernWaker) {
         self.waker = Waker::from(Arc::new(ForeignWaker(waker)));
     }

@@ -53,8 +53,11 @@ pub enum TernErrorCode {
 
     /// The server refused to open a session channel. The detail says why.
     ChannelRefused = 0x40,
+    /// The server refused to give the shell a terminal.
     PtyRefused = 0x41,
+    /// The server refused to start a shell.
     ShellRefused = 0x42,
+    /// The server refused to run the command.
     ExecRefused = 0x43,
 
     /// The text isn't a private key.

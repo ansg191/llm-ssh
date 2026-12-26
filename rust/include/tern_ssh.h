@@ -56,8 +56,11 @@ typedef enum TernErrorCode {
   TernErrorCode_Protocol = 51,
   /// The server refused to open a session channel. The detail says why.
   TernErrorCode_ChannelRefused = 64,
+  /// The server refused to give the shell a terminal.
   TernErrorCode_PtyRefused = 65,
+  /// The server refused to start a shell.
   TernErrorCode_ShellRefused = 66,
+  /// The server refused to run the command.
   TernErrorCode_ExecRefused = 67,
   /// The text isn't a private key.
   TernErrorCode_KeyNotPrivateKey = 80,
@@ -75,22 +78,29 @@ typedef enum TernErrorCode {
 
 /// How a receive or a send went.
 typedef enum TernIoStatus {
+  /// It worked.
   TernIoStatus_Ok = 0,
   /// The other side finished sending. Bytes that came with it still count.
   TernIoStatus_EndOfStream = 1,
+  /// It didn't work, and the socket is of no more use.
   TernIoStatus_Failed = 2,
 } TernIoStatus;
 
 /// The kinds of key that people can sign in with.
 typedef enum TernKeyKind {
+  /// ECDSA on the 384-bit NIST curve.
   TernKeyKind_EcdsaP384 = 1,
+  /// ECDSA on the 521-bit NIST curve.
   TernKeyKind_EcdsaP521 = 2,
+  /// RSA with at least 3072 bits.
   TernKeyKind_Rsa = 3,
-  /// Only as an external key: the Secure Enclave makes and holds these.
+  /// Post-quantum ML-DSA-65. Only as an external key: the Secure Enclave makes and holds these.
   TernKeyKind_MlDsa65 = 4,
+  /// Post-quantum ML-DSA-87. Only as an external key, as above.
   TernKeyKind_MlDsa87 = 5,
 } TernKeyKind;
 
+/// What happened on a channel.
 typedef enum TernChannelEventKind {
   /// The program wrote `output`. stdout and stderr come interleaved.
   TernChannelEventKind_Output = 1,
@@ -129,84 +139,157 @@ typedef struct TernTask TernTask;
 
 /// Bytes that the caller owns. Free them with `tern_buffer_free`, which also wipes them.
 typedef struct TernBuffer {
+  /// The first byte. NULL when `len` is 0.
   uint8_t *data;
+  /// How many bytes there are.
   uintptr_t len;
 } TernBuffer;
 
 /// Bytes that belong to someone else. `data` may be NULL when `len` is 0.
 typedef struct TernSlice {
+  /// The first byte.
   const uint8_t *data;
+  /// How many bytes there are.
   uintptr_t len;
 } TernSlice;
 
 /// How Rust hands Swift a task to run in the background.
 typedef struct TernSpawner {
+  /// Passed to every call. Rust doesn't look at it.
   void *ctx;
-  /// Takes ownership of `task`: poll it until it finishes, then free it. Called from any thread,
-  /// also while another task is being polled, so it must not poll `task` before it returns.
+  /// Runs a task in the background. Called from any thread, also while another task is being
+  /// polled, so it must not poll `task` before it returns.
+  ///
+  /// # Arguments
+  /// - `ctx`: the field above.
+  /// - `task`: the task to poll until it finishes, and then to free. It belongs to Swift from
+  ///   here on.
   void (*spawn)(void *ctx, struct TernTask *task);
 } TernSpawner;
 
 /// How Rust tells Swift that a task can make progress.
 typedef struct TernWaker {
+  /// Passed to every call. Rust doesn't look at it.
   void *ctx;
   /// Asks for another poll. Called from any thread, any number of times, also while the task is
   /// being polled and after it finished.
+  ///
+  /// # Arguments
+  /// - `ctx`: the field above.
   void (*wake)(void *ctx);
   /// Gives `ctx` back. Called exactly once, after the last `wake` returned.
+  ///
+  /// # Arguments
+  /// - `ctx`: the field above.
   void (*release)(void *ctx);
 } TernWaker;
 
 /// Signs with a key that Rust never sees, such as one in the Secure Enclave.
 typedef struct TernSigner {
+  /// Passed to every call. Rust doesn't look at it.
   void *ctx;
-  /// Sign `message` and answer with `tern_sign_finish`. It may take as long as a Face ID prompt.
+  /// Signs a message, then answers with `tern_sign_finish`. Called from any thread. It must not
+  /// block, but the answer may take as long as a Face ID prompt.
+  ///
+  /// # Arguments
+  /// - `ctx`: the field above.
+  /// - `message`: what to sign. Only valid during the call.
+  /// - `reply`: where the answer goes. It has to be answered exactly once.
   void (*sign)(void *ctx, struct TernSlice message, struct TernSignReply *reply);
+  /// Gives `ctx` back. Called exactly once, after every `sign` returned, though a reply may still
+  /// be waiting for its answer.
+  ///
+  /// # Arguments
+  /// - `ctx`: the field above.
   void (*release)(void *ctx);
 } TernSigner;
 
 /// A connected socket, as Swift offers it. Every function may be called from any thread, and none
 /// may block or call back into the connection before it returns, except to answer its reply.
 typedef struct TernTransport {
+  /// Passed to every call. Rust doesn't look at it.
   void *ctx;
-  /// Receive between 1 and `max` bytes, then answer with `tern_receive_finish`.
+  /// Receives at least one byte, then answers with `tern_receive_finish`. The next receive only
+  /// comes after the answer.
+  ///
+  /// # Arguments
+  /// - `ctx`: the field above.
+  /// - `max`: the most bytes to receive.
+  /// - `reply`: where the answer goes. It has to be answered exactly once.
   void (*receive)(void *ctx, uintptr_t max, struct TernReceiveReply *reply);
-  /// Send all of `data`, then answer with `tern_send_finish`. `data` is only valid during the call.
+  /// Sends all the bytes, then answers with `tern_send_finish`. The next send only comes after
+  /// the answer.
+  ///
+  /// # Arguments
+  /// - `ctx`: the field above.
+  /// - `data`: the first byte to send. Only valid during the call.
+  /// - `len`: how many bytes to send. Never 0.
+  /// - `reply`: where the answer goes. It has to be answered exactly once.
   void (*send)(void *ctx, const uint8_t *data, uintptr_t len, struct TernSendReply *reply);
-  /// Close the socket. Outstanding replies must still be answered. May be called more than once.
+  /// Closes the socket. Called at most once. Outstanding replies must still be answered.
+  ///
+  /// # Arguments
+  /// - `ctx`: the field above.
   void (*close)(void *ctx);
-  /// Gives `ctx` back. Called exactly once, after every other call returned.
+  /// Gives `ctx` back. Called exactly once, after every other call returned and every reply was
+  /// answered.
+  ///
+  /// # Arguments
+  /// - `ctx`: the field above.
   void (*release)(void *ctx);
 } TernTransport;
 
 /// Decides whether to trust a server.
 typedef struct TernHostKeyCheck {
+  /// Passed to every call. Rust doesn't look at it.
   void *ctx;
-  /// Look at the server's host key and answer with `tern_host_key_finish`. The signature that proves
-  /// the server owns it has been checked. It may take as long as a person needs.
+  /// Looks at the server's host key, then answers with `tern_host_key_finish`. Called from any
+  /// thread. It must not block, but the answer may take as long as a person needs. The signature
+  /// that proves the server owns the key has been checked.
+  ///
+  /// # Arguments
+  /// - `ctx`: the field above.
+  /// - `algorithm`: the SSH name of the key's type, such as `ssh-ed25519`. Only valid during the
+  ///   call.
+  /// - `blob`: the SSH public key, as in a `known_hosts` line but not base64. Only valid during
+  ///   the call.
+  /// - `reply`: where the answer goes. It has to be answered exactly once.
   void (*check)(void *ctx,
                 struct TernSlice algorithm,
                 struct TernSlice blob,
                 struct TernHostKeyReply *reply);
+  /// Gives `ctx` back. Called exactly once, after every `check` returned, though a reply may
+  /// still be waiting for its answer.
+  ///
+  /// # Arguments
+  /// - `ctx`: the field above.
   void (*release)(void *ctx);
 } TernHostKeyCheck;
 
+/// Where to sign in, and how.
 typedef struct TernConnectOptions {
+  /// The account to sign in to, as UTF-8.
   struct TernSlice username;
-  /// Borrowed during the call.
+  /// The key to sign in with. Borrowed during the call.
   const struct TernKey *key;
   /// An open socket to the server.
   struct TernTransport transport;
+  /// Decides whether to trust the server.
   struct TernHostKeyCheck host_key_check;
-  /// How long the server may take to show its host key.
+  /// How long the server may take to show its host key, in milliseconds.
   uint32_t greeting_timeout_ms;
 } TernConnectOptions;
 
 /// What reading a channel gives.
 typedef struct TernChannelEvent {
+  /// What happened. It decides which of the other fields count.
   enum TernChannelEventKind kind;
+  /// What the program wrote. Empty for `Closed`.
   struct TernBuffer output;
+  /// Whether `exit_status` counts. False if a signal ended the program, or the channel closed
+  /// first.
   bool has_exit_status;
+  /// What the program exited with.
   uint32_t exit_status;
   /// The channel closed because the whole connection went away.
   bool connection_lost;
@@ -214,18 +297,34 @@ typedef struct TernChannelEvent {
 
 /// Wipes a buffer and frees it.
 ///
+/// # Arguments
+/// - `buffer`: the buffer to free. One without any bytes is fine, and nothing happens.
+///
 /// # Safety
-/// `buffer` must have a NULL `data`, or come from this library with both fields unchanged and not be
-/// freed yet. Its bytes must not be used again.
+/// `buffer` must have a NULL `data`, or come from this library with both fields unchanged and not
+/// be freed yet. Its bytes must not be used again.
 void tern_buffer_free(struct TernBuffer buffer);
 
 /// What went wrong.
+///
+/// # Arguments
+/// - `error`: the error to look at.
+///
+/// # Returns
+/// The code to pick a message by.
 ///
 /// # Safety
 /// `error` must point to a live error.
 enum TernErrorCode tern_error_code(const struct TernError *error);
 
-/// Text that goes with the code, or nothing. Valid as long as the error is.
+/// Text that goes with the code.
+///
+/// # Arguments
+/// - `error`: the error to look at.
+///
+/// # Returns
+/// UTF-8 text, or nothing if the code says it all. What it means depends on the code. It belongs to
+/// the error, and is valid as long as the error is.
 ///
 /// # Safety
 /// `error` must point to a live error. The slice must not be used after the error is freed.
@@ -233,24 +332,41 @@ struct TernSlice tern_error_detail(const struct TernError *error);
 
 /// Frees an error.
 ///
+/// # Arguments
+/// - `error`: the error to free. NULL is fine, and nothing happens.
+///
 /// # Safety
-/// `error` must be NULL or an error from this library that nobody freed yet. Nobody may be using it,
-/// and nobody may use it again, nor the detail it lent.
+/// `error` must be NULL or an error from this library that nobody freed yet. Nobody may be using
+/// it, and nobody may use it again, nor the detail it lent.
 void tern_error_free(struct TernError *error);
 
-/// Tells Rust how to start background tasks. Call this once, before anything else.
-/// `spawner.ctx` is never released.
+/// Tells Rust how to start background tasks. Call this once, before anything else. Later calls do
+/// nothing.
+///
+/// # Arguments
+/// - `spawner`: who runs the tasks. Its `ctx` is never released, so it has to stay valid for good.
 void tern_runtime_install(struct TernSpawner spawner);
 
 /// Sets who hears that the task can go on. Call this once, before the first poll.
 ///
+/// # Arguments
+/// - `task`: the task that is about to be polled.
+/// - `waker`: who to tell. Its `ctx` belongs to Rust from here on, until `release`, which can come
+///   later than `tern_task_free`.
+///
 /// # Safety
-/// `task` must point to a live task. Nobody else may use it during the call. The functions in `waker`
-/// must keep the promises of [`TernWaker`], and accept its `ctx` until `release`.
-void tern_task_set_waker(struct TernTask *task,
-                         struct TernWaker waker);
+/// `task` must point to a live task. Nobody else may use it during the call. The functions in
+/// `waker` must keep the promises of [`TernWaker`], and accept its `ctx` until `release`.
+void tern_task_set_waker(struct TernTask *task, struct TernWaker waker);
 
-/// Runs the task until it has to wait. True once it has finished; until then, poll again after a wake.
+/// Runs the task until it has to wait.
+///
+/// # Arguments
+/// - `task`: the task to run.
+///
+/// # Returns
+/// True once the task has finished and its results are in place. Polling it again does nothing.
+/// False if it has to wait: poll again after the next wake.
 ///
 /// # Safety
 /// `task` must point to a live task. Nobody else may use it during the call. The pointers that its
@@ -258,59 +374,129 @@ void tern_task_set_waker(struct TernTask *task,
 /// the call.
 bool tern_task_poll(struct TernTask *task);
 
-/// Frees a task. If it hasn't finished, this cancels it.
+/// Frees a task. If it hasn't finished, this cancels it, and its results are never set.
+///
+/// # Arguments
+/// - `task`: the task to free. NULL is fine, and nothing happens.
 ///
 /// # Safety
-/// `task` must be NULL or a task from this library that nobody freed yet. Nobody may be using it, and
-/// nobody may use it again.
+/// `task` must be NULL or a task from this library that nobody freed yet. Nobody may be using it,
+/// and nobody may use it again.
 void tern_task_free(struct TernTask *task);
 
-/// Answers a receive. `data` is copied. `Ok` without any bytes just asks for more.
+/// Answers a receive. This may wake a task, or release the transport, before it returns.
+///
+/// # Arguments
+/// - `reply`: the reply that came with the receive. It's gone afterwards.
+/// - `data`: what arrived. It is copied. No bytes with `Ok` just asks for more.
+/// - `status`: how the receive went. The bytes in `data` count whatever it says.
 ///
 /// # Safety
 /// `reply` must come from a receive that nobody answered yet, and not be used again. `data` must be
-/// readable, and not change, during the call.
+/// readable, and not change, during the call. `status` must be one of the listed values.
 void tern_receive_finish(struct TernReceiveReply *reply,
                          struct TernSlice data,
                          enum TernIoStatus status);
 
-/// Answers a send.
+/// Answers a send. This may wake a task, or release the transport, before it returns.
+///
+/// # Arguments
+/// - `reply`: the reply that came with the send. It's gone afterwards.
+/// - `status`: `Ok` once all the bytes are on their way. Anything else fails the connection.
 ///
 /// # Safety
-/// `reply` must come from a send that nobody answered yet, and not be used again.
+/// `reply` must come from a send that nobody answered yet, and not be used again. `status` must be
+/// one of the listed values.
 void tern_send_finish(struct TernSendReply *reply, enum TernIoStatus status);
 
-/// Makes a new software key: ECDSA P-384 or P-521, or RSA with `rsa_bits` (3072 or 4096) bits.
-/// RSA can take seconds, so don't call this on the main thread.
+/// Makes a new software key. RSA can take seconds, so don't call this on the main thread.
+///
+/// # Arguments
+/// - `kind`: `EcdsaP384`, `EcdsaP521` or `Rsa`.
+/// - `rsa_bits`: the size of an RSA key, 3072 or 4096. The other kinds ignore it.
+/// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
+///   nobody wants it.
+///
+/// # Returns
+/// The key, to free with `tern_key_free`. NULL if it failed.
+///
+/// # Errors
+/// - `KeyUnsupported`: Tern doesn't make keys of this kind or size.
+/// - `Internal`: AWS-LC failed.
 ///
 /// # Safety
-/// `error` must be NULL or valid for writes.
+/// `error` must be NULL or valid for writes. `kind` must be one of the listed values.
 struct TernKey *tern_key_generate(enum TernKeyKind kind,
                                   uint32_t rsa_bits,
                                   struct TernError **error);
 
-/// Loads a software key from what `tern_key_secret` returned: the big-endian scalar for ECDSA,
-/// PKCS#1 DER for RSA.
+/// Loads a software key that was stored.
+///
+/// # Arguments
+/// - `kind`: the kind of the key, as `tern_key_kind` gave it.
+/// - `secret`: what `tern_key_secret` returned: the big-endian scalar for ECDSA, PKCS#1 DER for
+///   RSA.
+/// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
+///   nobody wants it.
+///
+/// # Returns
+/// The key, to free with `tern_key_free`. NULL if it failed.
+///
+/// # Errors
+/// - `KeyCorrupt`: `secret` isn't a key of this kind.
+/// - `KeyDisallowed`: the RSA key is too small for Tern's key policy.
+/// - `KeyUnsupported`: the RSA key is too large, or `kind` is ML-DSA, which has no software keys.
 ///
 /// # Safety
 /// `secret` must be readable, and not change, during the call. `error` must be NULL or valid for
-/// writes.
+/// writes. `kind` must be one of the listed values.
 struct TernKey *tern_key_load(enum TernKeyKind kind,
                               struct TernSlice secret,
                               struct TernError **error);
 
-/// Reads a private key file (OpenSSH, PKCS#8, SEC1 or PKCS#1 PEM) and applies Tern's key policy.
-/// `comment` gets the key's comment, which may be empty.
+/// Reads a private key file and applies Tern's key policy.
+///
+/// # Arguments
+/// - `text`: the file: OpenSSH, or PKCS#8, SEC1 or PKCS#1 in PEM.
+/// - `comment`: gets the key's comment as UTF-8, to free with `tern_buffer_free`. It may be empty.
+///   Set only on success. NULL if nobody wants it.
+/// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
+///   nobody wants it.
+///
+/// # Returns
+/// The key, to free with `tern_key_free`. NULL if it failed.
+///
+/// # Errors
+/// - `KeyNotPrivateKey`: the text is something else.
+/// - `KeyIsPublic`: the text is a public key.
+/// - `KeyEncrypted`: the key needs a passphrase.
+/// - `KeyCorrupt`: the key is damaged.
+/// - `KeyUnsupported`: Tern can't read keys of this type or size. The detail names it.
+/// - `KeyDisallowed`: the key breaks the policy. The detail says how.
 ///
 /// # Safety
-/// `text` must be readable, and not change, during the call. `comment` and `error` must each be NULL
-/// or valid for writes.
+/// `text` must be readable, and not change, during the call. `comment` and `error` must each be
+/// NULL or valid for writes.
 struct TernKey *tern_key_parse(struct TernSlice text,
                                struct TernBuffer *comment,
                                struct TernError **error);
 
-/// Makes a key whose private half stays elsewhere. `public_blob` is its SSH public key.
-/// Takes ownership of `signer.ctx`, also when it fails.
+/// Makes a key whose private half stays elsewhere, such as in the Secure Enclave.
+///
+/// # Arguments
+/// - `public_blob`: its SSH public key, as `tern_key_public_blob` gives it. ML-DSA-65 or ML-DSA-87.
+/// - `signer`: who signs with it. Its `ctx` belongs to Rust from here on, until `release`. If this
+///   fails, that is before it returns.
+/// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
+///   nobody wants it.
+///
+/// # Returns
+/// The key, to free with `tern_key_free`. NULL if it failed.
+///
+/// # Errors
+/// - `KeyDisallowed`: the key breaks Tern's key policy, or can't be read. The detail says which.
+/// - `KeyUnsupported`: only software keys can be of this type.
+/// - `KeyCorrupt`: the key is damaged.
 ///
 /// # Safety
 /// `public_blob` must be readable, and not change, during the call. The functions in `signer` must
@@ -320,7 +506,12 @@ struct TernKey *tern_key_external(struct TernSlice public_blob,
                                   struct TernSigner signer,
                                   struct TernError **error);
 
-/// Answers a signature request with the raw signature. An empty one means that signing failed.
+/// Answers a signature request.
+///
+/// # Arguments
+/// - `reply`: the reply that came with the request. It's gone afterwards.
+/// - `signature`: the raw signature, without SSH's wrapping. It is copied. An empty one means that
+///   signing failed, and the sign-in then fails with `SigningFailed`.
 ///
 /// # Safety
 /// `reply` must come from a signature request that nobody answered yet, and not be used again.
@@ -329,23 +520,49 @@ void tern_sign_finish(struct TernSignReply *reply, struct TernSlice signature);
 
 /// What kind of key this is.
 ///
+/// # Arguments
+/// - `key`: the key to look at.
+///
+/// # Returns
+/// The kind, which `tern_key_load` needs to load the key again.
+///
 /// # Safety
 /// `key` must point to a live key.
 enum TernKeyKind tern_key_kind(const struct TernKey *key);
 
-/// The size of the curve or the RSA modulus. 0 for ML-DSA.
+/// How large a key is.
+///
+/// # Arguments
+/// - `key`: the key to look at.
+///
+/// # Returns
+/// The size in bits of the curve or of the RSA modulus. 0 for ML-DSA.
 ///
 /// # Safety
 /// `key` must point to a live key.
 uint32_t tern_key_bits(const struct TernKey *key);
 
-/// The SSH public key, as in an `authorized_keys` line but not base64. Valid as long as the key is.
+/// The public half of a key.
+///
+/// # Arguments
+/// - `key`: the key to look at.
+///
+/// # Returns
+/// The SSH public key, as in an `authorized_keys` line but not base64. It belongs to the key, and
+/// is valid as long as the key is.
 ///
 /// # Safety
 /// `key` must point to a live key. The slice must not be used after the key is freed.
 struct TernSlice tern_key_public_blob(const struct TernKey *key);
 
-/// What to store so that `tern_key_load` can bring a software key back. Empty for an external key.
+/// What to store so that `tern_key_load` can bring a software key back.
+///
+/// # Arguments
+/// - `key`: the key to store.
+///
+/// # Returns
+/// The private key, to free with `tern_buffer_free`. Empty for an external key, which can't be
+/// stored, and if AWS-LC failed.
 ///
 /// # Safety
 /// `key` must point to a live key.
@@ -353,12 +570,22 @@ struct TernBuffer tern_key_secret(const struct TernKey *key);
 
 /// Frees a key. Connections that sign in with it keep what they need.
 ///
+/// # Arguments
+/// - `key`: the key to free. NULL is fine, and nothing happens.
+///
 /// # Safety
 /// `key` must be NULL or a key from this library that nobody freed yet. Nobody may be using it, and
 /// nobody may use it again, nor the public key it lent.
 void tern_key_free(struct TernKey *key);
 
-/// Why a public key breaks Tern's policy for sign-in keys. Empty if it's fine.
+/// Checks the type and size of a public key against Tern's policy for sign-in keys.
+///
+/// # Arguments
+/// - `public_blob`: the SSH public key, as `tern_key_public_blob` gives it.
+///
+/// # Returns
+/// What is wrong with the key, as a UTF-8 sentence to show, to free with `tern_buffer_free`. Empty
+/// if the key is fine.
 ///
 /// # Safety
 /// `public_blob` must be readable, and not change, during the call.
@@ -366,44 +593,100 @@ struct TernBuffer tern_key_policy_violation(struct TernSlice public_blob);
 
 /// Answers a host key check.
 ///
+/// # Arguments
+/// - `reply`: the reply that came with the check. It's gone afterwards.
+/// - `trusted`: whether to go on. If not, connecting fails with `HostKeyRejected`.
+///
 /// # Safety
 /// `reply` must come from a check that nobody answered yet, and not be used again.
 void tern_host_key_finish(struct TernHostKeyReply *reply, bool trusted);
 
-/// Runs the SSH handshake over an open socket and signs in. Freeing the task early closes the socket.
-/// Takes ownership of the `ctx` of both callbacks.
+/// Runs the SSH handshake over an open socket and signs in. Freeing the task early closes the
+/// socket.
+///
+/// # Arguments
+/// - `options`: where to sign in, and how. Borrowed during the call, except for the `ctx` of both
+///   callbacks: they belong to Rust from here on, until `release`.
+/// - `out`: gets the connection, to free with `tern_connection_free`. Set only on success. NULL if
+///   nobody wants it, which closes the connection.
+/// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
+///   nobody wants it.
+///
+/// # Returns
+/// A task to poll with `tern_task_poll` and to free with `tern_task_free`. Never NULL.
+///
+/// # Errors
+/// - Any code of the handshake or sign-in group.
+/// - `ConnectionClosed`, `TransportFailed`, `ServerDisconnected` or `Protocol`: the connection
+///   broke off before the sign-in was done.
+/// - `Internal`: something in this library went wrong.
 ///
 /// # Safety
 /// `options` must point to valid options: `username` must be readable, and not change, during the
 /// call, and `key` must point to a live key. The functions in `transport` and `host_key_check` must
-/// keep the promises of [`TernTransport`] and [`TernHostKeyCheck`], from any thread, and accept their
-/// `ctx` until `release`. `out` and `error` must each be NULL or valid for writes from any thread
-/// until the task has finished or is freed.
+/// keep the promises of [`TernTransport`] and [`TernHostKeyCheck`], from any thread, and accept
+/// their `ctx` until `release`. `out` and `error` must each be NULL or valid for writes from any
+/// thread until the task has finished or is freed.
 struct TernTask *tern_connect(const struct TernConnectOptions *options,
                               struct TernConnection **out,
                               struct TernError **error);
 
-/// The negotiated key exchange, by its SSH name. Valid as long as the connection is.
+/// The key exchange that the two sides agreed on.
+///
+/// # Arguments
+/// - `connection`: the connection to look at.
+///
+/// # Returns
+/// Its SSH name, such as `mlkem768x25519-sha256`. It belongs to the connection, and is valid as
+/// long as the connection is.
 ///
 /// # Safety
 /// `connection` must point to a live connection. The slice must not be used after the connection is
 /// freed.
 struct TernSlice tern_connection_key_exchange(const struct TernConnection *connection);
 
-/// The server's identification line. Valid as long as the connection is.
+/// The line that the server introduced itself with, such as `SSH-2.0-OpenSSH_10.0`.
+///
+/// # Arguments
+/// - `connection`: the connection to look at.
+///
+/// # Returns
+/// The line as UTF-8, shortened and cleaned so that it's safe to show. It belongs to the
+/// connection, and is valid as long as the connection is.
 ///
 /// # Safety
 /// `connection` must point to a live connection. The slice must not be used after the connection is
 /// freed.
 struct TernSlice tern_connection_server_banner(const struct TernConnection *connection);
 
+/// Whether the connection can still be used.
+///
+/// # Arguments
+/// - `connection`: the connection to look at.
+///
+/// # Returns
 /// False as soon as either side has started to close.
 ///
 /// # Safety
 /// `connection` must point to a live connection.
 bool tern_connection_is_active(const struct TernConnection *connection);
 
-/// Waits for the connection to end. `error` says why, and stays NULL if it was simply closed.
+/// Waits for the connection to end.
+///
+/// # Arguments
+/// - `connection`: the connection to wait for. Freeing it closes it, which also ends the wait.
+/// - `error`: gets the reason, to free with `tern_error_free`. Stays unset if the connection was
+///   simply closed, by either side. NULL if nobody wants it.
+///
+/// # Returns
+/// A task to poll with `tern_task_poll` and to free with `tern_task_free`. Never NULL.
+///
+/// # Errors
+/// - `TransportFailed`: the network failed.
+/// - `ServerDisconnected`: the server hung up and said why.
+/// - `Protocol`: the server broke the SSH protocol.
+/// - Any code of the handshake group, if a later key exchange failed.
+/// - `Internal`: something in this library went wrong.
 ///
 /// # Safety
 /// `connection` must point to a live connection. `error` must be NULL or valid for writes from any
@@ -411,10 +694,17 @@ bool tern_connection_is_active(const struct TernConnection *connection);
 struct TernTask *tern_connection_wait_closed(const struct TernConnection *connection,
                                              struct TernError **error);
 
-/// Asks the server for a sign of life. `alive` is set when the task finishes.
+/// Asks the server for a sign of life.
 ///
-/// False once nothing at all has arrived for `timeout_ms`. While output still arrives, the answer may
-/// be queued behind it, so the wait goes on.
+/// # Arguments
+/// - `connection`: the connection to test.
+/// - `timeout_ms`: how long nothing at all may arrive before this gives up, in milliseconds. While
+///   output still arrives, the answer may be queued behind it, so the wait goes on.
+/// - `alive`: gets true if the server answered, and false if this gave up or the connection ended.
+///   NULL if nobody wants it.
+///
+/// # Returns
+/// A task to poll with `tern_task_poll` and to free with `tern_task_free`. Never NULL.
 ///
 /// # Safety
 /// `connection` must point to a live connection. `alive` must be NULL or valid for writes from any
@@ -423,20 +713,48 @@ struct TernTask *tern_connection_ping(const struct TernConnection *connection,
                                       uint32_t timeout_ms,
                                       bool *alive);
 
-/// Says goodbye and closes. Returns at once; if the network is stuck, the socket closes soon anyway.
+/// Says goodbye and closes. Returns at once; if the network is stuck, the socket closes soon
+/// anyway.
+///
+/// # Arguments
+/// - `connection`: the connection to close. It still has to be freed. If it's closed already,
+///   nothing happens.
 ///
 /// # Safety
 /// `connection` must point to a live connection.
 void tern_connection_close(const struct TernConnection *connection);
 
-/// Closes the connection, if it's still open, and frees it.
+/// Closes the connection, if it's still open, and frees it. Its channels close too, but still have
+/// to be freed.
+///
+/// # Arguments
+/// - `connection`: the connection to free. NULL is fine, and nothing happens.
 ///
 /// # Safety
 /// `connection` must be NULL or a connection from this library that nobody freed yet. Nobody may be
 /// using it, and nobody may use it again, nor the text it lent.
 void tern_connection_free(struct TernConnection *connection);
 
-/// Opens a login shell in a terminal of this size.
+/// Opens a login shell in a terminal. Freeing the task early closes the shell.
+///
+/// # Arguments
+/// - `connection`: the connection to open it on.
+/// - `columns`: the width of the terminal in characters.
+/// - `rows`: the height of the terminal in characters.
+/// - `out`: gets the channel, to free with `tern_channel_free`. Set only on success. NULL if nobody
+///   wants it, which closes the channel.
+/// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
+///   nobody wants it.
+///
+/// # Returns
+/// A task to poll with `tern_task_poll` and to free with `tern_task_free`. Never NULL.
+///
+/// # Errors
+/// - `ChannelRefused`: the server refused to open a channel. The detail says why.
+/// - `PtyRefused`: the server refused the terminal.
+/// - `ShellRefused`: the server refused the shell.
+/// - `ConnectionClosed`, or what `tern_connection_wait_closed` reports: the connection ended.
+/// - `Internal`: something in this library went wrong.
 ///
 /// # Safety
 /// `connection` must point to a live connection. `out` and `error` must each be NULL or valid for
@@ -447,7 +765,24 @@ struct TernTask *tern_connection_open_shell(const struct TernConnection *connect
                                             struct TernChannel **out,
                                             struct TernError **error);
 
-/// Runs a command with an empty stdin and no terminal.
+/// Runs a command with an empty stdin and no terminal. Freeing the task early closes its channel.
+///
+/// # Arguments
+/// - `connection`: the connection to run it on.
+/// - `command`: the command line, which the server hands to the user's shell. It is copied.
+/// - `out`: gets the channel, to free with `tern_channel_free`. Set only on success, which means
+///   that the command was started. NULL if nobody wants it, which closes the channel.
+/// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
+///   nobody wants it.
+///
+/// # Returns
+/// A task to poll with `tern_task_poll` and to free with `tern_task_free`. Never NULL.
+///
+/// # Errors
+/// - `ChannelRefused`: the server refused to open a channel. The detail says why.
+/// - `ExecRefused`: the server refused the command.
+/// - `ConnectionClosed`, or what `tern_connection_wait_closed` reports: the connection ended.
+/// - `Internal`: something in this library went wrong.
 ///
 /// # Safety
 /// `connection` must point to a live connection. `command` must be readable, and not change, during
@@ -459,7 +794,15 @@ struct TernTask *tern_connection_exec(const struct TernConnection *connection,
                                       struct TernError **error);
 
 /// Waits for the next event. The server is only allowed to send as much as gets read, so a slow
-/// reader slows down this channel and no other. One read at a time.
+/// reader slows down this channel and no other.
+///
+/// # Arguments
+/// - `channel`: the channel to read. One read at a time. Closing or freeing it ends the read.
+/// - `event`: gets the event, whose `output` is to be freed with `tern_buffer_free`. After `Closed`
+///   there is nothing more to read. NULL if nobody wants it, which loses the output.
+///
+/// # Returns
+/// A task to poll with `tern_task_poll` and to free with `tern_task_free`. Never NULL.
 ///
 /// # Safety
 /// `channel` must point to a live channel. `event` must be NULL or valid for writes from any thread
@@ -467,32 +810,57 @@ struct TernTask *tern_connection_exec(const struct TernConnection *connection,
 struct TernTask *tern_channel_read(const struct TernChannel *channel,
                                    struct TernChannelEvent *event);
 
-/// Queues bytes for the program's stdin. They are copied, and leave in the order they were written.
+/// Queues bytes for the program's stdin. They leave in the order they were written. Once the
+/// channel is closed, they are dropped.
+///
+/// # Arguments
+/// - `channel`: the channel of a shell. The stdin of a command has already ended.
+/// - `data`: the bytes to send. They are copied.
 ///
 /// # Safety
-/// `channel` must point to a live channel. `data` must be readable, and not change, during the call.
-void tern_channel_write(const struct TernChannel *channel,
-                        struct TernSlice data);
+/// `channel` must point to a live channel. `data` must be readable, and not change, during the
+/// call.
+void tern_channel_write(const struct TernChannel *channel, struct TernSlice data);
 
-/// Tells the program that its terminal has a new size.
+/// Tells the program that its terminal has a new size. Once the channel is closed, this does
+/// nothing.
+///
+/// # Arguments
+/// - `channel`: the channel of a shell.
+/// - `columns`: the new width in characters.
+/// - `rows`: the new height in characters.
 ///
 /// # Safety
 /// `channel` must point to a live channel.
 void tern_channel_resize(const struct TernChannel *channel, uint32_t columns, uint32_t rows);
 
+/// Whether the channel can still be used.
+///
+/// # Arguments
+/// - `channel`: the channel to look at.
+///
+/// # Returns
 /// False once the channel is closed, or its connection.
 ///
 /// # Safety
 /// `channel` must point to a live channel.
 bool tern_channel_is_active(const struct TernChannel *channel);
 
-/// Closes the channel. A read that is waiting finishes at once.
+/// Closes the channel. A read that is waiting finishes at once; the server may take longer to stop
+/// the program.
+///
+/// # Arguments
+/// - `channel`: the channel to close. It still has to be freed. If it's closed already, nothing
+///   happens.
 ///
 /// # Safety
 /// `channel` must point to a live channel.
 void tern_channel_close(const struct TernChannel *channel);
 
 /// Closes the channel, if it's still open, and frees it.
+///
+/// # Arguments
+/// - `channel`: the channel to free. NULL is fine, and nothing happens.
 ///
 /// # Safety
 /// `channel` must be NULL or a channel from this library that nobody freed yet. Nobody may be using

@@ -7,7 +7,11 @@
 //! - **Scheduling.** Swift's concurrency runtime polls the futures. See [`task`].
 //! - **Secrets at rest.** The Keychain, Face ID and the Secure Enclave. A key in the enclave signs
 //!   through a callback.
-#![warn(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
+#![warn(
+    missing_docs,
+    unsafe_op_in_unsafe_fn,
+    clippy::undocumented_unsafe_blocks
+)]
 
 mod algorithms;
 mod error;
