@@ -217,4 +217,35 @@ struct ShellSessionTests {
             try await connect()
         }
     }
+
+    /// Output that was still waiting to be shown belongs to the connection that's gone.
+    @Test func showsNothingMoreAfterDisconnecting() async throws {
+        try await run {
+            try await connect()
+            let tab = try #require(session.selectedTab)
+            type("yes flood\r", in: tab)
+            try await waitForScreen(tab, toShow: "flood")
+            session.disconnect()
+            tab.note("end")
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(tab.recentText(lines: 1) == "[end]")
+        }
+    }
+
+    /// A tab can go before its shell arrives. The shell must not stay behind on the server.
+    @Test func closesATabWhoseShellIsStillOpening() async throws {
+        try await run {
+            try await connect()
+            session.newTab()
+            let early = try #require(session.selectedTab)
+            session.close(early)
+            // The server opens shells in order, so by the time this one is up, the first has come too.
+            session.newTab()
+            let next = try #require(session.selectedTab)
+            try await wait(for: "the next shell") { next.isRunning }
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(!early.isRunning)
+            #expect(session.phase == .connected)
+        }
+    }
 }

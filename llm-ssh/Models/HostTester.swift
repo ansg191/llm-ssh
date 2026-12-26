@@ -26,6 +26,8 @@ final class HostTester {
     var hostKeyPrompt: HostKeyPrompt?
 
     @ObservationIgnored private var task: Task<Void, Never>?
+    /// Counts the tests. The host key check runs outside `task`, so it can outlive a cancelled test.
+    @ObservationIgnored private var attempt = 0
     @ObservationIgnored private var context: ModelContext?
 
     var isTesting: Bool {
@@ -36,9 +38,12 @@ final class HostTester {
     /// Runs the test; onDetected gets the OS when it could be read.
     func test(_ settings: Settings, context: ModelContext, onDetected: @escaping (OSDetector.Result) -> Void) {
         task?.cancel()
+        attempt += 1
+        // The test before this one takes its question with it.
+        answerHostKeyPrompt(trust: false)
         self.context = context
-        task = Task {
-            await run(settings, context: context, onDetected: onDetected)
+        task = Task { [attempt] in
+            await run(settings, attempt: attempt, context: context, onDetected: onDetected)
         }
     }
 
@@ -52,7 +57,8 @@ final class HostTester {
         }
     }
 
-    private func run(_ settings: Settings, context: ModelContext, onDetected: @escaping (OSDetector.Result) -> Void) async {
+    private func run(_ settings: Settings, attempt: Int, context: ModelContext, onDetected: @escaping (OSDetector.Result) -> Void) async {
+        guard attempt == self.attempt else { return }
         let hostname = settings.hostname
         let name = settings.name.isEmpty ? hostname : settings.name
         let address = settings.port == 22 ? hostname : "\(hostname):\(settings.port)"
@@ -81,13 +87,14 @@ final class HostTester {
                 privateKey: key
             ) { [weak self] hostKey in
                 guard let self else { throw HostKeyError.rejected }
-                try await self.verify(hostKey, identity: trustIdentity, name: name, address: address)
+                try await self.verify(hostKey, identity: trustIdentity, name: name, address: address, attempt: attempt)
             }
             try Task.checkCancellation()
 
             state = .testing("Reading the OS…")
             let result = try? await connection?.exec(OSDetector.command, timeout: .seconds(15))
             connection?.close()
+            guard attempt == self.attempt else { return }
             if let output = result?.output, let detected = OSDetector.parse(output) {
                 onDetected(detected)
                 let label = detected.family == .other ? detected.version : "\(detected.family.displayName) \(detected.version)"
@@ -97,9 +104,9 @@ final class HostTester {
             }
         } catch {
             connection?.close()
+            guard attempt == self.attempt else { return }
             // The server may have hung up while the prompt was open.
             answerHostKeyPrompt(trust: false)
-            guard !Task.isCancelled else { return }
             if case HostKeyError.mismatch? = error as? HostKeyError {
                 state = .failed("The server's key doesn't match the one Tern saved for \(address). Connect from the host screen to review it.")
             } else if case HostKeyError.rejected? = error as? HostKeyError {
@@ -111,7 +118,9 @@ final class HostTester {
     }
 
     /// The same trust rules as a session: known keys pass, a changed key fails, a new key asks.
-    private func verify(_ key: PresentedHostKey, identity: String, name: String, address: String) async throws {
+    private func verify(_ key: PresentedHostKey, identity: String, name: String, address: String, attempt: Int) async throws {
+        // Another test started before the key arrived.
+        guard attempt == self.attempt else { throw HostKeyError.rejected }
         let descriptor = FetchDescriptor<KnownHostRecord>(predicate: #Predicate { $0.identity == identity })
         let stored = ((try? context?.fetch(descriptor)) ?? []).map(\.presentedKey)
         switch HostKeyTrust.evaluate(presented: key, stored: stored) {
@@ -126,6 +135,7 @@ final class HostTester {
             }
             context?.insert(KnownHostRecord(identity: identity, key: key))
             try? context?.save()
+            guard attempt == self.attempt else { throw HostKeyError.rejected }
             state = .testing("Signing in…")
         }
     }

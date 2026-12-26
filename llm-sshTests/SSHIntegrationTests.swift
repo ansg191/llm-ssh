@@ -349,6 +349,17 @@ struct HostTesterTests {
         HostTester.Settings(name: "box", hostname: TestServer.host, port: port, user: user, proxyJump: "", identity: nil)
     }
 
+    /// Imports the key that the server accepts. Returns its Keychain account.
+    private func addKey(to context: ModelContext) throws -> String {
+        let stored = try KeyStore.importKey(try TestServer.parsedKey(), requireUserPresence: false)
+        let identity = IdentityRecord(name: "integration", kind: stored.kind, keyBits: stored.bits,
+                                      publicKeyBlob: stored.publicBlob, keychainAccount: stored.account,
+                                      requiresUserPresence: false, wasImported: true)
+        identity.isDefault = true
+        context.insert(identity)
+        return stored.account
+    }
+
     /// Runs one test with a new tester, trusting any host key prompt, and returns how it ended.
     private func run(_ settings: HostTester.Settings, in context: ModelContext,
                      prompts: inout Int) async throws -> (HostTester.State, OSDetector.Result?) {
@@ -396,13 +407,8 @@ struct HostTesterTests {
     @Test(.enabled(if: TestServer.isAvailable, "Run scripts/test.sh to start the test SSH server"))
     func trustsTheServerThenRemembersIt() async throws {
         let context = try makeContext()
-        let stored = try KeyStore.importKey(try TestServer.parsedKey(), requireUserPresence: false)
-        defer { KeyStore.deleteKey(account: stored.account) }
-        let identity = IdentityRecord(name: "integration", kind: stored.kind, keyBits: stored.bits,
-                                      publicKeyBlob: stored.publicBlob, keychainAccount: stored.account,
-                                      requiresUserPresence: false, wasImported: true)
-        identity.isDefault = true
-        context.insert(identity)
+        let account = try addKey(to: context)
+        defer { KeyStore.deleteKey(account: account) }
 
         // First time: asks about the host key, saves it, and reads the OS.
         var prompts = 0
@@ -425,5 +431,37 @@ struct HostTesterTests {
         guard case .failed(let mismatch) = third else { Issue.record("Expected a failure, got \(third)"); return }
         #expect(mismatch.contains("doesn't match"))
         #expect(prompts == 1)
+    }
+
+    /// Testing again while the first test still asks about the host key. Only the second one counts.
+    @Test(.enabled(if: TestServer.isAvailable, "Run scripts/test.sh to start the test SSH server"))
+    func aNewTestReplacesTheOneBefore() async throws {
+        let context = try makeContext()
+        let account = try addKey(to: context)
+        defer { KeyStore.deleteKey(account: account) }
+        let tester = HostTester()
+        var detections = 0
+        func prompt(after old: HostKeyPrompt?) async throws -> HostKeyPrompt? {
+            for _ in 0..<200 {
+                if let prompt = tester.hostKeyPrompt, prompt.id != old?.id { return prompt }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            return nil
+        }
+
+        tester.test(settings(), context: context) { _ in detections += 1 }
+        let first = try #require(try await prompt(after: nil))
+        tester.test(settings(), context: context) { _ in detections += 1 }
+        #expect(tester.hostKeyPrompt == nil, "the old question went with its test")
+        let second = try #require(try await prompt(after: first))
+        // Whatever the first test still had to do, it leaves this question alone.
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(tester.hostKeyPrompt?.id == second.id)
+
+        tester.answerHostKeyPrompt(trust: true)
+        for _ in 0..<200 where tester.isTesting { try await Task.sleep(for: .milliseconds(20)) }
+        guard case .succeeded = tester.state else { Issue.record("Expected success, got \(tester.state)"); return }
+        #expect(detections == 1)
+        #expect(try context.fetchCount(FetchDescriptor<KnownHostRecord>()) == 1)
     }
 }

@@ -187,6 +187,8 @@ impl server::Handler for Server {
                 session.channel_failure(channel)?;
                 return Ok(());
             }
+            // Not a word.
+            "ignore" => return Ok(()),
             // Output, and never an answer to the request.
             "babble" => {
                 session.data(channel, vec![b'x'; argument.parse().unwrap()])?;
@@ -1048,6 +1050,18 @@ async fn giving_up_on_a_channel_closes_it() {
     drop(opening);
     live.log.wait_for("close").await;
     assert!(!live.log.lines().contains(&"exec wait".into()));
+    assert!(live.connection.is_active());
+}
+
+/// A server may never answer the request to run something.
+#[tokio::test]
+async fn giving_up_on_an_ignored_request_closes_the_channel() {
+    let live = live().await;
+    let mut opening = Box::pin(live.connection.exec(b"ignore".to_vec()));
+    assert!(futures_poll_once(&mut opening).await.is_none());
+    live.log.wait_for("exec ignore").await;
+    drop(opening);
+    live.log.wait_for("close").await;
     assert!(live.connection.is_active());
 }
 

@@ -611,9 +611,9 @@ impl Connection {
         async move {
             // In a task of its own, so that giving up halfway still closes the channel: a finished
             // channel that nobody takes is dropped, and dropping it closes it.
-            let (done, channel) = oneshot::channel();
+            let (mut done, channel) = oneshot::channel();
             spawn(async move {
-                let started = inner.start(program, &done).await;
+                let started = inner.start(program, &mut done).await;
                 let _ = done.send(started);
             });
             channel
@@ -664,7 +664,7 @@ impl Inner {
     async fn start(
         &self,
         program: Program,
-        done: &oneshot::Sender<Result<Channel>>,
+        done: &mut oneshot::Sender<Result<Channel>>,
     ) -> Result<Channel> {
         if !self.is_active() {
             return Err(TernErrorCode::ConnectionClosed.into());
@@ -687,13 +687,22 @@ impl Inner {
         }
         let mut reader = Reader::new(half);
         let mut input = None;
-        let started = match program {
-            Program::Shell { columns, rows } => reader.start_shell(&writer, columns, rows).await,
-            Program::Command(command) => {
-                // Nothing to type: end stdin, so commands that read it don't wait forever.
-                input = Some(Input::End);
-                reader.start_command(&writer, command).await
+        let start = async {
+            match program {
+                Program::Shell { columns, rows } => {
+                    reader.start_shell(&writer, columns, rows).await
+                }
+                Program::Command(command) => {
+                    // Nothing to type: end stdin, so commands that read it don't wait forever.
+                    input = Some(Input::End);
+                    reader.start_command(&writer, command).await
+                }
             }
+        };
+        let started = tokio::select! {
+            started = start => started,
+            // The server may never answer, and nobody would be left to close the channel.
+            () = done.closed() => Err(TernErrorCode::ConnectionClosed.into()),
         };
         match started {
             Ok(()) => Ok(Channel::new(reader, writer, self.status.clone(), input)),

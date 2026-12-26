@@ -46,11 +46,13 @@ final class ShellTab: Identifiable {
         // works right away even in the middle of a flood.
         reader = Task { [weak self] in
             while let event = await shell.read() {
+                // Detached meanwhile, and maybe showing another shell already.
+                guard let self, self.shell === shell else { return }
                 switch event {
                 case .output(let bytes):
-                    self?.receive(bytes)
+                    receive(bytes)
                 case .closed(let exitStatus, let connectionLost):
-                    if !connectionLost, self?.shell === shell { onExit(exitStatus) }
+                    if !connectionLost { onExit(exitStatus) }
                     return
                 }
             }
@@ -273,6 +275,8 @@ final class ShellSession {
             watch(connection, attempt: attempt)
         } catch {
             guard attempt == generation else { return }
+            // This attempt is over. Its host key check may only get to run now, and mustn't ask any more.
+            generation += 1
             connection?.close()
             connection = nil
             // The server may have hung up while the prompt was open.
@@ -308,6 +312,8 @@ final class ShellSession {
         }
         Task { [weak self] in
             let error = await connection.waitUntilClosed()
+            // By now the tabs may belong to the next connection.
+            guard self?.generation == attempt else { return }
             // Output that arrived before the end goes on screen before the note about it.
             for reader in self?.tabs.compactMap(\.reader) ?? [] { await reader.value }
             self?.connectionClosed(error: error, attempt: attempt)
@@ -475,6 +481,11 @@ final class ShellSession {
     private func openShell(in tab: ShellTab, over connection: SSHConnection) async throws {
         let (columns, rows) = (tab.columns, tab.rows)
         let shell = try await connection.openShell(columns: columns, rows: rows)
+        // Closed or disconnected while the shell was opening.
+        guard self.connection === connection, tabs.contains(where: { $0.id == tab.id }) else {
+            shell.close()
+            return
+        }
         tab.attach(shell) { [weak self, weak tab] status in
             guard let self, let tab else { return }
             shellExited(tab, status: status)
@@ -530,6 +541,8 @@ final class ShellSession {
             }
             context.insert(KnownHostRecord(identity: identity, key: key))
             try? context.save()
+            // Disconnected right after the answer.
+            guard attempt == generation else { throw HostKeyError.rejected }
             phase = .connecting("Signing in…")
         }
     }

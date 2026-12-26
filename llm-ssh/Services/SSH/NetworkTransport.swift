@@ -191,15 +191,12 @@ nonisolated final class NetworkTransport: Sendable {
         }
         connection.receive(minimumIncompleteLength: 1, maximumLength: maximumLength) { [self] data, _, isComplete, error in
             let result = state.withLock { state -> Result<Received, Failure> in
-                // The last bytes and the end can arrive together.
-                if isComplete, error == nil, state.failure == nil { state.sawEndOfStream = true }
+                // The last bytes can arrive together with the end or an error.
+                if let error, state.failure == nil { state.failure = .network(error) }
+                if isComplete, state.failure == nil { state.sawEndOfStream = true }
                 if let data, !data.isEmpty { return .success(.data(data)) }
-                // Both of these before the end: a cancel and a reset also arrive as complete.
+                // Before the end: a cancel and a reset also arrive as complete.
                 if let failure = state.failure { return .failure(failure) }
-                if let error {
-                    state.failure = .network(error)
-                    return .failure(.network(error))
-                }
                 return isComplete ? .success(.endOfStream) : .success(.data(Data()))
             }
             completion(result)
