@@ -293,7 +293,8 @@ struct ConnectingTests {
     @Test(.timeLimit(.minutes(1))) func stopsWhenCancelled() async throws {
         let silent = try await FakeServer(says: "")
         let attempt = Task { try await connect(to: silent) }
-        try await Task.sleep(for: .milliseconds(300))
+        // Any earlier, and the server might never hear of this client.
+        await silent.waitUntilClientSpeaks()
         let start = ContinuousClock.now
         attempt.cancel()
         await #expect(throws: (any Error).self) { try await attempt.value }
@@ -306,20 +307,22 @@ struct ConnectingTests {
 /// Accepts one connection on this Mac, says one thing, and waits.
 nonisolated private final class FakeServer: Sendable {
     private let listener: NWListener
+    private let (spoke, speaking) = AsyncStream.makeStream(of: Void.self)
     private let (left, leaving) = AsyncStream.makeStream(of: Void.self)
     var port: UInt16 { listener.port?.rawValue ?? 0 }
 
     init(says greeting: String, thenCloses closes: Bool = false) async throws {
         listener = try NWListener(using: .tcp, on: .any)
         let queue = DispatchQueue(label: "fake server")
-        listener.newConnectionHandler = { [leaving] connection in
+        listener.newConnectionHandler = { [speaking, leaving] connection in
             connection.start(queue: queue)
             if !greeting.isEmpty {
                 connection.send(content: Data(greeting.utf8), contentContext: closes ? .finalMessage : .defaultMessage,
                                 isComplete: closes, completion: .contentProcessed { _ in })
             }
             @Sendable func drain() {
-                connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { _, _, isComplete, error in
+                connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, isComplete, error in
+                    if data != nil { speaking.finish() }
                     if isComplete || error != nil { leaving.finish() } else { drain() }
                 }
             }
@@ -333,6 +336,7 @@ nonisolated private final class FakeServer: Sendable {
 
     deinit { listener.cancel() }
 
+    func waitUntilClientSpeaks() async { for await _ in spoke {} }
     func waitUntilClientLeaves() async { for await _ in left {} }
 }
 
