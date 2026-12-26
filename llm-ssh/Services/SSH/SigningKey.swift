@@ -87,11 +87,10 @@ nonisolated private final class ExternalSigner: Sendable {
 
     func makeTernSigner() -> TernSigner {
         TernSigner(
-            ctx: Unmanaged.passRetained(self).toOpaque(),
+            object: TernObject(retaining: self),
             sign: { ctx, message, reply in
                 Unmanaged<ExternalSigner>.fromOpaque(ctx!).takeUnretainedValue().answer(reply, to: message.copy)
-            },
-            release: { Unmanaged<ExternalSigner>.fromOpaque($0!).release() }
+            }
         )
     }
 }

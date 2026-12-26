@@ -17,6 +17,7 @@ mod algorithms;
 mod error;
 pub mod ffi;
 mod keys;
+mod object;
 mod ssh;
 mod task;
 // Miri can't run AWS-LC, which is C and assembly.
@@ -26,5 +27,6 @@ mod transport;
 
 pub use error::TernErrorCode;
 pub use keys::TernKeyKind;
-pub use task::{TernSpawner, TernTask, TernWaker};
+pub use object::TernObject;
+pub use task::{TernSpawn, TernTask, TernWaker};
 pub use transport::{TernIoStatus, TernReceiveReply, TernSendReply, TernTransport};

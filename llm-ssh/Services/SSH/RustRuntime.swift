@@ -7,10 +7,10 @@ import TernSSH
 /// The Rust side has no threads of its own for this: a Swift task polls the future on the cooperative
 /// pool, sleeps while it waits, and polls again when Rust's waker says so.
 nonisolated enum RustRuntime {
-    private static let started: Void = tern_runtime_install(TernSpawner(ctx: nil, spawn: { _, task in
+    private static let started: Void = tern_runtime_install { task in
         guard let task else { return }
         startInBackground(RustTask(task))
-    }))
+    }
 
     /// Rust starts background tasks of its own (each connection's session loop). They come here.
     /// Call this before connecting; only the first call does anything.
@@ -142,12 +142,25 @@ nonisolated final class WakeSignal: Sendable {
         }
     }
 
-    /// A waker that owns a reference to this signal, until Rust releases it.
+    /// A waker that owns a reference to this signal, until Rust gives it back.
     func makeWaker() -> TernWaker {
         TernWaker(
-            ctx: Unmanaged.passRetained(self).toOpaque(),
-            wake: { Unmanaged<WakeSignal>.fromOpaque($0!).takeUnretainedValue().wake() },
-            release: { Unmanaged<WakeSignal>.fromOpaque($0!).release() }
+            object: TernObject(retaining: self),
+            wake: { Unmanaged<WakeSignal>.fromOpaque($0!).takeUnretainedValue().wake() }
+        )
+    }
+}
+
+// MARK: - Objects
+
+extension TernObject {
+    /// Lends Rust an object until Rust releases it. Rust's callbacks get it from any thread, also from
+    /// several at once, so it has to be `Sendable`. Don't make a `TernObject` any other way: this is
+    /// where the compiler checks that.
+    nonisolated init<Object: AnyObject & Sendable>(retaining object: Object) {
+        self.init(
+            ctx: Unmanaged.passRetained(object).toOpaque(),
+            release: { Unmanaged<AnyObject>.fromOpaque($0!).release() }
         )
     }
 }

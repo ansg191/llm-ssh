@@ -236,7 +236,7 @@ nonisolated final class NetworkTransport: Sendable {
     /// The functions Rust calls. They own a reference to this transport, until Rust releases it.
     func makeTernTransport() -> TernTransport {
         TernTransport(
-            ctx: Unmanaged.passRetained(self).toOpaque(),
+            object: TernObject(retaining: self),
             receive: { ctx, max, reply in
                 nonisolated(unsafe) let reply = reply
                 NetworkTransport.from(ctx).receive(maximumLength: Int(max)) { result in
@@ -253,8 +253,7 @@ nonisolated final class NetworkTransport: Sendable {
                     tern_send_finish(reply, failure == nil ? TernIoStatus_Ok : TernIoStatus_Failed)
                 }
             },
-            close: { NetworkTransport.from($0).close() },
-            release: { Unmanaged<NetworkTransport>.fromOpaque($0!).release() }
+            close: { NetworkTransport.from($0).close() }
         )
     }
 

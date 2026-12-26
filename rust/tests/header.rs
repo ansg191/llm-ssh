@@ -35,7 +35,9 @@ fn every_function_is_documented() {
             if arguments(&code) != documented_arguments(&docs) {
                 problems.push(format!("arguments of {code}"));
             }
-            if code.starts_with("void ") == docs.contains("# Returns\n") {
+            if code.trim_start_matches("typedef ").starts_with("void ")
+                == docs.contains("# Returns\n")
+            {
                 problems.push(format!("return value of {code}"));
             }
         }

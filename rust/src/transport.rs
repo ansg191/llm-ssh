@@ -10,7 +10,7 @@
 //! ```text
 //! russh ──owns──> SwiftStream ───────┐
 //! cancel, close > Closer ────────────┤
-//!                                    ├─Arc─> Shared ─┬─ OwnedTransport ──> Swift's socket
+//!                                    ├─Arc─> Shared ─┬─ TernTransport ──> Swift's socket
 //! Swift holds ──> TernReceiveReply ──┤               └─ Mutex<State>
 //! Swift holds ──> TernSendReply ─────┘
 //! ```
@@ -31,6 +31,8 @@ use bitflags::bitflags;
 use bytes::{Buf, Bytes};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
+use crate::object::TernObject;
+
 /// The most bytes asked for at once.
 const RECEIVE_SIZE: usize = 64 * 1024;
 /// The most bytes handed over in one send.
@@ -39,39 +41,37 @@ const SEND_SIZE: usize = 256 * 1024;
 /// A connected socket, as Swift offers it. Every function may be called from any thread, and none
 /// may block or call back into the connection before it returns, except to answer its reply.
 #[repr(C)]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 pub struct TernTransport {
-    /// Passed to every call. Rust doesn't look at it.
-    pub ctx: *mut c_void,
+    /// The socket. Released once every reply was answered, also after it was closed.
+    pub object: TernObject,
     /// Receives at least one byte, then answers with `tern_receive_finish`. The next receive only
     /// comes after the answer.
     ///
     /// # Arguments
-    /// - `ctx`: the field above.
+    /// - `ctx`: from `object`.
     /// - `max`: the most bytes to receive.
     /// - `reply`: where the answer goes. It has to be answered exactly once.
-    pub receive: extern "C" fn(ctx: *mut c_void, max: usize, reply: NonNull<TernReceiveReply>),
+    pub receive: extern "C" fn(ctx: NonNull<c_void>, max: usize, reply: NonNull<TernReceiveReply>),
     /// Sends all the bytes, then answers with `tern_send_finish`. The next send only comes after
     /// the answer.
     ///
     /// # Arguments
-    /// - `ctx`: the field above.
+    /// - `ctx`: from `object`.
     /// - `data`: the first byte to send. Only valid during the call.
     /// - `len`: how many bytes to send. Never 0.
     /// - `reply`: where the answer goes. It has to be answered exactly once.
-    pub send:
-        extern "C" fn(ctx: *mut c_void, data: *const u8, len: usize, reply: NonNull<TernSendReply>),
+    pub send: extern "C" fn(
+        ctx: NonNull<c_void>,
+        data: *const u8,
+        len: usize,
+        reply: NonNull<TernSendReply>,
+    ),
     /// Closes the socket. Called at most once. Outstanding replies must still be answered.
     ///
     /// # Arguments
-    /// - `ctx`: the field above.
-    pub close: extern "C" fn(ctx: *mut c_void),
-    /// Gives `ctx` back. Called exactly once, after every other call returned and every reply was
-    /// answered.
-    ///
-    /// # Arguments
-    /// - `ctx`: the field above.
-    pub release: extern "C" fn(ctx: *mut c_void),
+    /// - `ctx`: from `object`.
+    pub close: extern "C" fn(ctx: NonNull<c_void>),
 }
 
 /// How a receive or a send went.
@@ -90,20 +90,6 @@ pub enum TernIoStatus {
 pub struct TernReceiveReply(Arc<Shared>);
 /// One outstanding send.
 pub struct TernSendReply(Arc<Shared>);
-
-/// Gives Swift its `ctx` back when dropped.
-struct OwnedTransport(TernTransport);
-
-// SAFETY: `TernTransport` promises that its functions may be called from any thread.
-unsafe impl Send for OwnedTransport {}
-// SAFETY: as above.
-unsafe impl Sync for OwnedTransport {}
-
-impl Drop for OwnedTransport {
-    fn drop(&mut self) {
-        (self.0.release)(self.0.ctx);
-    }
-}
 
 bitflags! {
     #[derive(Default, Clone, Copy)]
@@ -135,7 +121,7 @@ struct State {
 
 /// What all the handles to one connection share.
 struct Shared {
-    transport: OwnedTransport,
+    transport: TernTransport,
     state: Mutex<State>,
 }
 
@@ -149,7 +135,7 @@ impl Shared {
             (first, state.reader.take(), state.writer.take())
         };
         if first {
-            (self.transport.0.close)(self.transport.0.ctx);
+            (self.transport.close)(self.transport.object.ctx());
         }
         for waker in [reader, writer].into_iter().flatten() {
             waker.wake();
@@ -171,7 +157,7 @@ pub struct Closer(Arc<Shared>);
 impl SwiftStream {
     pub fn new(transport: TernTransport) -> Self {
         Self(Arc::new(Shared {
-            transport: OwnedTransport(transport),
+            transport,
             state: Mutex::default(),
         }))
     }
@@ -222,7 +208,7 @@ impl AsyncRead for SwiftStream {
         }
         // Outside the lock: Swift may answer before this returns.
         let reply = Box::into_non_null(Box::new(TernReceiveReply(shared.clone())));
-        (shared.transport.0.receive)(shared.transport.0.ctx, RECEIVE_SIZE, reply);
+        (shared.transport.receive)(shared.transport.object.ctx(), RECEIVE_SIZE, reply);
         Poll::Pending
     }
 }
@@ -253,7 +239,12 @@ impl AsyncWrite for SwiftStream {
             state.flags.insert(Flags::SENDING);
         }
         let reply = Box::into_non_null(Box::new(TernSendReply(shared.clone())));
-        (shared.transport.0.send)(shared.transport.0.ctx, data.as_ptr(), data.len(), reply);
+        (shared.transport.send)(
+            shared.transport.object.ctx(),
+            data.as_ptr(),
+            data.len(),
+            reply,
+        );
         Poll::Ready(Ok(data.len()))
     }
 
@@ -332,37 +323,36 @@ mod tests {
     /// A socket that takes everything at once and remembers each send.
     type Sent = Mutex<Vec<Vec<u8>>>;
 
-    extern "C" fn ignore_receive(_: *mut c_void, _: usize, reply: NonNull<TernReceiveReply>) {
+    extern "C" fn ignore_receive(_: NonNull<c_void>, _: usize, reply: NonNull<TernReceiveReply>) {
         // SAFETY: the reply is owned here.
         drop(unsafe { Box::from_non_null(reply) });
     }
 
     extern "C" fn send(
-        ctx: *mut c_void,
+        ctx: NonNull<c_void>,
         data: *const u8,
         len: usize,
         reply: NonNull<TernSendReply>,
     ) {
-        // SAFETY: `ctx` is the `Sent` of the test, which outlives the stream; `data` is valid during
+        // SAFETY: `ctx` is the `Sent` of the test, alive until it is released; `data` is valid during
         // this call, and the reply is owned here.
         unsafe {
             let data = std::slice::from_raw_parts(data, len).to_vec();
-            (*ctx.cast::<Sent>()).lock().unwrap().push(data);
+            ctx.cast::<Sent>().as_ref().lock().unwrap().push(data);
             Box::from_non_null(reply).finish(TernIoStatus::Ok);
         }
     }
 
-    extern "C" fn ignore(_: *mut c_void) {}
+    extern "C" fn ignore(_: NonNull<c_void>) {}
 
     #[test]
     fn a_long_write_goes_out_whole_in_pieces() {
-        let sent = Sent::default();
+        let sent = Arc::new(Sent::default());
         let mut stream = SwiftStream::new(TernTransport {
-            ctx: (&raw const sent).cast_mut().cast(),
+            object: TernObject::retaining(&sent),
             receive: ignore_receive,
             send,
             close: ignore,
-            release: ignore,
         });
         let data: Vec<u8> = (0..SEND_SIZE * 2 + 1000).map(|i| (i % 251) as u8).collect();
         // Without Tokio's I/O, which Miri can't run on macOS.
@@ -374,7 +364,7 @@ mod tests {
             stream.flush().await.unwrap();
         });
         drop(stream);
-        let sent = sent.into_inner().unwrap();
+        let sent = Arc::into_inner(sent).unwrap().into_inner().unwrap();
         let sizes: Vec<usize> = sent.iter().map(Vec::len).collect();
         assert_eq!(sizes, [SEND_SIZE, SEND_SIZE, 1000]);
         assert!(sent.concat() == data);

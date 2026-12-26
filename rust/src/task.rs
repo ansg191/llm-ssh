@@ -3,7 +3,7 @@
 //! There is no Rust executor here. A future crosses the C interface as a [`TernTask`]; a Swift `Task`
 //! polls it on the cooperative pool and sleeps on a continuation until the future's waker resumes it.
 //! Futures that Rust starts on its own (russh's session loop) go to Swift the same way, through the
-//! spawner that Swift installs.
+//! function that Swift installs.
 //!
 //! russh sets its timers with `tokio::time`, which needs a Tokio clock to be running. One parked
 //! thread runs that clock and nothing else: it only ever wakes tasks, which Swift then polls.
@@ -18,42 +18,30 @@ use std::task::{Context, Poll, Wake, Waker};
 
 use tokio::runtime::Handle;
 
+use crate::object::TernObject;
+
 pub type BoxFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 /// How Rust tells Swift that a task can make progress.
 #[repr(C)]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 pub struct TernWaker {
-    /// Passed to every call. Rust doesn't look at it.
-    pub ctx: *mut c_void,
+    /// What `wake` works on. Rust can keep it for longer than the task.
+    pub object: TernObject,
     /// Asks for another poll. Called from any thread, any number of times, also while the task is
     /// being polled and after it finished.
     ///
     /// # Arguments
-    /// - `ctx`: the field above.
-    pub wake: extern "C" fn(ctx: *mut c_void),
-    /// Gives `ctx` back. Called exactly once, after the last `wake` returned.
-    ///
-    /// # Arguments
-    /// - `ctx`: the field above.
-    pub release: extern "C" fn(ctx: *mut c_void),
+    /// - `ctx`: from `object`.
+    pub wake: extern "C" fn(ctx: NonNull<c_void>),
 }
 
-/// How Rust hands Swift a task to run in the background.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct TernSpawner {
-    /// Passed to every call. Rust doesn't look at it.
-    pub ctx: *mut c_void,
-    /// Runs a task in the background. Called from any thread, also while another task is being
-    /// polled, so it must not poll `task` before it returns.
-    ///
-    /// # Arguments
-    /// - `ctx`: the field above.
-    /// - `task`: the task to poll until it finishes, and then to free. It belongs to Swift from
-    ///   here on.
-    pub spawn: extern "C" fn(ctx: *mut c_void, task: NonNull<TernTask>),
-}
+/// Runs a task in the background. Called from any thread, also while another task is being polled, so
+/// it must not poll `task` before it returns.
+///
+/// # Arguments
+/// - `task`: the task to poll until it finishes, and then to free. It belongs to Swift from here on.
+pub type TernSpawn = extern "C" fn(task: NonNull<TernTask>);
 
 /// A Rust future that Swift polls.
 ///
@@ -63,37 +51,17 @@ pub struct TernTask {
     waker: Waker,
 }
 
-struct ForeignWaker(TernWaker);
-
-// SAFETY: `TernWaker` promises that both functions may be called from any thread.
-unsafe impl Send for ForeignWaker {}
-// SAFETY: as above.
-unsafe impl Sync for ForeignWaker {}
-
-impl Wake for ForeignWaker {
+impl Wake for TernWaker {
     fn wake(self: Arc<Self>) {
         self.wake_by_ref();
     }
 
     fn wake_by_ref(self: &Arc<Self>) {
-        (self.0.wake)(self.0.ctx);
+        (self.wake)(self.object.ctx());
     }
 }
 
-impl Drop for ForeignWaker {
-    fn drop(&mut self) {
-        (self.0.release)(self.0.ctx);
-    }
-}
-
-struct Spawner(TernSpawner);
-
-// SAFETY: `TernSpawner` promises that `spawn` may be called from any thread.
-unsafe impl Send for Spawner {}
-// SAFETY: as above.
-unsafe impl Sync for Spawner {}
-
-static SPAWNER: OnceLock<Spawner> = OnceLock::new();
+static SPAWN: OnceLock<TernSpawn> = OnceLock::new();
 
 impl TernTask {
     /// Wraps a future. It does nothing until the first poll.
@@ -114,7 +82,7 @@ impl TernTask {
 
     /// Sets who hears that the task can go on.
     pub fn set_waker(&mut self, waker: TernWaker) {
-        self.waker = Waker::from(Arc::new(ForeignWaker(waker)));
+        self.waker = Waker::from(Arc::new(waker));
     }
 
     /// Runs the future until it waits for something. True once it has finished.
@@ -169,12 +137,12 @@ fn clock() -> &'static Handle {
     })
 }
 
-/// Sends every future that Rust starts by itself to `spawner`. Only the first call counts.
-pub fn install(spawner: TernSpawner) {
-    if SPAWNER.set(Spawner(spawner)).is_ok() {
+/// Sends every future that Rust starts by itself to `spawn`. Only the first call counts.
+pub fn install(spawn: TernSpawn) {
+    if SPAWN.set(spawn).is_ok() {
         russh_util::runtime::set_spawner(|future| {
-            if let Some(Spawner(spawner)) = SPAWNER.get() {
-                (spawner.spawn)(spawner.ctx, TernTask::new(future).into_raw());
+            if let Some(spawn) = SPAWN.get() {
+                spawn(TernTask::new(future).into_raw());
             }
         });
     }
@@ -195,44 +163,30 @@ mod tests {
 
     use super::*;
 
-    #[derive(Default)]
-    struct Counts {
-        wakes: AtomicUsize,
-        releases: AtomicUsize,
-    }
-
-    fn counting_waker(counts: &Arc<Counts>) -> TernWaker {
-        extern "C" fn wake(ctx: *mut c_void) {
-            // SAFETY: `ctx` is the `Arc<Counts>` below, alive until `release`.
-            unsafe { &*ctx.cast::<Counts>() }
-                .wakes
-                .fetch_add(1, Ordering::SeqCst);
-        }
-        extern "C" fn release(ctx: *mut c_void) {
-            // SAFETY: called once, for the reference that `into_raw` gave away.
-            let counts = unsafe { Arc::from_raw(ctx.cast::<Counts>()) };
-            counts.releases.fetch_add(1, Ordering::SeqCst);
+    fn counting_waker(wakes: &Arc<AtomicUsize>) -> TernWaker {
+        extern "C" fn wake(ctx: NonNull<c_void>) {
+            // SAFETY: `ctx` is the counter below, alive until it is released.
+            unsafe { ctx.cast::<AtomicUsize>().as_ref() }.fetch_add(1, Ordering::SeqCst);
         }
         TernWaker {
-            ctx: Arc::into_raw(counts.clone()).cast_mut().cast(),
+            object: TernObject::retaining(wakes),
             wake,
-            release,
         }
     }
 
     #[test]
     fn timers_run_without_a_tokio_runtime_on_this_thread() {
-        let counts = Arc::new(Counts::default());
+        let wakes = Arc::new(AtomicUsize::new(0));
         let mut task = TernTask::new(tokio_sleep(20));
-        task.set_waker(counting_waker(&counts));
+        task.set_waker(counting_waker(&wakes));
         assert!(!task.poll());
-        while counts.wakes.load(Ordering::SeqCst) == 0 {
+        while wakes.load(Ordering::SeqCst) == 0 {
             std::thread::sleep(Duration::from_millis(1));
         }
         assert!(task.poll());
         assert!(task.poll(), "a finished task stays finished");
         drop(task);
-        assert_eq!(counts.releases.load(Ordering::SeqCst), 1);
+        assert_eq!(Arc::strong_count(&wakes), 1);
     }
 
     #[test]
@@ -243,18 +197,18 @@ mod tests {
 
     #[test]
     fn freeing_a_pending_task_drops_its_future_and_gives_the_waker_back() {
-        let counts = Arc::new(Counts::default());
+        let wakes = Arc::new(AtomicUsize::new(0));
         let held = Arc::new(());
         let inside = held.clone();
         let mut task = TernTask::new(async move {
             tokio_sleep(60_000).await;
             drop(inside);
         });
-        task.set_waker(counting_waker(&counts));
+        task.set_waker(counting_waker(&wakes));
         assert!(!task.poll());
         drop(task);
         assert_eq!(Arc::strong_count(&held), 1);
-        assert_eq!(counts.releases.load(Ordering::SeqCst), 1);
+        assert_eq!(Arc::strong_count(&wakes), 1);
     }
 
     async fn tokio_sleep(ms: u64) {

@@ -138,7 +138,7 @@ nonisolated final class SSHConnection: @unchecked Sendable {
             let raw = try await RustRuntime.object { out, error in
                 withExtendedLifetime(privateKey) {
                     Data(username.utf8).withSlice { username in
-                        var options = TernConnectOptions(
+                        let options = TernConnectOptions(
                             username: username,
                             key: privateKey.raw,
                             transport: transport.makeTernTransport(),
@@ -146,7 +146,7 @@ nonisolated final class SSHConnection: @unchecked Sendable {
                             // Only the greeting is timed, not the user at the host key prompt.
                             greeting_timeout_ms: 15_000
                         )
-                        return tern_connect(&options, out, error)
+                        return tern_connect(options, out, error)
                     }
                 }
             }
@@ -345,12 +345,11 @@ nonisolated private final class HostKeyCheck: Sendable {
 
     func makeTernCheck() -> TernHostKeyCheck {
         TernHostKeyCheck(
-            ctx: Unmanaged.passRetained(self).toOpaque(),
+            object: TernObject(retaining: self),
             check: { ctx, algorithm, blob, reply in
                 Unmanaged<HostKeyCheck>.fromOpaque(ctx!).takeUnretainedValue()
                     .check(PresentedHostKey(keyType: algorithm.string, blob: blob.copy), reply)
-            },
-            release: { Unmanaged<HostKeyCheck>.fromOpaque($0!).release() }
+            }
         )
     }
 }
