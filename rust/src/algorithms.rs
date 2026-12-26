@@ -99,10 +99,12 @@ pub fn client_config() -> Arc<Config> {
 }
 
 /// Explains a handshake that found nothing in common.
-pub fn no_common_algorithm(
-    kind: &AlgorithmKind,
-    theirs: impl IntoIterator<Item: AsRef<str>, IntoIter: Clone>,
-) -> Error {
+pub fn no_common_algorithm<I>(kind: &AlgorithmKind, theirs: I) -> Error
+where
+    I: IntoIterator,
+    I::Item: AsRef<str>,
+    I::IntoIter: Clone,
+{
     let theirs = theirs.into_iter();
     let code = match kind {
         AlgorithmKind::Kex => {

@@ -157,11 +157,11 @@ unsafe fn give<T>(result: Result<T>, error: *mut *mut TernError) -> *mut T {
 }
 
 /// Makes a task that hands its result over when it finishes.
-fn task<T: 'static>(
-    future: impl Future<Output = Result<T>> + Send + 'static,
-    out: *mut *mut T,
-    error: *mut *mut TernError,
-) -> *mut TernTask {
+fn task<F, T>(future: F, out: *mut *mut T, error: *mut *mut TernError) -> *mut TernTask
+where
+    F: Future<Output = Result<T>> + Send + 'static,
+    T: 'static,
+{
     let (out, error) = (Out(out), Out(error));
     TernTask::new(async move {
         let result = future.await;

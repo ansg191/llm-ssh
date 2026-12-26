@@ -7,9 +7,10 @@
 use std::ffi::c_void;
 use std::io;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
+use bitflags::bitflags;
 use bytes::{Buf, Bytes};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
@@ -63,14 +64,27 @@ impl Drop for Foreign {
     }
 }
 
+bitflags! {
+    #[derive(Default, Clone, Copy)]
+    struct Flags: u8 {
+        /// Swift owes an answer to a receive.
+        const RECEIVING = 1 << 0;
+        /// Swift owes an answer to a send.
+        const SENDING = 1 << 1;
+        /// The other side finished sending.
+        const END_OF_STREAM = 1 << 2;
+        const FAILED = 1 << 3;
+        /// Closed from this side.
+        const CLOSED = 1 << 4;
+        /// Of no more use.
+        const BROKEN = Self::FAILED.bits() | Self::CLOSED.bits();
+    }
+}
+
 #[derive(Default)]
 struct State {
-    receiving: bool,
+    flags: Flags,
     received: Bytes,
-    end_of_stream: bool,
-    sending: bool,
-    failed: bool,
-    closed: bool,
     reader: Option<Waker>,
     writer: Option<Waker>,
 }
@@ -81,16 +95,12 @@ struct Shared {
 }
 
 impl Shared {
-    fn state(&self) -> MutexGuard<'_, State> {
-        // Nothing panics while holding the lock.
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
     /// Closes the socket, and fails whatever waits for it.
     fn close(&self) {
         let (first, reader, writer) = {
-            let mut state = self.state();
-            let first = !std::mem::replace(&mut state.closed, true);
+            let mut state = self.state.lock().unwrap();
+            let first = !state.flags.contains(Flags::CLOSED);
+            state.flags.insert(Flags::CLOSED);
             (first, state.reader.take(), state.writer.take())
         };
         if first {
@@ -151,23 +161,24 @@ impl AsyncRead for SwiftStream {
     ) -> Poll<io::Result<()>> {
         let shared = &self.0;
         {
-            let mut state = shared.state();
+            let mut state = shared.state.lock().unwrap();
             if !state.received.is_empty() {
                 let n = state.received.len().min(buf.remaining());
                 buf.put_slice(&state.received[..n]);
                 state.received.advance(n);
                 return Poll::Ready(Ok(()));
             }
-            if state.end_of_stream {
+            if state.flags.contains(Flags::END_OF_STREAM) {
                 return Poll::Ready(Ok(()));
             }
-            if state.failed || state.closed {
+            if state.flags.intersects(Flags::BROKEN) {
                 return Poll::Ready(Err(broken()));
             }
             state.reader = Some(cx.waker().clone());
-            if std::mem::replace(&mut state.receiving, true) {
+            if state.flags.contains(Flags::RECEIVING) {
                 return Poll::Pending;
             }
+            state.flags.insert(Flags::RECEIVING);
         }
         // Outside the lock: Swift may answer before this returns.
         let reply = Box::into_raw(Box::new(TernReceiveReply(shared.clone())));
@@ -184,20 +195,22 @@ impl AsyncWrite for SwiftStream {
         data: &[u8],
     ) -> Poll<io::Result<usize>> {
         let shared = &self.0;
+        // Only the start of a long write. The count returned below says so, and the caller comes back
+        // with the rest.
         let data = &data[..data.len().min(SEND_SIZE)];
         {
-            let mut state = shared.state();
-            if state.failed || state.closed {
+            let mut state = shared.state.lock().unwrap();
+            if state.flags.intersects(Flags::BROKEN) {
                 return Poll::Ready(Err(broken()));
             }
             if data.is_empty() {
                 return Poll::Ready(Ok(0));
             }
-            if state.sending {
+            if state.flags.contains(Flags::SENDING) {
                 state.writer = Some(cx.waker().clone());
                 return Poll::Pending;
             }
-            state.sending = true;
+            state.flags.insert(Flags::SENDING);
         }
         let reply = Box::into_raw(Box::new(TernSendReply(shared.clone())));
         (shared.foreign.0.send)(shared.foreign.0.ctx, data.as_ptr(), data.len(), reply);
@@ -205,11 +218,11 @@ impl AsyncWrite for SwiftStream {
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        let mut state = self.0.state();
-        if state.failed || state.closed {
+        let mut state = self.0.state.lock().unwrap();
+        if state.flags.intersects(Flags::BROKEN) {
             return Poll::Ready(Err(broken()));
         }
-        if state.sending {
+        if state.flags.contains(Flags::SENDING) {
             state.writer = Some(cx.waker().clone());
             return Poll::Pending;
         }
@@ -219,8 +232,8 @@ impl AsyncWrite for SwiftStream {
     /// Lets the last bytes (russh's goodbye) out, then closes.
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         {
-            let mut state = self.0.state();
-            if state.sending && !state.failed && !state.closed {
+            let mut state = self.0.state.lock().unwrap();
+            if state.flags.contains(Flags::SENDING) && !state.flags.intersects(Flags::BROKEN) {
                 state.writer = Some(cx.waker().clone());
                 return Poll::Pending;
             }
@@ -233,13 +246,13 @@ impl AsyncWrite for SwiftStream {
 impl TernReceiveReply {
     pub fn finish(self, data: &[u8], status: TernIoStatus) {
         let reader = {
-            let mut state = self.0.state();
-            state.receiving = false;
+            let mut state = self.0.state.lock().unwrap();
+            state.flags.remove(Flags::RECEIVING);
             state.received = Bytes::copy_from_slice(data);
             match status {
                 TernIoStatus::Ok => {}
-                TernIoStatus::EndOfStream => state.end_of_stream = true,
-                TernIoStatus::Failed => state.failed = true,
+                TernIoStatus::EndOfStream => state.flags.insert(Flags::END_OF_STREAM),
+                TernIoStatus::Failed => state.flags.insert(Flags::FAILED),
             }
             state.reader.take()
         };
@@ -250,17 +263,64 @@ impl TernReceiveReply {
 impl TernSendReply {
     pub fn finish(self, status: TernIoStatus) {
         let (reader, writer) = {
-            let mut state = self.0.state();
-            state.sending = false;
+            let mut state = self.0.state.lock().unwrap();
+            state.flags.remove(Flags::SENDING);
             if status == TernIoStatus::Ok {
                 (None, state.writer.take())
             } else {
                 // A socket that can't send is of no use to the reader either.
-                state.failed = true;
+                state.flags.insert(Flags::FAILED);
                 (state.reader.take(), state.writer.take())
             }
         };
         wake(reader);
         wake(writer);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::AsyncWriteExt;
+
+    use super::*;
+
+    /// A socket that takes everything at once and remembers each send.
+    type Sent = Mutex<Vec<Vec<u8>>>;
+
+    extern "C" fn ignore_receive(_: *mut c_void, _: usize, reply: *mut TernReceiveReply) {
+        // SAFETY: the reply is owned here.
+        drop(unsafe { Box::from_raw(reply) });
+    }
+
+    extern "C" fn send(ctx: *mut c_void, data: *const u8, len: usize, reply: *mut TernSendReply) {
+        // SAFETY: `ctx` is the `Sent` of the test, which outlives the stream; `data` is valid during
+        // this call, and the reply is owned here.
+        unsafe {
+            let data = std::slice::from_raw_parts(data, len).to_vec();
+            (*ctx.cast::<Sent>()).lock().unwrap().push(data);
+            Box::from_raw(reply).finish(TernIoStatus::Ok);
+        }
+    }
+
+    extern "C" fn ignore(_: *mut c_void) {}
+
+    #[tokio::test]
+    async fn a_long_write_goes_out_whole_in_pieces() {
+        let sent = Sent::default();
+        let mut stream = SwiftStream::new(TernTransport {
+            ctx: (&raw const sent).cast_mut().cast(),
+            receive: ignore_receive,
+            send,
+            close: ignore,
+            release: ignore,
+        });
+        let data: Vec<u8> = (0..SEND_SIZE * 2 + 1000).map(|i| (i % 251) as u8).collect();
+        stream.write_all(&data).await.unwrap();
+        stream.flush().await.unwrap();
+        drop(stream);
+        let sent = sent.into_inner().unwrap();
+        let sizes: Vec<usize> = sent.iter().map(Vec::len).collect();
+        assert_eq!(sizes, [SEND_SIZE, SEND_SIZE, 1000]);
+        assert!(sent.concat() == data);
     }
 }

@@ -11,6 +11,7 @@ crate-type = ["staticlib", "rlib"]
 [dependencies]
 aws-lc-rs = { version = "1.20.0", default-features = false, features = ["alloc", "aws-lc-sys"] }
 base64ct = { version = "1.8.3", features = ["alloc"] }
+bitflags = "2.13.2"
 bytes = "1.12.2"
 crypto-bigint = { version = "0.7.12", default-features = false, features = ["alloc", "zeroize"] }
 pkcs1 = "0.8.0"

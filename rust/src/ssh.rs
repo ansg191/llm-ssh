@@ -8,7 +8,7 @@ use std::future::Future;
 use std::io;
 use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker, ready};
 use std::time::Duration;
 
@@ -147,7 +147,7 @@ impl Status {
     /// Why the handshake or the sign-in broke off.
     async fn why(&self, error: &russh::Error) -> Error {
         {
-            let greeting = lock(&self.greeting);
+            let greeting = self.greeting.lock().unwrap();
             if let Some(banner) = &greeting.unsupported {
                 return Error::new(TernErrorCode::UnsupportedProtocol, printable(banner));
             }
@@ -171,11 +171,6 @@ impl Status {
             .flatten()
             .unwrap_or(error)
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    // Nothing panics while holding one of these.
-    mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// russh's errors in the app's terms.
@@ -285,7 +280,7 @@ impl<S: AsyncRead + Unpin> AsyncRead for Watched<S> {
         self.status.arrivals.fetch_add(1, Ordering::Relaxed);
         if !self.greeted {
             let status = self.status.clone();
-            let mut greeting = lock(&status.greeting);
+            let mut greeting = status.greeting.lock().unwrap();
             if !greeting.read(&buf.filled()[start..]) {
                 return Poll::Ready(Err(io::ErrorKind::Unsupported.into()));
             }
@@ -359,7 +354,11 @@ impl client::Handler for Callbacks {
         names: &Names,
         _session: &mut client::Session,
     ) -> Result<(), Self::Error> {
-        lock(&self.status.key_exchange).get_or_insert_with(|| names.kex.as_ref().to_owned());
+        self.status
+            .key_exchange
+            .lock()
+            .unwrap()
+            .get_or_insert_with(|| names.kex.as_ref().to_owned());
         Ok(())
     }
 
@@ -535,15 +534,23 @@ impl Connection {
             },
             () = status.too_slow(login.greeting_time) => {
                 // A mail server, say, greets and then waits.
-                let foreign = lock(&status.greeting).foreign();
+                let foreign = status.greeting.lock().unwrap().foreign();
                 return Err(foreign.unwrap_or(TernErrorCode::ServerSilent.into()));
             }
         };
         sign_in(&mut handle, &status, &login).await?;
         unfinished.close_socket = None;
 
-        let key_exchange = lock(&status.key_exchange).clone().unwrap_or_default();
-        let banner = lock(&status.greeting)
+        let key_exchange = status
+            .key_exchange
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_default();
+        let banner = status
+            .greeting
+            .lock()
+            .unwrap()
             .banner
             .as_deref()
             .map(printable)

@@ -1438,6 +1438,7 @@ version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "base64ct",
+ "bitflags",
  "bytes",
  "cbindgen",
  "crypto-bigint",

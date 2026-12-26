@@ -82,7 +82,10 @@ unsafe impl Sync for Spawner {}
 static SPAWNER: OnceLock<Spawner> = OnceLock::new();
 
 impl TernTask {
-    pub fn new(future: impl Future<Output = ()> + Send + 'static) -> Self {
+    pub fn new<F>(future: F) -> Self
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
         Self {
             future: Some(Box::pin(future)),
             waker: Waker::noop().clone(),
@@ -161,7 +164,10 @@ pub fn install(spawner: TernSpawner) {
 }
 
 /// Starts a future in the background.
-pub fn spawn(future: impl Future<Output = ()> + Send + 'static) {
+pub fn spawn<F>(future: F)
+where
+    F: Future<Output = ()> + Send + 'static,
+{
     drop(russh_util::runtime::spawn(future));
 }
 
