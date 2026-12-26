@@ -29,18 +29,19 @@ use crate::transport::{SwiftStream, TernIoStatus, TernReceiveReply, TernSendRepl
 
 // MARK: Bytes
 
-/// Bytes that belong to someone else, so nobody writes to them. `data` may be NULL when `len` is 0.
+/// Bytes that belong to someone else. `data` may be NULL when `len` is 0.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct TernSlice {
-    pub data: Option<NonNull<u8>>,
+    // Not `Option<NonNull<u8>>`, which would lose the `const` in the header.
+    pub data: *const u8,
     pub len: usize,
 }
 
 impl TernSlice {
     fn new(bytes: &[u8]) -> Self {
         Self {
-            data: Some(NonNull::from(bytes).cast()),
+            data: bytes.as_ptr(),
             len: bytes.len(),
         }
     }
@@ -48,10 +49,11 @@ impl TernSlice {
     /// # Safety
     /// `data` must point to `len` readable bytes that don't change while the result is used.
     unsafe fn bytes<'a>(self) -> &'a [u8] {
-        self.data.map_or(&[], |data| {
-            // SAFETY: the caller's promise.
-            unsafe { NonNull::slice_from_raw_parts(data, self.len).as_ref() }
-        })
+        if self.data.is_null() {
+            return &[];
+        }
+        // SAFETY: the caller's promise.
+        unsafe { std::slice::from_raw_parts(self.data, self.len) }
     }
 }
 

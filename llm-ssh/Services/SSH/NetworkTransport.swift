@@ -249,7 +249,7 @@ nonisolated final class NetworkTransport: Sendable {
             },
             send: { ctx, data, count, reply in
                 nonisolated(unsafe) let reply = reply
-                NetworkTransport.from(ctx).send(Data(bytes: data!, count: Int(count))) { failure in
+                NetworkTransport.from(ctx).send(TernSlice(data: data, len: count).copy) { failure in
                     tern_send_finish(reply, failure == nil ? TernIoStatus_Ok : TernIoStatus_Failed)
                 }
             },

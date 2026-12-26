@@ -196,9 +196,7 @@ extension ContiguousBytes {
     /// Lends the bytes to Rust for one call.
     nonisolated func withSlice<Result>(_ body: (TernSlice) throws -> Result) rethrows -> Result {
         try withUnsafeBytes { bytes in
-            // Rust only reads them. C has no `const` here, since Rust's `NonNull` has none.
-            let data = UnsafeMutablePointer(mutating: bytes.bindMemory(to: UInt8.self).baseAddress)
-            return try body(TernSlice(data: data, len: UInt(bytes.count)))
+            try body(TernSlice(data: bytes.bindMemory(to: UInt8.self).baseAddress, len: UInt(bytes.count)))
         }
     }
 }

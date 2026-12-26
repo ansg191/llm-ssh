@@ -132,9 +132,9 @@ typedef struct TernBuffer {
   uintptr_t len;
 } TernBuffer;
 
-/// Bytes that belong to someone else, so nobody writes to them. `data` may be NULL when `len` is 0.
+/// Bytes that belong to someone else. `data` may be NULL when `len` is 0.
 typedef struct TernSlice {
-  uint8_t *data;
+  const uint8_t *data;
   uintptr_t len;
 } TernSlice;
 
