@@ -3,6 +3,22 @@
 //! Rust never opens a connection, looks up a name or touches a file descriptor. It asks Swift to
 //! receive or send, and Swift answers once through a one-shot reply. At most one receive and one
 //! send are outstanding, so a slow terminal slows the socket down instead of filling memory.
+//!
+//! russh polls a stream, while Swift calls back when it's done. One [`Shared`] per connection links the
+//! two, and the other types are handles to it, each with an owner of its own:
+//!
+//! ```text
+//! russh ──owns──> SwiftStream ───────┐
+//! cancel, close > Closer ────────────┤
+//!                                    ├─Arc─> Shared ─┬─ OwnedTransport ──> Swift's socket
+//! Swift holds ──> TernReceiveReply ──┤               └─ Mutex<State>
+//! Swift holds ──> TernSendReply ─────┘
+//! ```
+//!
+//! A read asks Swift to receive, leaves its waker in the [`State`] and waits. Swift's answer puts the
+//! bytes there and wakes it. A write hands its bytes over and returns at once; the next one waits for
+//! Swift's answer. Swift gets its socket back when the last handle is gone, so an answer may come
+//! after russh dropped the stream.
 
 use std::ffi::c_void;
 use std::io;
@@ -52,14 +68,15 @@ pub struct TernReceiveReply(Arc<Shared>);
 /// One outstanding send.
 pub struct TernSendReply(Arc<Shared>);
 
-struct Foreign(TernTransport);
+/// Gives Swift its `ctx` back when dropped.
+struct OwnedTransport(TernTransport);
 
 // SAFETY: `TernTransport` promises that its functions may be called from any thread.
-unsafe impl Send for Foreign {}
+unsafe impl Send for OwnedTransport {}
 // SAFETY: as above.
-unsafe impl Sync for Foreign {}
+unsafe impl Sync for OwnedTransport {}
 
-impl Drop for Foreign {
+impl Drop for OwnedTransport {
     fn drop(&mut self) {
         (self.0.release)(self.0.ctx);
     }
@@ -85,13 +102,17 @@ bitflags! {
 #[derive(Default)]
 struct State {
     flags: Flags,
+    /// What Swift received and russh hasn't read yet.
     received: Bytes,
+    /// Who waits for bytes.
     reader: Option<Waker>,
+    /// Who waits for the last send to finish.
     writer: Option<Waker>,
 }
 
+/// What all the handles to one connection share.
 struct Shared {
-    foreign: Foreign,
+    transport: OwnedTransport,
     state: Mutex<State>,
 }
 
@@ -105,7 +126,7 @@ impl Shared {
             (first, state.reader.take(), state.writer.take())
         };
         if first {
-            (self.foreign.0.close)(self.foreign.0.ctx);
+            (self.transport.0.close)(self.transport.0.ctx);
         }
         for waker in [reader, writer].into_iter().flatten() {
             waker.wake();
@@ -127,7 +148,7 @@ pub struct Closer(Arc<Shared>);
 impl SwiftStream {
     pub fn new(transport: TernTransport) -> Self {
         Self(Arc::new(Shared {
-            foreign: Foreign(transport),
+            transport: OwnedTransport(transport),
             state: Mutex::default(),
         }))
     }
@@ -178,7 +199,7 @@ impl AsyncRead for SwiftStream {
         }
         // Outside the lock: Swift may answer before this returns.
         let reply = NonNull::from(Box::leak(Box::new(TernReceiveReply(shared.clone()))));
-        (shared.foreign.0.receive)(shared.foreign.0.ctx, RECEIVE_SIZE, reply);
+        (shared.transport.0.receive)(shared.transport.0.ctx, RECEIVE_SIZE, reply);
         Poll::Pending
     }
 }
@@ -209,7 +230,7 @@ impl AsyncWrite for SwiftStream {
             state.flags.insert(Flags::SENDING);
         }
         let reply = NonNull::from(Box::leak(Box::new(TernSendReply(shared.clone()))));
-        (shared.foreign.0.send)(shared.foreign.0.ctx, data.as_ptr(), data.len(), reply);
+        (shared.transport.0.send)(shared.transport.0.ctx, data.as_ptr(), data.len(), reply);
         Poll::Ready(Ok(data.len()))
     }
 
