@@ -741,3 +741,315 @@ pub unsafe extern "C" fn tern_channel_free(channel: Option<NonNull<TernChannel>>
         free(channel);
     }
 }
+
+/// Calls the functions the way Swift does. These tests stay clear of AWS-LC, so that Miri can run them.
+#[cfg(test)]
+mod tests {
+    use std::ptr::{null, null_mut};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::thread::{self, Thread};
+
+    use super::*;
+
+    fn text(slice: TernSlice) -> String {
+        // SAFETY: the tests only pass slices whose owner is still alive.
+        String::from_utf8(unsafe { slice.bytes() }.to_vec()).unwrap()
+    }
+
+    fn string(bytes: &[u8]) -> Vec<u8> {
+        [&(bytes.len() as u32).to_be_bytes(), bytes].concat()
+    }
+
+    /// Takes the error, as Swift does.
+    fn take(error: *mut TernError) -> (TernErrorCode, String) {
+        let error = NonNull::new(error).expect("an error");
+        // SAFETY: the error is owned here, and freed once.
+        unsafe {
+            let taken = (
+                tern_error_code(error.as_ptr()),
+                text(tern_error_detail(error.as_ptr())),
+            );
+            tern_error_free(Some(error));
+            taken
+        }
+    }
+
+    /// Polls a task to its end on this thread, which sleeps until the waker calls.
+    fn finish(task: NonNull<TernTask>) {
+        extern "C" fn wake(ctx: *mut c_void) {
+            // SAFETY: `ctx` is the box below, alive until `release`.
+            unsafe { &*ctx.cast::<Thread>() }.unpark();
+        }
+        extern "C" fn release(ctx: *mut c_void) {
+            // SAFETY: called once, for the box below.
+            drop(unsafe { Box::from_raw(ctx.cast::<Thread>()) });
+        }
+        let waker = TernWaker {
+            ctx: Box::into_raw(Box::new(thread::current())).cast(),
+            wake,
+            release,
+        };
+        // SAFETY: the task is owned here, and freed once.
+        unsafe {
+            tern_task_set_waker(task, waker);
+            while !tern_task_poll(task) {
+                thread::park();
+            }
+            tern_task_free(Some(task));
+        }
+    }
+
+    /// What the callbacks of these tests get as their `ctx`.
+    #[derive(Default)]
+    struct Swift {
+        messages: Mutex<Vec<Vec<u8>>>,
+        greeted: AtomicUsize,
+        closes: AtomicUsize,
+        releases: AtomicUsize,
+    }
+
+    impl Swift {
+        fn ctx(self: &Arc<Self>) -> *mut c_void {
+            Arc::into_raw(self.clone()).cast_mut().cast()
+        }
+
+        fn from(ctx: *mut c_void) -> &'static Self {
+            // SAFETY: `ctx` comes from `Swift::ctx`, and is alive until `release`. No callback keeps the
+            // reference for longer than its call.
+            unsafe { &*ctx.cast() }
+        }
+
+        extern "C" fn release(ctx: *mut c_void) {
+            // SAFETY: called once for each `Swift::ctx`.
+            let swift = unsafe { Arc::from_raw(ctx.cast::<Self>()) };
+            swift.releases.fetch_add(1, Ordering::SeqCst);
+        }
+
+        /// Answers from another thread, as the Secure Enclave does.
+        extern "C" fn sign(ctx: *mut c_void, message: TernSlice, reply: NonNull<TernSignReply>) {
+            // SAFETY: the message is valid during this call.
+            let message = unsafe { message.bytes() }.to_vec();
+            let signature: Vec<u8> = message.iter().rev().copied().collect();
+            Self::from(ctx).messages.lock().unwrap().push(message);
+            let reply = Out(reply.as_ptr());
+            thread::spawn(move || {
+                let reply = reply;
+                // SAFETY: the reply is answered once.
+                unsafe {
+                    tern_sign_finish(NonNull::new(reply.0).unwrap(), TernSlice::new(&signature));
+                }
+            });
+        }
+
+        /// A web server: it answers with something that isn't SSH, and hangs up.
+        extern "C" fn receive(ctx: *mut c_void, _: usize, reply: NonNull<TernReceiveReply>) {
+            let first = Self::from(ctx).greeted.fetch_add(1, Ordering::SeqCst) == 0;
+            let (data, status) = if first {
+                (&b"HTTP/1.1 400 Bad Request\r\n\r\n"[..], TernIoStatus::Ok)
+            } else {
+                (&[][..], TernIoStatus::EndOfStream)
+            };
+            // SAFETY: the reply is answered once.
+            unsafe { tern_receive_finish(reply, TernSlice::new(data), status) };
+        }
+
+        extern "C" fn send(
+            ctx: *mut c_void,
+            data: *const u8,
+            len: usize,
+            reply: NonNull<TernSendReply>,
+        ) {
+            // SAFETY: the bytes are valid during this call, and the reply is answered once.
+            unsafe {
+                let data = TernSlice { data, len }.bytes().to_vec();
+                Self::from(ctx).messages.lock().unwrap().push(data);
+                tern_send_finish(reply, TernIoStatus::Ok);
+            }
+        }
+
+        extern "C" fn close(ctx: *mut c_void) {
+            Self::from(ctx).closes.fetch_add(1, Ordering::SeqCst);
+        }
+
+        extern "C" fn check(
+            _: *mut c_void,
+            _: TernSlice,
+            _: TernSlice,
+            reply: NonNull<TernHostKeyReply>,
+        ) {
+            // SAFETY: the reply is answered once.
+            unsafe { tern_host_key_finish(reply, false) };
+        }
+
+        /// A key that signs by turning the message around.
+        fn key(self: &Arc<Self>, blob: &[u8]) -> NonNull<TernKey> {
+            let signer = TernSigner {
+                ctx: self.ctx(),
+                sign: Self::sign,
+                release: Self::release,
+            };
+            let mut error = null_mut();
+            // SAFETY: all pointers are valid during the call.
+            let key = unsafe { tern_key_external(TernSlice::new(blob), signer, &mut error) };
+            assert!(error.is_null());
+            key.unwrap()
+        }
+    }
+
+    fn mldsa_blob() -> Vec<u8> {
+        [string(b"ssh-mldsa-65"), string(&[7; 1952])].concat()
+    }
+
+    #[test]
+    fn null_is_fine_where_the_rules_say_so() {
+        // SAFETY: none of these has anything to free or read.
+        unsafe {
+            tern_buffer_free(TernBuffer::EMPTY);
+            tern_error_free(None);
+            tern_task_free(None);
+            tern_key_free(None);
+            tern_connection_free(None);
+            tern_channel_free(None);
+            let nothing = TernSlice {
+                data: null(),
+                len: 0,
+            };
+            assert!(nothing.bytes().is_empty());
+            assert!(tern_key_parse(nothing, null_mut(), null_mut()).is_none());
+        }
+    }
+
+    #[test]
+    fn a_failure_hands_over_an_error() {
+        let mut comment = TernBuffer::EMPTY;
+        let mut error = null_mut();
+        // SAFETY: all pointers are valid during the call.
+        let key = unsafe { tern_key_parse(TernSlice::new(b"hello"), &mut comment, &mut error) };
+        assert!(key.is_none());
+        assert!(comment.data.is_none());
+        assert_eq!(take(error).0, TernErrorCode::KeyNotPrivateKey);
+    }
+
+    #[test]
+    fn a_buffer_belongs_to_the_caller() {
+        let blob = [string(b"ssh-ed25519"), string(&[7; 32])].concat();
+        // SAFETY: the blob is valid during the call, and the buffer is read before it is freed.
+        unsafe {
+            let reason = tern_key_policy_violation(TernSlice::new(&blob));
+            let data = reason.data.unwrap();
+            let bytes = NonNull::slice_from_raw_parts(data, reason.len);
+            assert!(!std::str::from_utf8(bytes.as_ref()).unwrap().is_empty());
+            tern_buffer_free(reason);
+        }
+    }
+
+    #[test]
+    fn an_external_key_signs_through_its_callback() {
+        let swift = Arc::new(Swift::default());
+        let blob = mldsa_blob();
+        let key = swift.key(&blob);
+        // SAFETY: the key is alive until it is freed, and so is its blob.
+        let signing = unsafe {
+            assert_eq!(tern_key_kind(key.as_ptr()), TernKeyKind::MlDsa65);
+            assert_eq!(tern_key_bits(key.as_ptr()), 0);
+            assert_eq!(tern_key_public_blob(key.as_ptr()).bytes(), blob);
+            assert!(tern_key_secret(key.as_ptr()).data.is_none());
+            key.as_ref().0.clone()
+        };
+        let signature = Arc::new(Mutex::new(None));
+        let signed = signature.clone();
+        finish(
+            TernTask::new(async move {
+                *signed.lock().unwrap() = signing.sign(b"abc", None).await.ok();
+            })
+            .into_raw(),
+        );
+        let expected = [string(b"ssh-mldsa-65"), string(b"cba")].concat();
+        assert_eq!(*signature.lock().unwrap(), Some(expected));
+        assert_eq!(*swift.messages.lock().unwrap(), [b"abc"]);
+        assert_eq!(swift.releases.load(Ordering::SeqCst), 0);
+        // SAFETY: the key is owned here, and freed once.
+        unsafe { tern_key_free(Some(key)) };
+        assert_eq!(swift.releases.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_refused_external_key_gives_its_signer_back() {
+        let swift = Arc::new(Swift::default());
+        let signer = TernSigner {
+            ctx: swift.ctx(),
+            sign: Swift::sign,
+            release: Swift::release,
+        };
+        let mut error = null_mut();
+        // SAFETY: all pointers are valid during the call.
+        let key =
+            unsafe { tern_key_external(TernSlice::new(&string(b"ssh-rsa")), signer, &mut error) };
+        assert!(key.is_none());
+        take(error);
+        assert_eq!(swift.releases.load(Ordering::SeqCst), 1);
+    }
+
+    /// Starts connecting to the web server above.
+    fn connect(
+        swift: &Arc<Swift>,
+        out: &mut *mut TernConnection,
+        error: &mut *mut TernError,
+    ) -> NonNull<TernTask> {
+        let key = swift.key(&mldsa_blob());
+        let options = TernConnectOptions {
+            username: TernSlice::new(b"me"),
+            key: key.as_ptr(),
+            transport: TernTransport {
+                ctx: swift.ctx(),
+                receive: Swift::receive,
+                send: Swift::send,
+                close: Swift::close,
+                release: Swift::release,
+            },
+            host_key_check: TernHostKeyCheck {
+                ctx: swift.ctx(),
+                check: Swift::check,
+                release: Swift::release,
+            },
+            greeting_timeout_ms: 60_000,
+        };
+        // SAFETY: the options are valid during the call, and the key may go once it returned.
+        unsafe {
+            let task = tern_connect(&options, out, error);
+            tern_key_free(Some(key));
+            task
+        }
+    }
+
+    #[test]
+    fn a_failed_connection_hands_over_an_error_and_lets_go_of_everything() {
+        let swift = Arc::new(Swift::default());
+        let (mut connection, mut error) = (null_mut(), null_mut());
+        finish(connect(&swift, &mut connection, &mut error));
+        assert!(connection.is_null());
+        assert_eq!(take(error).0, TernErrorCode::MalformedServerHello);
+        assert!(
+            swift
+                .messages
+                .lock()
+                .unwrap()
+                .concat()
+                .starts_with(b"SSH-2.0-")
+        );
+        assert_eq!(swift.closes.load(Ordering::SeqCst), 1);
+        assert_eq!(swift.releases.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn a_connection_can_be_given_up_before_it_starts() {
+        let swift = Arc::new(Swift::default());
+        let (mut connection, mut error) = (null_mut(), null_mut());
+        let task = connect(&swift, &mut connection, &mut error);
+        // SAFETY: the task is owned here, and freed once.
+        unsafe { tern_task_free(Some(task)) };
+        assert!(connection.is_null() && error.is_null());
+        assert_eq!(swift.releases.load(Ordering::SeqCst), 3);
+    }
+}

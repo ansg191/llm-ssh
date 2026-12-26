@@ -15,7 +15,8 @@ pub mod ffi;
 mod keys;
 mod ssh;
 mod task;
-#[cfg(test)]
+// Miri can't run AWS-LC, which is C and assembly.
+#[cfg(all(test, not(miri)))]
 mod tests;
 mod transport;
 

@@ -1054,7 +1054,8 @@ mod tests {
     #[test]
     fn a_line_without_an_end_stays_small() {
         let mut greeting = Greeting::default();
-        for _ in 0..1000 {
+        // Miri is slow.
+        for _ in 0..if cfg!(miri) { 20 } else { 1000 } {
             assert!(greeting.read(&[b'x'; 1024]));
         }
         assert!(greeting.line.len() <= Greeting::LONGEST_LINE);

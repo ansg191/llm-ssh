@@ -842,6 +842,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "needs AWS-LC")]
     fn generated_keys_store_load_and_sign() {
         for (kind, bits) in [
             (TernKeyKind::EcdsaP384, 384),
@@ -873,6 +874,7 @@ mod tests {
 
     /// r and s are short or need a zero pad only now and then, so make many signatures.
     #[test]
+    #[cfg_attr(miri, ignore = "needs AWS-LC")]
     fn many_ecdsa_signatures_verify() {
         for kind in [TernKeyKind::EcdsaP384, TernKeyKind::EcdsaP521] {
             let key = SoftwareKey::generate(kind, 0).unwrap();
@@ -888,6 +890,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "needs AWS-LC")]
     fn load_refuses_bad_secrets() {
         let order: Vec<u8> = [
             [0xFF; 24].as_slice(),
@@ -918,6 +921,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "needs AWS-LC")]
     fn openssh_ecdsa_round_trip() {
         for (kind, curve) in [
             (TernKeyKind::EcdsaP384, Curve::P384),
@@ -936,6 +940,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "needs AWS-LC")]
     fn openssh_point_must_match_scalar() {
         let key = SoftwareKey::generate(TernKeyKind::EcdsaP384, 0).unwrap();
         let other = SoftwareKey::generate(TernKeyKind::EcdsaP384, 0).unwrap();
@@ -944,6 +949,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "needs AWS-LC")]
     fn openssh_rsa_gets_its_crt_values_back() {
         let key = SoftwareKey::generate(TernKeyKind::Rsa, 3072).unwrap();
         let secret = key.secret().unwrap();
@@ -986,6 +992,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "needs AWS-LC")]
     fn small_rsa_is_refused_with_its_size() {
         let small = RsaKeyPair::generate(KeySize::Rsa2048).unwrap();
         let outer: Pkcs8V1Der<'_> = small.as_der().unwrap();
@@ -1069,6 +1076,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "needs AWS-LC")]
     fn layout_of_the_text_does_not_matter() {
         let key = SoftwareKey::generate(TernKeyKind::EcdsaP384, 0).unwrap();
         let text = ecdsa_file(Curve::P384, key.point(), &key.secret().unwrap());
@@ -1100,6 +1108,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "needs AWS-LC")]
     fn debug_shows_no_secret() {
         let key = SoftwareKey::generate(TernKeyKind::EcdsaP384, 0).unwrap();
         assert_eq!(

@@ -308,8 +308,8 @@ mod tests {
 
     extern "C" fn ignore(_: *mut c_void) {}
 
-    #[tokio::test]
-    async fn a_long_write_goes_out_whole_in_pieces() {
+    #[test]
+    fn a_long_write_goes_out_whole_in_pieces() {
         let sent = Sent::default();
         let mut stream = SwiftStream::new(TernTransport {
             ctx: (&raw const sent).cast_mut().cast(),
@@ -319,8 +319,14 @@ mod tests {
             release: ignore,
         });
         let data: Vec<u8> = (0..SEND_SIZE * 2 + 1000).map(|i| (i % 251) as u8).collect();
-        stream.write_all(&data).await.unwrap();
-        stream.flush().await.unwrap();
+        // Without Tokio's I/O, which Miri can't run on macOS.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            stream.write_all(&data).await.unwrap();
+            stream.flush().await.unwrap();
+        });
         drop(stream);
         let sent = sent.into_inner().unwrap();
         let sizes: Vec<usize> = sent.iter().map(Vec::len).collect();
