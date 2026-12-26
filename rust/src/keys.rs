@@ -78,11 +78,11 @@ pub enum TernKeyKind {
 }
 
 /// A raw signature that is still being made. `None` means that it failed.
-pub(crate) type Signing = Pin<Box<dyn Future<Output = Option<Vec<u8>>> + Send>>;
+pub type Signing = Pin<Box<dyn Future<Output = Option<Vec<u8>>> + Send>>;
 type Sign = Box<dyn Fn(Vec<u8>) -> Signing + Send + Sync>;
 
 /// A key to sign in with, wherever its private half lives.
-pub(crate) struct SigningKey {
+pub struct SigningKey {
     public_key: PublicKey,
     source: Source,
 }
@@ -98,17 +98,17 @@ enum Source {
 
 impl SigningKey {
     /// Makes a new software key. RSA can take seconds.
-    pub(crate) fn generate(kind: TernKeyKind, rsa_bits: u32) -> Result<Self> {
+    pub fn generate(kind: TernKeyKind, rsa_bits: u32) -> Result<Self> {
         Self::software(SoftwareKey::generate(kind, rsa_bits)?)
     }
 
     /// Reads what [`SigningKey::secret`] returned.
-    pub(crate) fn load(kind: TernKeyKind, secret: &[u8]) -> Result<Self> {
+    pub fn load(kind: TernKeyKind, secret: &[u8]) -> Result<Self> {
         Self::software(SoftwareKey::load(kind, secret)?)
     }
 
     /// A key that someone else signs with. Only ML-DSA keys need this so far.
-    pub(crate) fn external(public_blob: &[u8], sign: Sign) -> Result<Self> {
+    pub fn external(public_blob: &[u8], sign: Sign) -> Result<Self> {
         if let Some(reason) = violation(public_blob) {
             return Err(disallowed(reason));
         }
@@ -127,14 +127,14 @@ impl SigningKey {
         })
     }
 
-    pub(crate) fn software(key: SoftwareKey) -> Result<Self> {
+    pub fn software(key: SoftwareKey) -> Result<Self> {
         Ok(Self {
             public_key: PublicKey::from_bytes(key.public_blob()).map_err(|_| corrupt())?,
             source: Source::Software(key),
         })
     }
 
-    pub(crate) fn kind(&self) -> TernKeyKind {
+    pub fn kind(&self) -> TernKeyKind {
         match &self.source {
             Source::Software(key) => key.kind(),
             Source::External { kind, .. } => *kind,
@@ -142,19 +142,19 @@ impl SigningKey {
     }
 
     /// The size of the curve or the RSA modulus. 0 for ML-DSA.
-    pub(crate) fn bits(&self) -> u32 {
+    pub fn bits(&self) -> u32 {
         match &self.source {
             Source::Software(key) => key.bits() as u32,
             Source::External { .. } => 0,
         }
     }
 
-    pub(crate) fn public_key(&self) -> &PublicKey {
+    pub fn public_key(&self) -> &PublicKey {
         &self.public_key
     }
 
     /// The SSH public key blob, as in an `authorized_keys` line.
-    pub(crate) fn public_blob(&self) -> &[u8] {
+    pub fn public_blob(&self) -> &[u8] {
         match &self.source {
             Source::Software(key) => key.public_blob(),
             Source::External { public_blob, .. } => public_blob,
@@ -162,7 +162,7 @@ impl SigningKey {
     }
 
     /// The bytes to put in the Keychain. `None` if they aren't here.
-    pub(crate) fn secret(&self) -> Option<Zeroizing<Vec<u8>>> {
+    pub fn secret(&self) -> Option<Zeroizing<Vec<u8>>> {
         match &self.source {
             Source::Software(key) => key.secret().ok(),
             Source::External { .. } => None,
@@ -171,7 +171,7 @@ impl SigningKey {
 
     /// Signs `message` and returns the SSH signature blob: `string algorithm, string signature`.
     /// `hash` picks the RSA signature; the other keys have only one.
-    pub(crate) async fn sign(&self, message: &[u8], hash: Option<HashAlg>) -> Result<Vec<u8>> {
+    pub async fn sign(&self, message: &[u8], hash: Option<HashAlg>) -> Result<Vec<u8>> {
         match &self.source {
             Source::Software(key) => {
                 let hash = match hash {
@@ -194,7 +194,7 @@ impl SigningKey {
 }
 
 /// Why a public key breaks the policy for sign-in keys, if it does.
-pub(crate) fn violation(public_blob: &[u8]) -> Option<String> {
+pub fn violation(public_blob: &[u8]) -> Option<String> {
     const UNREADABLE: &str = "The key can't be read.";
     let mut blob = Reader(public_blob);
     let Ok(algorithm) = blob.text() else {
@@ -294,7 +294,7 @@ enum Pair {
 }
 
 /// A private key that this process holds. AWS-LC keeps the secret and clears it when this is dropped.
-pub(crate) struct SoftwareKey {
+pub struct SoftwareKey {
     pair: Pair,
     bits: usize,
     public_blob: Vec<u8>,
@@ -525,14 +525,14 @@ impl SoftwareKey {
 
 /// A key read from a file the user picked.
 #[derive(Debug)]
-pub(crate) struct ParsedKey {
-    pub(crate) key: SoftwareKey,
+pub struct ParsedKey {
+    pub key: SoftwareKey,
     /// Only OpenSSH files carry one.
-    pub(crate) comment: String,
+    pub comment: String,
 }
 
 /// Reads an unencrypted OpenSSH, PKCS#8, SEC1 or PKCS#1 private key file and applies Tern's key policy.
-pub(crate) fn parse(text: &str) -> Result<ParsedKey> {
+pub fn parse(text: &str) -> Result<ParsedKey> {
     let text = text.trim();
     let has = |marker: &str| text.contains(marker);
     let body = |label: &str| pem_body(text, label).ok_or(corrupt());

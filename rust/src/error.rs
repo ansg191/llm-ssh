@@ -106,7 +106,7 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 /// Text from the server, safe to show: one line, in the order it was sent, and not too long.
-pub(crate) fn printable(text: &str) -> String {
+pub fn printable(text: &str) -> String {
     const LIMIT: usize = 200;
     // Unicode's own line breaks, and the marks that change which way text runs.
     let misleads = |c| matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}');

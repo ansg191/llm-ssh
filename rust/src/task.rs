@@ -17,7 +17,7 @@ use std::task::{Context, Poll, Wake, Waker};
 
 use tokio::runtime::Handle;
 
-pub(crate) type BoxFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
+pub type BoxFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 /// How Rust tells Swift that a task can make progress.
 #[repr(C)]
@@ -82,18 +82,18 @@ unsafe impl Sync for Spawner {}
 static SPAWNER: OnceLock<Spawner> = OnceLock::new();
 
 impl TernTask {
-    pub(crate) fn new(future: impl Future<Output = ()> + Send + 'static) -> Self {
+    pub fn new(future: impl Future<Output = ()> + Send + 'static) -> Self {
         Self {
             future: Some(Box::pin(future)),
             waker: Waker::noop().clone(),
         }
     }
 
-    pub(crate) fn into_raw(self) -> *mut TernTask {
+    pub fn into_raw(self) -> *mut TernTask {
         Box::into_raw(Box::new(self))
     }
 
-    pub(crate) fn set_waker(&mut self, waker: TernWaker) {
+    pub fn set_waker(&mut self, waker: TernWaker) {
         self.waker = Waker::from(Arc::new(ForeignWaker(waker)));
     }
 
@@ -101,7 +101,7 @@ impl TernTask {
     ///
     /// A panic finishes the task too. It must not unwind into Swift, and a bug that some server
     /// trips over should cost that one connection, not the app.
-    pub(crate) fn poll(&mut self) -> bool {
+    pub fn poll(&mut self) -> bool {
         let Some(future) = self.future.as_mut() else {
             return true;
         };
@@ -150,7 +150,7 @@ fn clock() -> &'static Handle {
 }
 
 /// Sends every future that Rust starts by itself to `spawner`. Only the first call counts.
-pub(crate) fn install(spawner: TernSpawner) {
+pub fn install(spawner: TernSpawner) {
     if SPAWNER.set(Spawner(spawner)).is_ok() {
         russh_util::runtime::set_spawner(|future| {
             if let Some(Spawner(spawner)) = SPAWNER.get() {
@@ -161,7 +161,7 @@ pub(crate) fn install(spawner: TernSpawner) {
 }
 
 /// Starts a future in the background.
-pub(crate) fn spawn(future: impl Future<Output = ()> + Send + 'static) {
+pub fn spawn(future: impl Future<Output = ()> + Send + 'static) {
     drop(russh_util::runtime::spawn(future));
 }
 

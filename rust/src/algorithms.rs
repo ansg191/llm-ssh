@@ -24,6 +24,9 @@ const KEX: &[kex::Name] = &[
     kex::EXTENSION_OPENSSH_STRICT_KEX_AS_CLIENT,
 ];
 
+/// Markers for protocol extensions, which travel in the key exchange list.
+const MARKERS: &[&str] = &["ext-info-s", "kex-strict-s-v00@openssh.com"];
+
 /// The 256-bit exchanges that Tern turns down, to name the one a server would have used.
 const WEAK_KEX: &[&str] = &[
     "ecdh-sha2-nistp256",
@@ -38,11 +41,21 @@ const WEAK_KEX: &[&str] = &[
 /// new algorithms at the end.
 const HOST_KEYS: &[Algorithm] = &[
     Algorithm::Ed25519,
-    ecdsa(EcdsaCurve::NistP384),
-    ecdsa(EcdsaCurve::NistP256),
-    ecdsa(EcdsaCurve::NistP521),
-    rsa(HashAlg::Sha512),
-    rsa(HashAlg::Sha256),
+    Algorithm::Ecdsa {
+        curve: EcdsaCurve::NistP384,
+    },
+    Algorithm::Ecdsa {
+        curve: EcdsaCurve::NistP256,
+    },
+    Algorithm::Ecdsa {
+        curve: EcdsaCurve::NistP521,
+    },
+    Algorithm::Rsa {
+        hash: Some(HashAlg::Sha512),
+    },
+    Algorithm::Rsa {
+        hash: Some(HashAlg::Sha256),
+    },
 ];
 
 /// Packet ciphers. All three are AEADs, so no separate MAC is ever negotiated, and all three run on
@@ -56,21 +69,13 @@ const CIPHERS: &[cipher::Name] = &[
 /// Some servers insist on a MAC in common, even though an AEAD cipher never uses it.
 const MACS: &[mac::Name] = &[mac::HMAC_SHA512_ETM, mac::HMAC_SHA256_ETM];
 
-const fn ecdsa(curve: EcdsaCurve) -> Algorithm {
-    Algorithm::Ecdsa { curve }
-}
-
-const fn rsa(hash: HashAlg) -> Algorithm {
-    Algorithm::Rsa { hash: Some(hash) }
-}
-
 /// How much output a server may send before this side has read any of it.
 ///
 /// On a slow link all of it has to arrive before the answer to Ctrl-C can. This much passes in under
 /// half a second at 5 Mbit/s, and still fills most of a 10 Mbit/s link with a round trip of 200 ms.
-pub(crate) const WINDOW_SIZE: u32 = 256 * 1024;
+pub const WINDOW_SIZE: u32 = 256 * 1024;
 
-pub(crate) fn client_config() -> Arc<Config> {
+pub fn client_config() -> Arc<Config> {
     let mut config = Config::default();
     config.client_id = SshId::Standard(Cow::Borrowed(concat!(
         "SSH-2.0-Tern_",
@@ -94,34 +99,41 @@ pub(crate) fn client_config() -> Arc<Config> {
 }
 
 /// Explains a handshake that found nothing in common.
-pub(crate) fn no_common_algorithm(kind: &AlgorithmKind, theirs: &[String]) -> Error {
-    // Markers for protocol extensions, which travel in the key exchange list.
-    let markers = ["ext-info-s", "kex-strict-s-v00@openssh.com"];
-    let theirs: Vec<&str> = theirs
-        .iter()
-        .map(String::as_str)
-        .filter(|name| !markers.contains(name))
-        .collect();
-    let offered = printable(&theirs.join(", "));
-    match kind {
-        AlgorithmKind::Kex => match WEAK_KEX.iter().find(|weak| theirs.contains(*weak)) {
-            Some(weak) => Error::new(TernErrorCode::WeakKeyExchange, *weak),
-            None => Error::new(TernErrorCode::NoCommonKeyExchange, offered),
-        },
-        AlgorithmKind::Key => Error::new(TernErrorCode::NoCommonHostKey, offered),
-        AlgorithmKind::Cipher | AlgorithmKind::Mac | AlgorithmKind::Compression => {
-            Error::new(TernErrorCode::NoCommonCipher, offered)
+pub fn no_common_algorithm(
+    kind: &AlgorithmKind,
+    theirs: impl IntoIterator<Item: AsRef<str>, IntoIter: Clone>,
+) -> Error {
+    let theirs = theirs.into_iter();
+    let code = match kind {
+        AlgorithmKind::Kex => {
+            let is_theirs = |weak: &str| theirs.clone().any(|name| name.as_ref() == weak);
+            if let Some(weak) = WEAK_KEX.iter().find(|weak| is_theirs(weak)) {
+                return Error::new(TernErrorCode::WeakKeyExchange, *weak);
+            }
+            TernErrorCode::NoCommonKeyExchange
         }
+        AlgorithmKind::Key => TernErrorCode::NoCommonHostKey,
+        AlgorithmKind::Cipher | AlgorithmKind::Mac | AlgorithmKind::Compression => {
+            TernErrorCode::NoCommonCipher
+        }
+    };
+    let mut offered = String::new();
+    for name in theirs {
+        let name = name.as_ref();
+        if MARKERS.contains(&name) {
+            continue;
+        }
+        if !offered.is_empty() {
+            offered.push_str(", ");
+        }
+        offered.push_str(name);
     }
+    Error::new(code, printable(&offered))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn names(list: &[&str]) -> Vec<String> {
-        list.iter().map(ToString::to_string).collect()
-    }
 
     #[test]
     fn no_plain_256_bit_key_exchange_is_offered() {
@@ -151,7 +163,7 @@ mod tests {
     fn a_server_with_only_256_bit_exchanges_is_called_weak() {
         let error = no_common_algorithm(
             &AlgorithmKind::Kex,
-            &names(&["sntrup761x25519-sha512", "curve25519-sha256"]),
+            ["sntrup761x25519-sha512", "curve25519-sha256"],
         );
         assert_eq!(
             error,
@@ -163,19 +175,19 @@ mod tests {
     fn other_mismatches_list_what_the_server_has() {
         let error = no_common_algorithm(
             &AlgorithmKind::Kex,
-            &names(&[
+            [
                 "diffie-hellman-group14-sha256",
                 "diffie-hellman-group16-sha512",
                 "ext-info-s",
                 "kex-strict-s-v00@openssh.com",
-            ]),
+            ],
         );
         assert_eq!(error.code, TernErrorCode::NoCommonKeyExchange);
         assert_eq!(
             error.detail,
             "diffie-hellman-group14-sha256, diffie-hellman-group16-sha512"
         );
-        let error = no_common_algorithm(&AlgorithmKind::Cipher, &names(&["aes256-ctr"]));
+        let error = no_common_algorithm(&AlgorithmKind::Cipher, ["aes256-ctr"]);
         assert_eq!(
             error,
             Error::new(TernErrorCode::NoCommonCipher, "aes256-ctr")

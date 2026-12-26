@@ -40,25 +40,25 @@ const OVERSLEPT: Duration = Duration::from_secs(1);
 const MINIMUM_RSA_HOST_KEY_BITS: u32 = 2048;
 
 /// Closes the socket. May be called more than once.
-pub(crate) type CloseSocket = Arc<dyn Fn() + Send + Sync>;
+pub type CloseSocket = Arc<dyn Fn() + Send + Sync>;
 
 /// Decides whether to trust a server's host key. It can take as long as a person needs.
-pub(crate) type HostKeyCheck =
+pub type HostKeyCheck =
     Box<dyn Fn(HostKey) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
 
 /// A server's host key, in OpenSSH form.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct HostKey {
-    pub(crate) algorithm: String,
-    pub(crate) blob: Vec<u8>,
+pub struct HostKey {
+    pub algorithm: String,
+    pub blob: Vec<u8>,
 }
 
 /// Who is signing in, and with what.
-pub(crate) struct Login {
-    pub(crate) username: String,
-    pub(crate) key: Arc<SigningKey>,
+pub struct Login {
+    pub username: String,
+    pub key: Arc<SigningKey>,
     /// The server has this long to get as far as showing its host key.
-    pub(crate) greeting_time: Duration,
+    pub greeting_time: Duration,
 }
 
 // MARK: Status
@@ -478,7 +478,7 @@ async fn sign_in(handle: &mut Handle<Callbacks>, status: &Status, login: &Login)
 // MARK: Connection
 
 /// An authenticated connection. Dropping it closes it.
-pub(crate) struct Connection(Arc<Inner>);
+pub struct Connection(Arc<Inner>);
 
 struct Inner {
     handle: Handle<Callbacks>,
@@ -505,7 +505,7 @@ impl Drop for Unfinished {
 
 impl Connection {
     /// Runs the handshake and signs in over a stream that is already connected.
-    pub(crate) async fn open<S>(
+    pub async fn open<S>(
         stream: S,
         close_socket: CloseSocket,
         login: Login,
@@ -558,22 +558,22 @@ impl Connection {
     }
 
     /// The key exchange that was negotiated, by its SSH name.
-    pub(crate) fn key_exchange(&self) -> &str {
+    pub fn key_exchange(&self) -> &str {
         &self.0.key_exchange
     }
 
     /// The server's identification line, safe to show.
-    pub(crate) fn banner(&self) -> &str {
+    pub fn banner(&self) -> &str {
         &self.0.banner
     }
 
     /// False as soon as either side has started to close.
-    pub(crate) fn is_active(&self) -> bool {
+    pub fn is_active(&self) -> bool {
         self.0.is_active()
     }
 
     /// Waits until the connection has ended. The error is why, unless it was just closed.
-    pub(crate) fn ended(&self) -> impl Future<Output = Option<Error>> + Send + 'static {
+    pub fn ended(&self) -> impl Future<Output = Option<Error>> + Send + 'static {
         let status = self.0.status.clone();
         async move { status.ended().await }
     }
@@ -581,7 +581,7 @@ impl Connection {
     /// Asks the server for any answer at all, to see whether the link still works.
     ///
     /// Gives up once nothing has arrived for `limit`. While something does, it keeps waiting.
-    pub(crate) fn ping(&self, limit: Duration) -> impl Future<Output = bool> + Send + 'static {
+    pub fn ping(&self, limit: Duration) -> impl Future<Output = bool> + Send + 'static {
         let inner = self.0.clone();
         async move {
             let answered = tokio::select! {
@@ -594,7 +594,7 @@ impl Connection {
         }
     }
 
-    pub(crate) fn open_shell(
+    pub fn open_shell(
         &self,
         columns: u32,
         rows: u32,
@@ -602,10 +602,7 @@ impl Connection {
         self.start(Program::Shell { columns, rows })
     }
 
-    pub(crate) fn exec(
-        &self,
-        command: Vec<u8>,
-    ) -> impl Future<Output = Result<Channel>> + Send + 'static {
+    pub fn exec(&self, command: Vec<u8>) -> impl Future<Output = Result<Channel>> + Send + 'static {
         self.start(Program::Command(command))
     }
 
@@ -626,7 +623,7 @@ impl Connection {
     }
 
     /// Says goodbye and closes. If the network is stuck, the socket closes after a moment anyway.
-    pub(crate) fn close(&self) {
+    pub fn close(&self) {
         let inner = self.0.clone();
         if inner.status.closing.swap(true, Ordering::SeqCst) || !inner.status.is_open() {
             return;
@@ -736,7 +733,7 @@ enum Input {
 
 /// What reading a channel gives.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Output {
+pub enum Output {
     /// What the program wrote. stdout and stderr come interleaved.
     Bytes(Bytes),
     /// The channel is closed.
@@ -748,7 +745,7 @@ pub(crate) enum Output {
 }
 
 /// One shell or command. Dropping it closes it.
-pub(crate) struct Channel {
+pub struct Channel {
     input: mpsc::UnboundedSender<Input>,
     closed: Arc<watch::Sender<bool>>,
     reader: tokio::sync::Mutex<Reader>,
@@ -781,33 +778,33 @@ impl Channel {
         }
     }
 
-    pub(crate) fn is_active(&self) -> bool {
+    pub fn is_active(&self) -> bool {
         !*self.closed.borrow()
             && self.status.is_open()
             && !self.status.closing.load(Ordering::SeqCst)
     }
 
     #[cfg(test)]
-    pub(crate) fn has_writer(&self) -> bool {
+    pub fn has_writer(&self) -> bool {
         !self.input.is_closed()
     }
 
     /// Queues bytes for the program's stdin. They leave in order, as fast as the server takes them.
-    pub(crate) fn write(&self, bytes: Bytes) {
+    pub fn write(&self, bytes: Bytes) {
         let _ = self.input.send(Input::Bytes(bytes));
     }
 
-    pub(crate) fn resize(&self, columns: u32, rows: u32) {
+    pub fn resize(&self, columns: u32, rows: u32) {
         let _ = self.input.send(Input::Resize { columns, rows });
     }
 
     /// Closes the channel. Reading it ends at once; the server may take longer to stop the program.
-    pub(crate) fn close(&self) {
+    pub fn close(&self) {
         close_channel(&self.closed, &self.input);
     }
 
     /// Waits for the next output. The server can only send as much as is read here.
-    pub(crate) async fn read(&self) -> Output {
+    pub async fn read(&self) -> Output {
         let mut reader = self.reader.lock().await;
         let output = reader.next(self.closed.subscribe(), &self.status).await;
         if matches!(output, Output::Closed { .. }) {

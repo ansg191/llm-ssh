@@ -112,27 +112,27 @@ fn broken() -> io::Error {
 }
 
 /// Swift's socket as an async stream.
-pub(crate) struct SwiftStream(Arc<Shared>);
+pub struct SwiftStream(Arc<Shared>);
 
 /// Closes the socket from outside the stream, which russh owns once the handshake starts.
 #[derive(Clone)]
-pub(crate) struct Closer(Arc<Shared>);
+pub struct Closer(Arc<Shared>);
 
 impl SwiftStream {
-    pub(crate) fn new(transport: TernTransport) -> Self {
+    pub fn new(transport: TernTransport) -> Self {
         Self(Arc::new(Shared {
             foreign: Foreign(transport),
             state: Mutex::default(),
         }))
     }
 
-    pub(crate) fn closer(&self) -> Closer {
+    pub fn closer(&self) -> Closer {
         Closer(self.0.clone())
     }
 }
 
 impl Closer {
-    pub(crate) fn close(&self) {
+    pub fn close(&self) {
         self.0.close();
     }
 }
@@ -231,7 +231,7 @@ impl AsyncWrite for SwiftStream {
 }
 
 impl TernReceiveReply {
-    pub(crate) fn finish(self, data: &[u8], status: TernIoStatus) {
+    pub fn finish(self, data: &[u8], status: TernIoStatus) {
         let reader = {
             let mut state = self.0.state();
             state.receiving = false;
@@ -248,7 +248,7 @@ impl TernReceiveReply {
 }
 
 impl TernSendReply {
-    pub(crate) fn finish(self, status: TernIoStatus) {
+    pub fn finish(self, status: TernIoStatus) {
         let (reader, writer) = {
             let mut state = self.0.state();
             state.sending = false;

@@ -10,6 +10,10 @@ sys_includes = ["stdbool.h", "stddef.h", "stdint.h"]
 documentation = true
 documentation_style = "cxx"
 
+[export]
+# Public within the crate only. cbindgen exports every public constant, also from a private module.
+exclude = ["WINDOW_SIZE"]
+
 [enum]
 prefix_with_name = true
 
