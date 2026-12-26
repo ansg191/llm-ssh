@@ -26,14 +26,27 @@ pub type BoxFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
 #[repr(C)]
 #[derive(Debug)]
 pub struct TernWaker {
-    /// What `wake` works on. Rust can keep it for longer than the task.
+    /// What the functions work on. Rust can keep it for longer than the task.
     pub object: TernObject,
+    /// The functions. The table must stay valid and unchanged for good.
+    pub vtable: &'static TernWakerVTable,
+}
+
+/// The functions of a [`TernWaker`].
+#[repr(C)]
+#[derive(Debug)]
+pub struct TernWakerVTable {
     /// Asks for another poll. Called from any thread, any number of times, also while the task is
     /// being polled and after it finished.
     ///
     /// # Arguments
     /// - `ctx`: from `object`.
     pub wake: extern "C" fn(ctx: NonNull<c_void>),
+    /// Gives the object back. Called exactly once, from any thread, after every `wake` has returned.
+    ///
+    /// # Arguments
+    /// - `ctx`: from `object`.
+    pub release: extern "C" fn(ctx: NonNull<c_void>),
 }
 
 /// Runs a task in the background. Called from any thread, also while another task is being polled, so
@@ -57,7 +70,13 @@ impl Wake for TernWaker {
     }
 
     fn wake_by_ref(self: &Arc<Self>) {
-        (self.wake)(self.object.ctx());
+        (self.vtable.wake)(self.object.ctx());
+    }
+}
+
+impl Drop for TernWaker {
+    fn drop(&mut self) {
+        (self.vtable.release)(self.object.ctx());
     }
 }
 
@@ -170,7 +189,10 @@ mod tests {
         }
         TernWaker {
             object: TernObject::retaining(wakes),
-            wake,
+            vtable: &TernWakerVTable {
+                wake,
+                release: TernObject::release::<AtomicUsize>,
+            },
         }
     }
 

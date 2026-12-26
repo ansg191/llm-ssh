@@ -28,5 +28,7 @@ mod transport;
 pub use error::TernErrorCode;
 pub use keys::TernKeyKind;
 pub use object::TernObject;
-pub use task::{TernSpawn, TernTask, TernWaker};
-pub use transport::{TernIoStatus, TernReceiveReply, TernSendReply, TernTransport};
+pub use task::{TernSpawn, TernTask, TernWaker, TernWakerVTable};
+pub use transport::{
+    TernIoStatus, TernReceiveReply, TernSendReply, TernTransport, TernTransportVTable,
+};

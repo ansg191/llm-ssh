@@ -86,13 +86,15 @@ nonisolated private final class ExternalSigner: Sendable {
     }
 
     func makeTernSigner() -> TernSigner {
-        TernSigner(
-            object: TernObject(retaining: self),
-            sign: { ctx, message, reply in
-                Unmanaged<ExternalSigner>.fromOpaque(ctx!).takeUnretainedValue().answer(reply, to: message.copy)
-            }
-        )
+        TernSigner(object: TernObject(retaining: self), vtable: Self.vtable.pointer)
     }
+
+    private static let vtable = Slot(TernSignerVTable(
+        sign: { ctx, message, reply in
+            Unmanaged<ExternalSigner>.fromOpaque(ctx!).takeUnretainedValue().answer(reply, to: message.copy)
+        },
+        release: { TernObject.release($0) }
+    ))
 }
 
 extension KeyKind {

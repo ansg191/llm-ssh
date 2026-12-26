@@ -11,7 +11,8 @@
 //! - What an output pointer pointed to before is overwritten, not freed.
 //! - A function borrows the keys, connections and channels it gets. A task keeps what it needs, so
 //!   they may be freed before it.
-//! - A `TernObject` belongs to Rust from the call that passes it, until Rust calls its `release`.
+//! - A `TernObject` belongs to Rust from the call that passes it, until Rust calls the `release` in
+//!   the table next to it. The table itself has to stay valid and unchanged for good.
 //! - A reply is answered exactly once, from any thread, and is gone afterwards.
 
 use std::ffi::c_void;
@@ -254,7 +255,7 @@ pub extern "C" fn tern_runtime_install(spawn: TernSpawn) {
 ///
 /// # Safety
 /// `task` must point to a live task. Nobody else may use it during the call. `waker` must keep the
-/// promises of [`TernWaker`] and [`TernObject`].
+/// promises of [`TernWaker`], its table and [`TernObject`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tern_task_set_waker(mut task: NonNull<TernTask>, waker: TernWaker) {
     // SAFETY: the caller passes a live task that nobody else is using.
@@ -346,8 +347,16 @@ impl From<SigningKey> for TernKey {
 #[repr(C)]
 #[derive(Debug)]
 pub struct TernSigner {
-    /// What `sign` works on. It can be released while a reply still waits for its answer.
+    /// What the functions work on.
     pub object: TernObject,
+    /// The functions. The table must stay valid and unchanged for good.
+    pub vtable: &'static TernSignerVTable,
+}
+
+/// The functions of a [`TernSigner`].
+#[repr(C)]
+#[derive(Debug)]
+pub struct TernSignerVTable {
     /// Signs a message, then answers with `tern_sign_finish`. Called from any thread. It must not
     /// block, but the answer may take as long as a Face ID prompt.
     ///
@@ -357,6 +366,18 @@ pub struct TernSigner {
     /// - `reply`: where the answer goes. It has to be answered exactly once.
     pub sign:
         extern "C" fn(ctx: NonNull<c_void>, message: TernSlice, reply: NonNull<TernSignReply>),
+    /// Gives the object back. Called exactly once, from any thread, after every `sign` has returned.
+    /// A reply can still be waiting for its answer.
+    ///
+    /// # Arguments
+    /// - `ctx`: from `object`.
+    pub release: extern "C" fn(ctx: NonNull<c_void>),
+}
+
+impl Drop for TernSigner {
+    fn drop(&mut self) {
+        (self.vtable.release)(self.object.ctx());
+    }
 }
 
 /// One outstanding signature.
@@ -491,7 +512,7 @@ pub unsafe extern "C" fn tern_key_parse(
 ///
 /// # Safety
 /// `public_blob` must be readable, and not change, during the call. `signer` must keep the promises
-/// of [`TernSigner`] and [`TernObject`]. `error` must be NULL or valid for writes.
+/// of [`TernSigner`], its table and [`TernObject`]. `error` must be NULL or valid for writes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tern_key_external(
     public_blob: TernSlice,
@@ -501,7 +522,7 @@ pub unsafe extern "C" fn tern_key_external(
     let sign = move |message: Vec<u8>| -> keys::Signing {
         let (sender, answer) = oneshot::channel();
         let reply = Box::into_non_null(Box::new(TernSignReply(sender)));
-        (signer.sign)(signer.object.ctx(), TernSlice::new(&message), reply);
+        (signer.vtable.sign)(signer.object.ctx(), TernSlice::new(&message), reply);
         Box::pin(async move { answer.await.ok().flatten() })
     };
     // SAFETY: `public_blob` is valid during this call and `error` for writes.
@@ -644,8 +665,16 @@ pub unsafe extern "C" fn tern_key_policy_violation(public_blob: TernSlice) -> Te
 #[repr(C)]
 #[derive(Debug)]
 pub struct TernHostKeyCheck {
-    /// What `check` works on. It can be released while a reply still waits for its answer.
+    /// What the functions work on.
     pub object: TernObject,
+    /// The functions. The table must stay valid and unchanged for good.
+    pub vtable: &'static TernHostKeyCheckVTable,
+}
+
+/// The functions of a [`TernHostKeyCheck`].
+#[repr(C)]
+#[derive(Debug)]
+pub struct TernHostKeyCheckVTable {
     /// Looks at the server's host key, then answers with `tern_host_key_finish`. Called from any
     /// thread. It must not block, but the answer may take as long as a person needs. The signature
     /// that proves the server owns the key has been checked.
@@ -663,6 +692,18 @@ pub struct TernHostKeyCheck {
         blob: TernSlice,
         reply: NonNull<TernHostKeyReply>,
     ),
+    /// Gives the object back. Called exactly once, from any thread, after `check` has returned. The
+    /// reply can still be waiting for its answer.
+    ///
+    /// # Arguments
+    /// - `ctx`: from `object`.
+    pub release: extern "C" fn(ctx: NonNull<c_void>),
+}
+
+impl Drop for TernHostKeyCheck {
+    fn drop(&mut self) {
+        (self.vtable.release)(self.object.ctx());
+    }
 }
 
 /// One outstanding decision about a host key.
@@ -724,8 +765,8 @@ pub struct TernConnection(Connection);
 /// # Safety
 /// In `options`, `username` must be readable, and not change, during the call, and `key` must point to
 /// a live key. `transport` and `host_key_check` must keep the promises of [`TernTransport`],
-/// [`TernHostKeyCheck`] and [`TernObject`]. `out` and `error` must each be NULL or valid for writes
-/// from any thread until the task has finished or is freed.
+/// [`TernHostKeyCheck`], their tables and [`TernObject`]. `out` and `error` must each be NULL or valid
+/// for writes from any thread until the task has finished or is freed.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tern_connect(
     options: TernConnectOptions,
@@ -750,7 +791,7 @@ pub unsafe extern "C" fn tern_connect(
     let ask = move |host_key: HostKey| -> std::pin::Pin<Box<dyn Future<Output = bool> + Send>> {
         let (sender, answer) = oneshot::channel();
         let reply = Box::into_non_null(Box::new(TernHostKeyReply(sender)));
-        (check.check)(
+        (check.vtable.check)(
             check.object.ctx(),
             TernSlice::new(host_key.algorithm.as_bytes()),
             TernSlice::new(&host_key.blob),
@@ -1189,6 +1230,8 @@ mod tests {
     use std::thread::{self, Thread};
 
     use super::*;
+    use crate::task::TernWakerVTable;
+    use crate::transport::TernTransportVTable;
 
     fn text(slice: TernSlice) -> String {
         // SAFETY: the tests only pass slices whose owner is still alive.
@@ -1221,7 +1264,10 @@ mod tests {
         }
         let waker = TernWaker {
             object: TernObject::retaining(&Arc::new(thread::current())),
-            wake,
+            vtable: &TernWakerVTable {
+                wake,
+                release: TernObject::release::<Thread>,
+            },
         };
         // SAFETY: the task is owned here, and freed once.
         unsafe {
@@ -1306,15 +1352,21 @@ mod tests {
             unsafe { tern_host_key_finish(reply, false) };
         }
 
-        /// A key that signs by turning the message around.
-        fn key(self: &Arc<Self>, blob: &[u8]) -> NonNull<TernKey> {
-            let signer = TernSigner {
+        /// Signs by turning the message around.
+        fn signer(self: &Arc<Self>) -> TernSigner {
+            TernSigner {
                 object: TernObject::retaining(self),
-                sign: Self::sign,
-            };
+                vtable: &TernSignerVTable {
+                    sign: Self::sign,
+                    release: TernObject::release::<Self>,
+                },
+            }
+        }
+
+        fn key(self: &Arc<Self>, blob: &[u8]) -> NonNull<TernKey> {
             let mut error = None;
             // SAFETY: all pointers are valid during the call.
-            let key = unsafe { tern_key_external(TernSlice::new(blob), signer, &mut error) };
+            let key = unsafe { tern_key_external(TernSlice::new(blob), self.signer(), &mut error) };
             assert!(error.is_none());
             key.unwrap()
         }
@@ -1412,14 +1464,10 @@ mod tests {
     #[test]
     fn a_refused_external_key_gives_its_signer_back() {
         let swift = Arc::new(Swift::default());
-        let signer = TernSigner {
-            object: TernObject::retaining(&swift),
-            sign: Swift::sign,
-        };
+        let blob = string(b"ssh-rsa");
         let mut error = None;
         // SAFETY: all pointers are valid during the call.
-        let key =
-            unsafe { tern_key_external(TernSlice::new(&string(b"ssh-rsa")), signer, &mut error) };
+        let key = unsafe { tern_key_external(TernSlice::new(&blob), swift.signer(), &mut error) };
         assert!(key.is_none());
         take(error);
         assert_eq!(Arc::strong_count(&swift), 1);
@@ -1437,13 +1485,19 @@ mod tests {
             key: key.as_ptr(),
             transport: TernTransport {
                 object: TernObject::retaining(swift),
-                receive: Swift::receive,
-                send: Swift::send,
-                close: Swift::close,
+                vtable: &TernTransportVTable {
+                    receive: Swift::receive,
+                    send: Swift::send,
+                    close: Swift::close,
+                    release: TernObject::release::<Swift>,
+                },
             },
             host_key_check: TernHostKeyCheck {
                 object: TernObject::retaining(swift),
-                check: Swift::check,
+                vtable: &TernHostKeyCheckVTable {
+                    check: Swift::check,
+                    release: TernObject::release::<Swift>,
+                },
             },
             greeting_timeout_ms: 60_000,
         };

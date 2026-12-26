@@ -344,14 +344,16 @@ nonisolated private final class HostKeyCheck: Sendable {
     }
 
     func makeTernCheck() -> TernHostKeyCheck {
-        TernHostKeyCheck(
-            object: TernObject(retaining: self),
-            check: { ctx, algorithm, blob, reply in
-                Unmanaged<HostKeyCheck>.fromOpaque(ctx!).takeUnretainedValue()
-                    .check(PresentedHostKey(keyType: algorithm.string, blob: blob.copy), reply)
-            }
-        )
+        TernHostKeyCheck(object: TernObject(retaining: self), vtable: Self.vtable.pointer)
     }
+
+    private static let vtable = Slot(TernHostKeyCheckVTable(
+        check: { ctx, algorithm, blob, reply in
+            Unmanaged<HostKeyCheck>.fromOpaque(ctx!).takeUnretainedValue()
+                .check(PresentedHostKey(keyType: algorithm.string, blob: blob.copy), reply)
+        },
+        release: { TernObject.release($0) }
+    ))
 }
 
 /// What a command run with `SSHConnection.exec` produced. stdout and stderr are interleaved.

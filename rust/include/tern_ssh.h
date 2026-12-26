@@ -160,37 +160,40 @@ typedef struct TernSlice {
 /// - `task`: the task to poll until it finishes, and then to free. It belongs to Swift from here on.
 typedef void (*TernSpawn)(struct TernTask *task);
 
-/// A Swift object that Rust holds a reference to. The callbacks next to it get its `ctx`.
+/// A Swift object that Rust holds a reference to. The functions in the table next to it get its `ctx`.
 ///
 /// Rust uses the object from any thread, also from several at once. In Swift, make one with
 /// `TernObject(retaining:)`, which only takes `Sendable` objects.
 typedef struct TernObject {
   /// The object. Rust doesn't look at it.
   void *ctx;
-  /// Gives the reference back. Called exactly once, from any thread, after every callback that
-  /// got `ctx` has returned.
-  ///
-  /// # Arguments
-  /// - `ctx`: the field above.
-  void (*release)(void *ctx);
 } TernObject;
 
-/// How Rust tells Swift that a task can make progress.
-typedef struct TernWaker {
-  /// What `wake` works on. Rust can keep it for longer than the task.
-  struct TernObject object;
+/// The functions of a [`TernWaker`].
+typedef struct TernWakerVTable {
   /// Asks for another poll. Called from any thread, any number of times, also while the task is
   /// being polled and after it finished.
   ///
   /// # Arguments
   /// - `ctx`: from `object`.
   void (*wake)(void *ctx);
+  /// Gives the object back. Called exactly once, from any thread, after every `wake` has returned.
+  ///
+  /// # Arguments
+  /// - `ctx`: from `object`.
+  void (*release)(void *ctx);
+} TernWakerVTable;
+
+/// How Rust tells Swift that a task can make progress.
+typedef struct TernWaker {
+  /// What the functions work on. Rust can keep it for longer than the task.
+  struct TernObject object;
+  /// The functions. The table must stay valid and unchanged for good.
+  const struct TernWakerVTable *vtable;
 } TernWaker;
 
-/// Signs with a key that Rust never sees, such as one in the Secure Enclave.
-typedef struct TernSigner {
-  /// What `sign` works on. It can be released while a reply still waits for its answer.
-  struct TernObject object;
+/// The functions of a [`TernSigner`].
+typedef struct TernSignerVTable {
   /// Signs a message, then answers with `tern_sign_finish`. Called from any thread. It must not
   /// block, but the answer may take as long as a Face ID prompt.
   ///
@@ -199,13 +202,25 @@ typedef struct TernSigner {
   /// - `message`: what to sign. Only valid during the call.
   /// - `reply`: where the answer goes. It has to be answered exactly once.
   void (*sign)(void *ctx, struct TernSlice message, struct TernSignReply *reply);
+  /// Gives the object back. Called exactly once, from any thread, after every `sign` has returned.
+  /// A reply can still be waiting for its answer.
+  ///
+  /// # Arguments
+  /// - `ctx`: from `object`.
+  void (*release)(void *ctx);
+} TernSignerVTable;
+
+/// Signs with a key that Rust never sees, such as one in the Secure Enclave.
+typedef struct TernSigner {
+  /// What the functions work on.
+  struct TernObject object;
+  /// The functions. The table must stay valid and unchanged for good.
+  const struct TernSignerVTable *vtable;
 } TernSigner;
 
-/// A connected socket, as Swift offers it. Every function may be called from any thread, and none
-/// may block or call back into the connection before it returns, except to answer its reply.
-typedef struct TernTransport {
-  /// The socket. Released once every reply was answered, also after it was closed.
-  struct TernObject object;
+/// The functions of a [`TernTransport`]. Each may be called from any thread, and none may block or
+/// call back into the connection before it returns, except to answer its reply.
+typedef struct TernTransportVTable {
   /// Receives at least one byte, then answers with `tern_receive_finish`. The next receive only
   /// comes after the answer.
   ///
@@ -228,12 +243,24 @@ typedef struct TernTransport {
   /// # Arguments
   /// - `ctx`: from `object`.
   void (*close)(void *ctx);
+  /// Gives the socket back. Called exactly once, after `close`, and once every reply was answered
+  /// and every other function has returned.
+  ///
+  /// # Arguments
+  /// - `ctx`: from `object`.
+  void (*release)(void *ctx);
+} TernTransportVTable;
+
+/// A connected socket, as Swift offers it.
+typedef struct TernTransport {
+  /// The socket.
+  struct TernObject object;
+  /// What it can do. The table must stay valid and unchanged for good.
+  const struct TernTransportVTable *vtable;
 } TernTransport;
 
-/// Decides whether to trust a server.
-typedef struct TernHostKeyCheck {
-  /// What `check` works on. It can be released while a reply still waits for its answer.
-  struct TernObject object;
+/// The functions of a [`TernHostKeyCheck`].
+typedef struct TernHostKeyCheckVTable {
   /// Looks at the server's host key, then answers with `tern_host_key_finish`. Called from any
   /// thread. It must not block, but the answer may take as long as a person needs. The signature
   /// that proves the server owns the key has been checked.
@@ -249,6 +276,20 @@ typedef struct TernHostKeyCheck {
                 struct TernSlice algorithm,
                 struct TernSlice blob,
                 struct TernHostKeyReply *reply);
+  /// Gives the object back. Called exactly once, from any thread, after `check` has returned. The
+  /// reply can still be waiting for its answer.
+  ///
+  /// # Arguments
+  /// - `ctx`: from `object`.
+  void (*release)(void *ctx);
+} TernHostKeyCheckVTable;
+
+/// Decides whether to trust a server.
+typedef struct TernHostKeyCheck {
+  /// What the functions work on.
+  struct TernObject object;
+  /// The functions. The table must stay valid and unchanged for good.
+  const struct TernHostKeyCheckVTable *vtable;
 } TernHostKeyCheck;
 
 /// Where to sign in, and how.
@@ -342,7 +383,7 @@ void tern_runtime_install(TernSpawn spawn);
 ///
 /// # Safety
 /// `task` must point to a live task. Nobody else may use it during the call. `waker` must keep the
-/// promises of [`TernWaker`] and [`TernObject`].
+/// promises of [`TernWaker`], its table and [`TernObject`].
 void tern_task_set_waker(struct TernTask *task, struct TernWaker waker);
 
 /// Runs the task until it has to wait.
@@ -486,7 +527,7 @@ struct TernKey *tern_key_parse(struct TernSlice text,
 ///
 /// # Safety
 /// `public_blob` must be readable, and not change, during the call. `signer` must keep the promises
-/// of [`TernSigner`] and [`TernObject`]. `error` must be NULL or valid for writes.
+/// of [`TernSigner`], its table and [`TernObject`]. `error` must be NULL or valid for writes.
 struct TernKey *tern_key_external(struct TernSlice public_blob,
                                   struct TernSigner signer,
                                   struct TernError **error);
@@ -608,8 +649,8 @@ void tern_host_key_finish(struct TernHostKeyReply *reply, bool trusted);
 /// # Safety
 /// In `options`, `username` must be readable, and not change, during the call, and `key` must point to
 /// a live key. `transport` and `host_key_check` must keep the promises of [`TernTransport`],
-/// [`TernHostKeyCheck`] and [`TernObject`]. `out` and `error` must each be NULL or valid for writes
-/// from any thread until the task has finished or is freed.
+/// [`TernHostKeyCheck`], their tables and [`TernObject`]. `out` and `error` must each be NULL or valid
+/// for writes from any thread until the task has finished or is freed.
 struct TernTask *tern_connect(struct TernConnectOptions options,
                               struct TernConnection **out,
                               struct TernError **error);

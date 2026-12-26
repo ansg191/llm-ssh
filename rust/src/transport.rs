@@ -38,13 +38,21 @@ const RECEIVE_SIZE: usize = 64 * 1024;
 /// The most bytes handed over in one send.
 const SEND_SIZE: usize = 256 * 1024;
 
-/// A connected socket, as Swift offers it. Every function may be called from any thread, and none
-/// may block or call back into the connection before it returns, except to answer its reply.
+/// A connected socket, as Swift offers it.
 #[repr(C)]
 #[derive(Debug)]
 pub struct TernTransport {
-    /// The socket. Released once every reply was answered, also after it was closed.
+    /// The socket.
     pub object: TernObject,
+    /// What it can do. The table must stay valid and unchanged for good.
+    pub vtable: &'static TernTransportVTable,
+}
+
+/// The functions of a [`TernTransport`]. Each may be called from any thread, and none may block or
+/// call back into the connection before it returns, except to answer its reply.
+#[repr(C)]
+#[derive(Debug)]
+pub struct TernTransportVTable {
     /// Receives at least one byte, then answers with `tern_receive_finish`. The next receive only
     /// comes after the answer.
     ///
@@ -72,6 +80,18 @@ pub struct TernTransport {
     /// # Arguments
     /// - `ctx`: from `object`.
     pub close: extern "C" fn(ctx: NonNull<c_void>),
+    /// Gives the socket back. Called exactly once, after `close`, and once every reply was answered
+    /// and every other function has returned.
+    ///
+    /// # Arguments
+    /// - `ctx`: from `object`.
+    pub release: extern "C" fn(ctx: NonNull<c_void>),
+}
+
+impl Drop for TernTransport {
+    fn drop(&mut self) {
+        (self.vtable.release)(self.object.ctx());
+    }
 }
 
 /// How a receive or a send went.
@@ -135,7 +155,7 @@ impl Shared {
             (first, state.reader.take(), state.writer.take())
         };
         if first {
-            (self.transport.close)(self.transport.object.ctx());
+            (self.transport.vtable.close)(self.transport.object.ctx());
         }
         for waker in [reader, writer].into_iter().flatten() {
             waker.wake();
@@ -208,7 +228,7 @@ impl AsyncRead for SwiftStream {
         }
         // Outside the lock: Swift may answer before this returns.
         let reply = Box::into_non_null(Box::new(TernReceiveReply(shared.clone())));
-        (shared.transport.receive)(shared.transport.object.ctx(), RECEIVE_SIZE, reply);
+        (shared.transport.vtable.receive)(shared.transport.object.ctx(), RECEIVE_SIZE, reply);
         Poll::Pending
     }
 }
@@ -239,7 +259,7 @@ impl AsyncWrite for SwiftStream {
             state.flags.insert(Flags::SENDING);
         }
         let reply = Box::into_non_null(Box::new(TernSendReply(shared.clone())));
-        (shared.transport.send)(
+        (shared.transport.vtable.send)(
             shared.transport.object.ctx(),
             data.as_ptr(),
             data.len(),
@@ -350,9 +370,12 @@ mod tests {
         let sent = Arc::new(Sent::default());
         let mut stream = SwiftStream::new(TernTransport {
             object: TernObject::retaining(&sent),
-            receive: ignore_receive,
-            send,
-            close: ignore,
+            vtable: &TernTransportVTable {
+                receive: ignore_receive,
+                send,
+                close: ignore,
+                release: TernObject::release::<Sent>,
+            },
         });
         let data: Vec<u8> = (0..SEND_SIZE * 2 + 1000).map(|i| (i % 251) as u8).collect();
         // Without Tokio's I/O, which Miri can't run on macOS.

@@ -39,7 +39,8 @@ nonisolated enum RustRuntime {
     }
 }
 
-/// Memory at a fixed address, for Rust to write a result to.
+/// Memory at a fixed address, for Rust to write a result to. In a `static let` it is never freed, so
+/// that's also where the tables of functions for Rust are.
 nonisolated final class Slot<Value>: @unchecked Sendable {
     let pointer = UnsafeMutablePointer<Value>.allocate(capacity: 1)
 
@@ -144,24 +145,28 @@ nonisolated final class WakeSignal: Sendable {
 
     /// A waker that owns a reference to this signal, until Rust gives it back.
     func makeWaker() -> TernWaker {
-        TernWaker(
-            object: TernObject(retaining: self),
-            wake: { Unmanaged<WakeSignal>.fromOpaque($0!).takeUnretainedValue().wake() }
-        )
+        TernWaker(object: TernObject(retaining: self), vtable: Self.vtable.pointer)
     }
+
+    private static let vtable = Slot(TernWakerVTable(
+        wake: { Unmanaged<WakeSignal>.fromOpaque($0!).takeUnretainedValue().wake() },
+        release: { TernObject.release($0) }
+    ))
 }
 
 // MARK: - Objects
 
 extension TernObject {
-    /// Lends Rust an object until Rust releases it. Rust's callbacks get it from any thread, also from
-    /// several at once, so it has to be `Sendable`. Don't make a `TernObject` any other way: this is
-    /// where the compiler checks that.
+    /// Lends Rust an object until Rust calls `release`, which has to be in the table that goes with it.
+    /// Rust's callbacks get the object from any thread, also from several at once, so it has to be
+    /// `Sendable`. Don't make a `TernObject` any other way: this is where the compiler checks that.
     nonisolated init<Object: AnyObject & Sendable>(retaining object: Object) {
-        self.init(
-            ctx: Unmanaged.passRetained(object).toOpaque(),
-            release: { Unmanaged<AnyObject>.fromOpaque($0!).release() }
-        )
+        self.init(ctx: Unmanaged.passRetained(object).toOpaque())
+    }
+
+    /// Takes the object back, whatever its class.
+    nonisolated static func release(_ ctx: UnsafeMutableRawPointer?) {
+        Unmanaged<AnyObject>.fromOpaque(ctx!).release()
     }
 }
 
