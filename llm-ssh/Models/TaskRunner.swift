@@ -470,7 +470,7 @@ final class TaskRunner {
 // MARK: - Tools
 
 /// Lets tools, which run off the main actor, reach the runner without keeping it alive.
-nonisolated final class TaskBridge: @unchecked Sendable {
+nonisolated final class TaskBridge: Sendable {
     @MainActor private weak var runner: TaskRunner?
 
     @MainActor init(_ runner: TaskRunner) {

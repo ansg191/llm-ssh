@@ -59,10 +59,10 @@ nonisolated enum RustRuntime {
 
 /// Owns a Rust future. It can't be copied, so it is freed exactly once, whichever way it goes.
 ///
-/// `Sendable` because Rust only makes tasks from futures that are `Send`, and because there is no
-/// second copy that another thread could poll at the same time.
-@safe nonisolated struct RustTask: ~Copyable, @unchecked Sendable {
-    private let raw: OpaquePointer
+/// `Sendable` because Rust only makes tasks from futures that are `Send`, and because every method is
+/// `consuming`: whoever polls it owns it, so no other thread can poll it at the same time.
+@safe nonisolated struct RustTask: ~Copyable, Sendable {
+    nonisolated(unsafe) private let raw: OpaquePointer
 
     /// Unsafe, because the compiler can't check it: `raw` must be a `TernTask` that nobody else uses.
     @unsafe init(_ raw: OpaquePointer) { unsafe self.raw = raw }
@@ -181,10 +181,11 @@ extension TernObject {
 ///
 /// `Sendable` because nothing can change the table any more, and functions that capture nothing may be
 /// called from any thread.
-@safe nonisolated struct VTable<Functions: BitwiseCopyable>: @unchecked Sendable {
-    let pointer: UnsafePointer<Functions>
+@safe nonisolated struct VTable<Functions: BitwiseCopyable>: Sendable {
+    nonisolated(unsafe) let pointer: UnsafePointer<Functions>
 
-    /// Unsafe, because the compiler can't check it: `functions` must hold nothing but C functions.
+    /// Unsafe, because the compiler can't check it: `functions` must hold nothing but C functions, and
+    /// none may be missing. Swift would let a nil through, but Rust calls them without a check.
     @unsafe init(_ functions: Functions) {
         let memory = UnsafeMutablePointer<Functions>.allocate(capacity: 1)
         unsafe memory.initialize(to: functions)
@@ -234,6 +235,33 @@ nonisolated struct RustError: Error, Equatable {
     var detail: String { unsafe tern_error_detail(raw).string }
 }
 
+/// Owns a connection, a channel or a key from Rust. It can't be copied, so it is freed exactly once.
+///
+/// `Sendable` because any thread may use these three, also several at once. The end of rust/src/ffi.rs
+/// has Rust's compiler check that.
+@safe nonisolated struct RustHandle: ~Copyable, Sendable {
+    nonisolated(unsafe) private let raw: OpaquePointer
+    private let free: @convention(c) (OpaquePointer?) -> Void
+
+    /// Unsafe, because the compiler can't check it: `raw` must be something that nobody else frees, and
+    /// `free` the function for its type.
+    @unsafe init(owning raw: OpaquePointer, freedBy free: @convention(c) (OpaquePointer?) -> Void) {
+        unsafe self.raw = raw
+        unsafe self.free = free
+    }
+
+    deinit { unsafe free(raw) }
+
+    /// Lends the pointer to `body`, which must not keep it.
+    ///
+    /// There is no other way to the pointer, because of the optimizer: it lets go of an object after
+    /// its last use, and that is where the pointer is read, not where the C function returns. With
+    /// nobody else holding the object, the function would be left with freed memory.
+    func use<Result>(_ body: (OpaquePointer) throws -> Result) rethrows -> Result {
+        try withExtendedLifetime(self) { try unsafe body(raw) }
+    }
+}
+
 extension TernSlice {
     /// A copy of the bytes.
     nonisolated var copy: Data { unsafe data.map { unsafe Data(bytes: $0, count: Int(len)) } ?? Data() }
@@ -241,7 +269,8 @@ extension TernSlice {
 }
 
 extension TernBuffer {
-    /// Copies the bytes out, then wipes and frees Rust's.
+    /// Copies the bytes out, then wipes and frees Rust's. Call this once: `consuming` doesn't stop anyone
+    /// from copying a C struct first. `copy` must not keep the bytes it gets.
     nonisolated consuming func take<Copy>(_ copy: (UnsafeBufferPointer<UInt8>) -> Copy) -> Copy {
         defer { unsafe tern_buffer_free(self) }
         return unsafe copy(UnsafeBufferPointer(start: data, count: Int(len)))

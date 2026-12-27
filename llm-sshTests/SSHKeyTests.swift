@@ -223,6 +223,20 @@ struct StoredKeyTests {
         #expect(loaded.bits == key.bits)
     }
 
+    @Test func givesTheSignerBackWithTheKey() throws {
+        final class Witness: Sendable {}
+        weak var heldByTheSigner: Witness?
+        do {
+            let witness = Witness()
+            heldByTheSigner = witness
+            let blob = SSHKeyFormat.mldsaPublicBlob(level: .mldsa65, raw: try MLDSA65.PrivateKey().publicKey.rawRepresentation)
+            let key = try SigningKey.external(publicBlob: blob) { message in withExtendedLifetime(witness) { message } }
+            #expect(key.kind == .secureEnclaveMLDSA65)
+            #expect(heldByTheSigner != nil)
+        }
+        #expect(heldByTheSigner == nil)
+    }
+
     @Test func refusesDamagedKeys() {
         #expect(throws: KeyImportError.corrupt) { try SigningKey.load(.ecdsaP384, secret: Data(count: 48)) }
         #expect(throws: KeyImportError.corrupt) { try SigningKey.load(.rsa, secret: Data([1, 2, 3])) }

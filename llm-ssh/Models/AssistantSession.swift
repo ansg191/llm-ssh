@@ -550,7 +550,7 @@ enum AssistantError: LocalizedError {
 // MARK: - Tools
 
 /// Lets tools, which run off the main actor, reach the assistant without keeping it alive.
-nonisolated final class AssistantBridge: @unchecked Sendable {
+nonisolated final class AssistantBridge: Sendable {
     @MainActor private weak var assistant: AssistantSession?
 
     @MainActor init(_ assistant: AssistantSession) {

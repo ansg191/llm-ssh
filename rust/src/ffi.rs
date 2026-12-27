@@ -1221,8 +1221,8 @@ pub unsafe extern "C" fn tern_channel_free(channel: Option<NonNull<TernChannel>>
     }
 }
 
-// Swift passes these between threads as `@unchecked Sendable` or `nonisolated(unsafe)`. Its compiler
-// takes that on trust, so this one checks it.
+// Swift passes these between threads as `nonisolated(unsafe)`. Its compiler takes that on trust, so this
+// one checks it.
 const _: () = {
     const fn used_by_many_threads<T: Send + Sync>() {}
     const fn used_by_one_thread_at_a_time<T: Send>() {}

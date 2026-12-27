@@ -4,9 +4,8 @@ import TernSSH
 
 /// A private key to sign in with. Rust holds software keys and signs with them; for a Secure Enclave
 /// key it calls back here.
-@safe nonisolated final class SigningKey: @unchecked Sendable {
-    /// Valid as long as this object is. Rust's key never changes, so any thread may use it.
-    let raw: OpaquePointer
+nonisolated final class SigningKey: Sendable {
+    let handle: RustHandle
     let kind: KeyKind
     /// The size of the curve or the RSA modulus. 0 for ML-DSA.
     let bits: Int
@@ -15,14 +14,13 @@ import TernSSH
     private let signer: ExternalSigner?
 
     private init(raw: OpaquePointer, signer: ExternalSigner? = nil) {
-        unsafe self.raw = raw
-        kind = KeyKind(unsafe tern_key_kind(raw))
-        bits = Int(unsafe tern_key_bits(raw))
-        publicBlob = unsafe tern_key_public_blob(raw).copy
+        let handle = unsafe RustHandle(owning: raw, freedBy: tern_key_free)
+        kind = KeyKind(unsafe handle.use { unsafe tern_key_kind($0) })
+        bits = Int(unsafe handle.use { unsafe tern_key_bits($0) })
+        publicBlob = unsafe handle.use { unsafe tern_key_public_blob($0).copy }
+        self.handle = handle
         self.signer = signer
     }
-
-    deinit { unsafe tern_key_free(raw) }
 
     /// Makes a new software key. RSA can take seconds, so call this off the main actor.
     static func generate(_ kind: KeyKind, bits: Int) throws -> SigningKey {
@@ -52,7 +50,7 @@ import TernSSH
     }
 
     /// What to store in the Keychain so that `load` can bring a software key back.
-    var secret: Data { unsafe tern_key_secret(raw).take(Data.init(buffer:)) }
+    var secret: Data { unsafe handle.use { unsafe tern_key_secret($0).take(Data.init(buffer:)) } }
 
     /// Why an external key couldn't sign, such as a cancelled Face ID prompt.
     var signingFailure: (any Error)? { signer?.failure.withLock { $0 } }

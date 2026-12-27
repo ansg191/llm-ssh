@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import Network
 import SwiftData
+import Synchronization
 import Testing
 @testable import llm_ssh
 
@@ -54,11 +55,10 @@ nonisolated enum TestServer {
 }
 
 /// Collects values handed to a @Sendable closure.
-nonisolated private final class Box<Value>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var stored: [Value] = []
-    func append(_ value: Value) { lock.withLock { stored.append(value) } }
-    var values: [Value] { lock.withLock { stored } }
+nonisolated private final class Box<Value: Sendable>: Sendable {
+    private let stored = Mutex<[Value]>([])
+    func append(_ value: Value) { stored.withLock { $0.append(value) } }
+    var values: [Value] { stored.withLock { $0 } }
 }
 
 @Suite("SSH against the test server", .serialized,
@@ -178,6 +178,27 @@ struct SSHIntegrationTests {
         #expect(!connection.isActive)
         #expect(await !connection.ping())
         await #expect(throws: SSHClientError.connectionClosed) { _ = try await connection.exec("true") }
+    }
+
+    /// Rust holds on to Swift's objects while it needs them, and has to let go of every one.
+    @Test func givesSwiftsObjectsBack() async throws {
+        final class Witness: Sendable {}
+        weak var heldByTheHostKeyCheck: Witness?
+        weak var transport: NetworkTransport?
+        do {
+            let witness = Witness()
+            heldByTheHostKeyCheck = witness
+            let connection = try await TestServer.connect { _ in withExtendedLifetime(witness) {} }
+            transport = Mirror(reflecting: connection).descendant("transport") as? NetworkTransport
+            #expect(transport != nil)
+            #expect(try await connection.exec("true").exitStatus == 0)
+        }
+        // Freeing the connection says goodbye first, which takes a moment.
+        for _ in 0..<100 where heldByTheHostKeyCheck != nil || transport != nil {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(heldByTheHostKeyCheck == nil)
+        #expect(transport == nil)
     }
 
     /// Several checks can overlap: the app comes back to the foreground just as the network does.
