@@ -158,7 +158,8 @@ jobs:
     name: Unit and integration tests
     needs: build
     runs-on: xcode-27
-    timeout-minutes: 20
+    # Well over what the steps may take: a job that runs into this limit loses its log and results.
+    timeout-minutes: 35
     env:
       # macOS runners have no Docker, so the integration tests sign in to the runner's own sshd
       # (see scripts/test.sh).
@@ -188,13 +189,26 @@ jobs:
           xcrun simctl bootstatus "$udid" -b
           echo "DESTINATION=id=$udid" >> "$GITHUB_ENV"
 
+      # The load tells a stuck test from a stuck machine if this runs into its limit.
       - name: Test
-        timeout-minutes: 15
-        run: >-
-          scripts/test.sh ios
-          -skip-testing:llm-sshUITests
-          -collect-test-diagnostics never
-          -resultBundlePath build/UnitTests.xcresult
+        timeout-minutes: 12
+        run: |
+          # The first sample of top has no CPU use for each process yet.
+          while date; do
+            top -l 2 -s 1 -n 12 -o cpu -stats pid,command,cpu,rsize,time | tail -n 24
+            sleep 20
+          done > build/load.txt 2>&1 &
+          recorder=$!
+          trap 'kill "$recorder"' EXIT
+          scripts/test.sh ios \
+            -skip-testing:llm-sshUITests \
+            -collect-test-diagnostics never \
+            -resultBundlePath build/UnitTests.xcresult
+
+      - name: Show the load during the tests
+        if: failure()
+        timeout-minutes: 2
+        run: cat build/load.txt
 
       - name: Upload test results
         if: failure()
