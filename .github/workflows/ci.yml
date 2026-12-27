@@ -19,6 +19,8 @@ env:
   SIMULATOR: iPhone 18 Pro
   SIMULATOR_OS: "27.0"
   DESTINATION: platform=iOS Simulator,name=iPhone 18 Pro,OS=27.0
+  # For Miri, and for the options in rust/rustfmt.toml that only nightly has.
+  RUST_NIGHTLY: nightly-2026-11-25
 
 jobs:
   rust:
@@ -44,7 +46,9 @@ jobs:
           workspaces: rust
 
       - name: Format
-        run: cargo fmt --check
+        run: |
+          rustup toolchain install "$RUST_NIGHTLY" --profile minimal --component rustfmt
+          cargo "+$RUST_NIGHTLY" fmt --check
 
       - name: Clippy
         run: |
@@ -64,8 +68,6 @@ jobs:
       run:
         working-directory: rust
     env:
-      # Miri only comes with nightly. This also overrides rust-toolchain.toml.
-      RUSTUP_TOOLCHAIN: nightly-2026-11-25
       # The thread behind Tokio's clock never ends, which Miri would call a leak.
       MIRIFLAGS: -Zmiri-ignore-leaks
     steps:
@@ -74,7 +76,10 @@ jobs:
           persist-credentials: false
 
       - name: Install Miri
-        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component miri,rust-src
+        run: |
+          rustup toolchain install "$RUST_NIGHTLY" --profile minimal --component miri,rust-src
+          # Overrides rust-toolchain.toml from the next step on.
+          echo "RUSTUP_TOOLCHAIN=$RUST_NIGHTLY" >> "$GITHUB_ENV"
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2.9.3

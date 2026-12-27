@@ -8,14 +8,14 @@ use russh::client::Config;
 use russh::keys::{Algorithm, EcdsaCurve, HashAlg};
 use russh::{AlgorithmKind, Limits, Preferred, SshId, cipher, compression, kex, mac};
 
-use crate::error::{Error, TernErrorCode, printable};
+use crate::error::{self, Error, TernErrorCode};
 
 /// Key exchanges, best first. Under RFC 4253 §7.1 the first one that the server also has wins.
 ///
-/// The hybrids protect today's sessions from a quantum computer later. An attacker has to break both
-/// halves, so ML-KEM-768 with X25519 is not a 256-bit elliptic curve exchange in disguise.
+/// The hybrids protect today's sessions from a quantum computer later. An attacker has to break
+/// both halves, so ML-KEM-768 with X25519 is not a 256-bit elliptic curve exchange in disguise.
 /// Without a hybrid, Tern asks for P-384 or P-521 and nothing smaller.
-const KEX: &[kex::Name] = &[
+const KEY_EXCHANGES: &[kex::Name] = &[
     kex::MLKEM1024NISTP384_SHA384,
     kex::MLKEM768X25519_SHA256,
     kex::ECDH_SHA2_NISTP384,
@@ -28,7 +28,7 @@ const KEX: &[kex::Name] = &[
 const MARKERS: &[&str] = &["ext-info-s", "kex-strict-s-v00@openssh.com"];
 
 /// The 256-bit exchanges that Tern turns down, to name the one a server would have used.
-const WEAK_KEX: &[&str] = &[
+const WEAK_KEY_EXCHANGES: &[&str] = &[
     "ecdh-sha2-nistp256",
     "curve25519-sha256",
     "curve25519-sha256@libssh.org",
@@ -71,10 +71,13 @@ const MACS: &[mac::Name] = &[mac::HMAC_SHA512_ETM, mac::HMAC_SHA256_ETM];
 
 /// How much output a server may send before this side has read any of it.
 ///
-/// On a slow link all of it has to arrive before the answer to Ctrl-C can. This much passes in under
-/// half a second at 5 Mbit/s, and still fills most of a 10 Mbit/s link with a round trip of 200 ms.
+/// On a slow link all of it has to arrive before the answer to Ctrl-C can. This much passes in
+/// under half a second at 5 Mbit/s, and still fills most of a 10 Mbit/s link with a round trip of
+/// 200 ms.
 pub const WINDOW_SIZE: u32 = 256 * 1024;
 
+/// How russh talks to every server: with these algorithms and limits.
+#[must_use]
 pub fn client_config() -> Arc<Config> {
     let mut config = Config::default();
     config.client_id = SshId::Standard(Cow::Borrowed(concat!(
@@ -84,7 +87,7 @@ pub fn client_config() -> Arc<Config> {
     // RFC 4253 §9: new session keys after a gigabyte or an hour.
     config.limits = Limits::new(1 << 30, 1 << 30, Duration::from_secs(3600));
     config.preferred = Preferred {
-        kex: Cow::Borrowed(KEX),
+        kex: Cow::Borrowed(KEY_EXCHANGES),
         key: Cow::Borrowed(HOST_KEYS),
         host_key_certificates: Cow::Borrowed(&[]),
         cipher: Cow::Borrowed(CIPHERS),
@@ -109,8 +112,8 @@ where
     let code = match kind {
         AlgorithmKind::Kex => {
             let is_theirs = |weak: &str| theirs.clone().any(|name| name.as_ref() == weak);
-            if let Some(weak) = WEAK_KEX.iter().find(|weak| is_theirs(weak)) {
-                return Error::new(TernErrorCode::WeakKeyExchange, *weak);
+            if let Some(weak) = WEAK_KEY_EXCHANGES.iter().find(|weak| is_theirs(weak)) {
+                return Error::new(TernErrorCode::WeakKeyExchange, (*weak).to_owned());
             }
             TernErrorCode::NoCommonKeyExchange
         }
@@ -130,7 +133,7 @@ where
         }
         offered.push_str(name);
     }
-    Error::new(code, printable(&offered))
+    Error::new(code, error::printable(&offered))
 }
 
 #[cfg(test)]
@@ -139,8 +142,8 @@ mod tests {
 
     #[test]
     fn no_plain_256_bit_key_exchange_is_offered() {
-        for name in KEX {
-            assert!(!WEAK_KEX.contains(&name.as_ref()), "{name:?}");
+        for name in KEY_EXCHANGES {
+            assert!(!WEAK_KEY_EXCHANGES.contains(&name.as_ref()), "{name:?}");
         }
     }
 
@@ -169,7 +172,10 @@ mod tests {
         );
         assert_eq!(
             error,
-            Error::new(TernErrorCode::WeakKeyExchange, "curve25519-sha256")
+            Error::new(
+                TernErrorCode::WeakKeyExchange,
+                "curve25519-sha256".to_owned()
+            )
         );
     }
 
@@ -192,7 +198,7 @@ mod tests {
         let error = no_common_algorithm(&AlgorithmKind::Cipher, ["aes256-ctr"]);
         assert_eq!(
             error,
-            Error::new(TernErrorCode::NoCommonCipher, "aes256-ctr")
+            Error::new(TernErrorCode::NoCommonCipher, "aes256-ctr".to_owned())
         );
     }
 }

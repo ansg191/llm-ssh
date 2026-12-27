@@ -1,16 +1,16 @@
 //! The user's own SSH keys: creating, importing, loading and signing, all on AWS-LC.
 //!
-//! Tern's key policy lives here: ML-DSA, ECDSA P-384 or P-521, or RSA with at least 3072 bits, and no
-//! 256-bit elliptic curves. It covers the keys people sign in with, not the host keys of servers.
+//! Tern's key policy lives here: ML-DSA, ECDSA P-384 or P-521, or RSA with at least 3072 bits, and
+//! no 256-bit elliptic curves. It covers the keys people sign in with, not the host keys of
+//! servers.
 //!
 //! What a software key stores in the Keychain is what Tern has always stored: the raw big-endian
 //! scalar for ECDSA (48 or 66 bytes, CryptoKit's `rawRepresentation`) and PKCS#1 DER for RSA.
 
 use std::fmt;
-use std::future::Future;
 use std::pin::Pin;
 
-use aws_lc_rs::encoding::{AsBigEndian, AsDer, EcPrivateKeyBin, Pkcs8V1Der};
+use aws_lc_rs::encoding::{EcPrivateKeyBin, Pkcs8V1Der};
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::rsa::{KeyPair as RsaKeyPair, KeyPairComponents, KeySize, PublicKeyComponents};
 use aws_lc_rs::signature::{
@@ -18,10 +18,12 @@ use aws_lc_rs::signature::{
     EcdsaSigningAlgorithm, KeyPair as _, RSA_PKCS1_2048_8192_SHA512, RSA_PKCS1_SHA256,
     RSA_PKCS1_SHA512, UnparsedPublicKey,
 };
-use base64ct::{Base64, Encoding};
+use base64ct::Base64;
 use crypto_bigint::{BoxedUint, NonZero};
-use pkcs8::ObjectIdentifier;
+use pkcs1::{RsaPrivateKeyRef, RsaPublicKeyRef};
+use pkcs8::{ObjectIdentifier, PrivateKeyInfoRef};
 use russh::keys::{HashAlg, PublicKey};
+use sec1::EcPrivateKey;
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result, TernErrorCode};
@@ -48,17 +50,17 @@ fn corrupt() -> Error {
 fn crypto() -> Error {
     Error::new(
         TernErrorCode::Internal,
-        "The cryptography library reported a failure",
+        "The cryptography library reported a failure".to_owned(),
     )
 }
 
 /// `what` reads well before "aren't supported".
-fn unsupported(what: impl Into<String>) -> Error {
-    Error::new(TernErrorCode::KeyUnsupported, what)
+fn unsupported(what: &'static str) -> Error {
+    Error::new(TernErrorCode::KeyUnsupported, what.to_owned())
 }
 
-fn disallowed(reason: impl Into<String>) -> Error {
-    Error::new(TernErrorCode::KeyDisallowed, reason)
+fn disallowed(reason: &'static str) -> Error {
+    Error::new(TernErrorCode::KeyDisallowed, reason.to_owned())
 }
 
 fn this_key_type() -> Error {
@@ -103,23 +105,28 @@ enum Source {
 impl SigningKey {
     /// Makes a new software key. RSA can take seconds.
     pub fn generate(kind: TernKeyKind, rsa_bits: u32) -> Result<Self> {
-        Self::software(SoftwareKey::generate(kind, rsa_bits)?)
+        Self::from_software(SoftwareKey::generate(kind, rsa_bits)?)
     }
 
     /// Reads what [`SigningKey::secret`] returned.
     pub fn load(kind: TernKeyKind, secret: &[u8]) -> Result<Self> {
-        Self::software(SoftwareKey::load(kind, secret)?)
+        Self::from_software(SoftwareKey::load(kind, secret)?)
     }
 
     /// A key that someone else signs with. Only ML-DSA keys need this so far.
-    pub fn external(public_blob: &[u8], sign: Sign) -> Result<Self> {
+    pub fn try_new_external(public_blob: &[u8], sign: Sign) -> Result<Self> {
         if let Some(reason) = violation(public_blob) {
-            return Err(disallowed(reason));
+            return Err(Error::new(TernErrorCode::KeyDisallowed, reason));
         }
         let kind = match Reader(public_blob).text()? {
             "ssh-mldsa-65" => TernKeyKind::MlDsa65,
             "ssh-mldsa-87" => TernKeyKind::MlDsa87,
-            other => return Err(unsupported(format!("External {other} keys"))),
+            other => {
+                return Err(Error::new(
+                    TernErrorCode::KeyUnsupported,
+                    format!("External {other} keys"),
+                ));
+            }
         };
         Ok(Self {
             public_key: PublicKey::from_bytes(public_blob).map_err(|_| corrupt())?,
@@ -131,13 +138,16 @@ impl SigningKey {
         })
     }
 
-    pub fn software(key: SoftwareKey) -> Result<Self> {
+    /// Wraps a software key, say one that [`parse`] read.
+    pub fn from_software(key: SoftwareKey) -> Result<Self> {
         Ok(Self {
             public_key: PublicKey::from_bytes(key.public_blob()).map_err(|_| corrupt())?,
             source: Source::Software(key),
         })
     }
 
+    /// What kind of key this is.
+    #[must_use]
     pub fn kind(&self) -> TernKeyKind {
         match &self.source {
             Source::Software(key) => key.kind(),
@@ -146,6 +156,7 @@ impl SigningKey {
     }
 
     /// The size of the curve or the RSA modulus. 0 for ML-DSA.
+    #[must_use]
     pub fn bits(&self) -> u32 {
         match &self.source {
             Source::Software(key) => key.bits() as u32,
@@ -153,11 +164,14 @@ impl SigningKey {
         }
     }
 
+    /// The public half, as russh wants it.
+    #[must_use]
     pub fn public_key(&self) -> &PublicKey {
         &self.public_key
     }
 
     /// The SSH public key blob, as in an `authorized_keys` line.
+    #[must_use]
     pub fn public_blob(&self) -> &[u8] {
         match &self.source {
             Source::Software(key) => key.public_blob(),
@@ -166,6 +180,7 @@ impl SigningKey {
     }
 
     /// The bytes to put in the Keychain. `None` if they aren't here.
+    #[must_use]
     pub fn secret(&self) -> Option<Zeroizing<Vec<u8>>> {
         match &self.source {
             Source::Software(key) => key.secret().ok(),
@@ -180,7 +195,7 @@ impl SigningKey {
             Source::Software(key) => {
                 let hash = match hash {
                     Some(HashAlg::Sha256) => RsaHash::Sha256,
-                    _ => RsaHash::Sha512,
+                    Some(HashAlg::Sha512 | _) | None => RsaHash::Sha512,
                 };
                 key.sign(message, hash)
             }
@@ -198,16 +213,17 @@ impl SigningKey {
 }
 
 /// Why a public key breaks the policy for sign-in keys, if it does.
+#[must_use]
 pub fn violation(public_blob: &[u8]) -> Option<String> {
     const UNREADABLE: &str = "The key can't be read.";
     let mut blob = Reader(public_blob);
     let Ok(algorithm) = blob.text() else {
-        return Some(UNREADABLE.into());
+        return Some(UNREADABLE.to_owned());
     };
     // FIPS 204 public key sizes.
     let mldsa = |blob: &mut Reader<'_>, size: usize| match blob.bytes() {
         Ok(key) if key.len() == size => None,
-        _ => Some(UNREADABLE.into()),
+        _ => Some(UNREADABLE.to_owned()),
     };
     match algorithm {
         "ecdsa-sha2-nistp384" | "ecdsa-sha2-nistp521" => None,
@@ -220,10 +236,10 @@ pub fn violation(public_blob: &[u8]) -> Option<String> {
                 "RSA {}-bit keys are below the {MIN_RSA_BITS}-bit minimum.",
                 bit_length(n)
             )),
-            Err(_) => Some(UNREADABLE.into()),
+            Err(_) => Some(UNREADABLE.to_owned()),
         },
-        "ssh-ed25519" => Some(ED25519_REASON.into()),
-        "ecdsa-sha2-nistp256" => Some(P256_REASON.into()),
+        "ssh-ed25519" => Some(ED25519_REASON.to_owned()),
+        "ecdsa-sha2-nistp256" => Some(P256_REASON.to_owned()),
         other => Some(format!("{other} keys aren't allowed.")),
     }
 }
@@ -293,11 +309,12 @@ impl Curve {
 }
 
 enum Pair {
-    Ecdsa(Curve, EcdsaKeyPair),
+    Ecdsa { curve: Curve, pair: EcdsaKeyPair },
     Rsa(RsaKeyPair),
 }
 
-/// A private key that this process holds. AWS-LC keeps the secret and clears it when this is dropped.
+/// A private key that this process holds. AWS-LC keeps the secret and clears it when this is
+/// dropped.
 pub struct SoftwareKey {
     pair: Pair,
     bits: usize,
@@ -350,7 +367,7 @@ impl SoftwareKey {
 
     fn kind(&self) -> TernKeyKind {
         match &self.pair {
-            Pair::Ecdsa(curve, _) => curve.kind(),
+            Pair::Ecdsa { curve, .. } => curve.kind(),
             Pair::Rsa(_) => TernKeyKind::Rsa,
         }
     }
@@ -366,8 +383,10 @@ impl SoftwareKey {
 
     /// The bytes to put in the Keychain.
     fn secret(&self) -> Result<Zeroizing<Vec<u8>>> {
+        use aws_lc_rs::encoding::{AsBigEndian, AsDer};
+
         match &self.pair {
-            Pair::Ecdsa(_, pair) => {
+            Pair::Ecdsa { pair, .. } => {
                 let scalar: EcPrivateKeyBin<'_> =
                     pair.private_key().as_be_bytes().map_err(|_| crypto())?;
                 Ok(Zeroizing::new(scalar.as_ref().to_vec()))
@@ -375,8 +394,7 @@ impl SoftwareKey {
             Pair::Rsa(pair) => {
                 // aws-lc-rs only writes PKCS#8, whose inner OCTET STRING is the PKCS#1 key.
                 let outer: Pkcs8V1Der<'_> = pair.as_der().map_err(|_| crypto())?;
-                let info =
-                    pkcs8::PrivateKeyInfoRef::try_from(outer.as_ref()).map_err(|_| crypto())?;
+                let info = PrivateKeyInfoRef::try_from(outer.as_ref()).map_err(|_| crypto())?;
                 Ok(Zeroizing::new(info.private_key.as_bytes().to_vec()))
             }
         }
@@ -387,7 +405,7 @@ impl SoftwareKey {
         let rng = SystemRandom::new();
         let mut blob = Vec::new();
         match &self.pair {
-            Pair::Ecdsa(curve, pair) => {
+            Pair::Ecdsa { curve, pair } => {
                 let signature = pair.sign(&rng, data).map_err(|_| crypto())?;
                 let (r, s) = signature.as_ref().split_at(curve.scalar_len());
                 let mut numbers = Vec::new();
@@ -418,12 +436,13 @@ impl SoftwareKey {
         put_string(&mut public_blob, pair.public_key().as_ref());
         Self {
             bits: curve.bits(),
-            pair: Pair::Ecdsa(curve, pair),
+            pair: Pair::Ecdsa { curve, pair },
             public_blob,
         }
     }
 
-    /// Derives the public key from the scalar. Fails for 0 and for anything at or above the curve order.
+    /// Derives the public key from the scalar. Fails for 0 and for anything at or above the curve
+    /// order.
     fn from_scalar(curve: Curve, scalar: &[u8]) -> Result<Self> {
         let len = curve.scalar_len();
         let scalar = strip_zeros(scalar);
@@ -443,14 +462,14 @@ impl SoftwareKey {
     /// The uncompressed public point (`04 || x || y`) of an ECDSA key.
     fn point(&self) -> &[u8] {
         match &self.pair {
-            Pair::Ecdsa(_, pair) => pair.public_key().as_ref(),
+            Pair::Ecdsa { pair, .. } => pair.public_key().as_ref(),
             Pair::Rsa(_) => &[],
         }
     }
 
     fn from_rsa(pair: RsaKeyPair) -> Result<Self> {
         let der = pair.public_key().as_ref();
-        let public = pkcs1::RsaPublicKeyRef::try_from(der).map_err(|_| corrupt())?;
+        let public = RsaPublicKeyRef::try_from(der).map_err(|_| corrupt())?;
         let modulus = public.modulus.as_bytes();
         let bits = check_rsa_bits(modulus)?;
         let mut public_blob = Vec::new();
@@ -466,7 +485,7 @@ impl SoftwareKey {
 
     fn from_pkcs1(der: &[u8]) -> Result<Self> {
         // Look at the size first: aws-lc-rs refuses keys under 2048 bits without saying why.
-        let key = pkcs1::RsaPrivateKeyRef::try_from(der).map_err(|_| corrupt())?;
+        let key = RsaPrivateKeyRef::try_from(der).map_err(|_| corrupt())?;
         check_rsa_bits(key.modulus.as_bytes())?;
         Self::from_rsa(RsaKeyPair::from_der(der).map_err(|_| corrupt())?)
     }
@@ -482,13 +501,13 @@ impl SoftwareKey {
                 .map(Zeroizing::new)
                 .map_err(|_| corrupt())
         };
-        let d_num = number(d)?;
+        let private_exponent = number(d)?;
         let crt_exponent = |prime: &[u8]| -> Result<Zeroizing<Box<[u8]>>> {
             let less_one = number(prime)?.wrapping_sub(BoxedUint::one());
             let modulus: Option<NonZero<BoxedUint>> = NonZero::new(less_one).into();
             let modulus = Zeroizing::new(modulus.ok_or(corrupt())?);
             // `rem` would free the quotient uncleared, and it says a lot about `d`.
-            let (quotient, rest) = d_num.div_rem(&*modulus);
+            let (quotient, rest) = private_exponent.div_rem(&*modulus);
             let (_cleared, rest) = (Zeroizing::new(quotient), Zeroizing::new(rest));
             Ok(Zeroizing::new(rest.to_be_bytes()))
         };
@@ -506,7 +525,8 @@ impl SoftwareKey {
         Self::from_rsa(pair)
     }
 
-    /// aws-lc checks that the numbers agree but not that `p` and `q` are prime, so make one signature.
+    /// aws-lc checks that the numbers agree but not that `p` and `q` are prime, so make one
+    /// signature.
     fn checked_rsa(self) -> Result<Self> {
         let Pair::Rsa(pair) = &self.pair else {
             return Ok(self);
@@ -530,12 +550,14 @@ impl SoftwareKey {
 /// A key read from a file the user picked.
 #[derive(Debug)]
 pub struct ParsedKey {
+    /// The key itself, already checked against the policy.
     pub key: SoftwareKey,
     /// Only OpenSSH files carry one.
     pub comment: String,
 }
 
-/// Reads an unencrypted OpenSSH, PKCS#8, SEC1 or PKCS#1 private key file and applies Tern's key policy.
+/// Reads an unencrypted OpenSSH, PKCS#8, SEC1 or PKCS#1 private key file and applies Tern's key
+/// policy.
 pub fn parse(text: &str) -> Result<ParsedKey> {
     let text = text.trim();
     let has = |marker: &str| text.contains(marker);
@@ -574,15 +596,15 @@ pub fn parse(text: &str) -> Result<ParsedKey> {
 fn parse_openssh(data: &[u8]) -> Result<ParsedKey> {
     let mut file = Reader(data.strip_prefix(b"openssh-key-v1\0").ok_or(corrupt())?);
     let cipher = file.text()?;
-    file.text()?; // KDF name
-    file.bytes()?; // KDF options
+    file.text()?; // The name of the KDF.
+    file.bytes()?; // The options of the KDF.
     if cipher != "none" {
         return Err(TernErrorCode::KeyEncrypted.into());
     }
     if file.u32()? != 1 {
         return Err(unsupported("Files with more than one key"));
     }
-    file.bytes()?; // public key, repeated in the private section
+    file.bytes()?; // The public key, which the private section repeats.
 
     let mut section = Reader(file.bytes()?);
     if section.u32()? != section.u32()? {
@@ -601,7 +623,12 @@ fn parse_openssh(data: &[u8]) -> Result<ParsedKey> {
         "ssh-ed25519" => return Err(disallowed(ED25519_REASON)),
         "ecdsa-sha2-nistp256" => return Err(disallowed(P256_REASON)),
         "ssh-dss" => return Err(disallowed(DSA_REASON)),
-        other => return Err(unsupported(format!("{other} keys"))),
+        other => {
+            return Err(Error::new(
+                TernErrorCode::KeyUnsupported,
+                format!("{other} keys"),
+            ));
+        }
     };
     if section.text()? != curve.name() {
         return Err(corrupt());
@@ -616,7 +643,7 @@ fn parse_openssh(data: &[u8]) -> Result<ParsedKey> {
 }
 
 fn parse_pkcs8(der: &[u8]) -> Result<SoftwareKey> {
-    let info = pkcs8::PrivateKeyInfoRef::try_from(der).map_err(|_| corrupt())?;
+    let info = PrivateKeyInfoRef::try_from(der).map_err(|_| corrupt())?;
     let inner = info.private_key.as_bytes();
     match info.algorithm.oid {
         pkcs1::ALGORITHM_OID => SoftwareKey::from_pkcs1(inner)?.checked_rsa(),
@@ -636,7 +663,7 @@ fn parse_pkcs8(der: &[u8]) -> Result<SoftwareKey> {
 
 /// `outer` is the curve a PKCS#8 wrapper names.
 fn parse_sec1(der: &[u8], outer: Option<ObjectIdentifier>) -> Result<SoftwareKey> {
-    let key = sec1::EcPrivateKey::try_from(der).map_err(|_| corrupt())?;
+    let key = EcPrivateKey::try_from(der).map_err(|_| corrupt())?;
     let inner = key.parameters.and_then(|p| p.named_curve());
     let curve = match (outer, inner) {
         (Some(a), Some(b)) if a != b => return Err(corrupt()),
@@ -669,14 +696,16 @@ fn same_point(full: &[u8], other: &[u8]) -> bool {
 
 /// Decodes the first PEM block with this label. Line lengths and stray whitespace don't matter.
 fn pem_body(text: &str, label: &str) -> Option<Zeroizing<Vec<u8>>> {
+    use base64ct::Encoding;
+
     let begin = format!("-----BEGIN {label}-----");
     let (_, rest) = text.split_once(&begin)?;
     let (inside, _) = rest.split_once(&format!("-----END {label}-----"))?;
     // Reserved up front so growing never leaves a copy behind.
     let mut base64 = Zeroizing::new(String::with_capacity(inside.len()));
-    for line in inside.lines().filter(|line| !line.contains(':')) {
-        line.split_whitespace()
-            .for_each(|part| base64.push_str(part));
+    let without_headers = inside.lines().filter(|line| !line.contains(':'));
+    for part in without_headers.flat_map(str::split_whitespace) {
+        base64.push_str(part);
     }
     let mut data = Zeroizing::new(vec![0; base64.len() / 4 * 3]);
     let len = Base64::decode(base64.as_bytes(), &mut data).ok()?.len();
@@ -701,12 +730,16 @@ fn bit_length(number: &[u8]) -> usize {
 fn check_rsa_bits(modulus: &[u8]) -> Result<usize> {
     let bits = bit_length(modulus);
     if bits < MIN_RSA_BITS {
-        return Err(disallowed(format!(
-            "This RSA key is {bits} bits; the minimum is {MIN_RSA_BITS}."
-        )));
+        return Err(Error::new(
+            TernErrorCode::KeyDisallowed,
+            format!("This RSA key is {bits} bits; the minimum is {MIN_RSA_BITS}."),
+        ));
     }
     if bits > MAX_RSA_BITS {
-        return Err(unsupported(format!("RSA keys over {MAX_RSA_BITS} bits")));
+        return Err(Error::new(
+            TernErrorCode::KeyUnsupported,
+            format!("RSA keys over {MAX_RSA_BITS} bits"),
+        ));
     }
     Ok(bits)
 }
@@ -728,27 +761,27 @@ fn put_mpint(out: &mut Vec<u8>, magnitude: &[u8]) {
 }
 
 /// Reads the SSH wire format without copying.
-struct Reader<'a>(&'a [u8]);
+struct Reader<'data>(&'data [u8]);
 
-impl<'a> Reader<'a> {
+impl<'data> Reader<'data> {
     fn u32(&mut self) -> Result<u32> {
         let (head, rest) = self.0.split_first_chunk().ok_or(corrupt())?;
         self.0 = rest;
         Ok(u32::from_be_bytes(*head))
     }
 
-    fn bytes(&mut self) -> Result<&'a [u8]> {
+    fn bytes(&mut self) -> Result<&'data [u8]> {
         let len = self.u32()? as usize;
         let (head, rest) = self.0.split_at_checked(len).ok_or(corrupt())?;
         self.0 = rest;
         Ok(head)
     }
 
-    fn text(&mut self) -> Result<&'a str> {
-        std::str::from_utf8(self.bytes()?).map_err(|_| corrupt())
+    fn text(&mut self) -> Result<&'data str> {
+        str::from_utf8(self.bytes()?).map_err(|_| corrupt())
     }
 
-    fn many<const N: usize>(&mut self) -> Result<[&'a [u8]; N]> {
+    fn many<const N: usize>(&mut self) -> Result<[&'data [u8]; N]> {
         let mut out = [&[][..]; N];
         for slot in &mut out {
             *slot = self.bytes()?;
@@ -766,11 +799,13 @@ mod tests {
     };
 
     fn armor(label: &str, data: &[u8]) -> String {
+        use base64ct::Encoding;
+
         let body = Base64::encode_string(data);
         let lines: Vec<&str> = body
             .as_bytes()
             .chunks(64)
-            .map(|line| std::str::from_utf8(line).unwrap())
+            .map(|line| str::from_utf8(line).unwrap())
             .collect();
         format!(
             "-----BEGIN {label}-----\n{}\n-----END {label}-----\n",
@@ -780,8 +815,10 @@ mod tests {
 
     /// An OpenSSH file as ssh-keygen writes it, around these private-section strings.
     fn openssh(cipher: &str, keys: u32, fields: &[&[u8]]) -> String {
-        let mut section = [[0x5E; 4], [0x5E; 4]].concat();
-        fields.iter().for_each(|f| put_string(&mut section, f));
+        let mut section = [[0x5e; 4], [0x5e; 4]].concat();
+        for field in fields {
+            put_string(&mut section, field);
+        }
         for pad in 1.. {
             if section.len() % 8 == 0 {
                 break;
@@ -814,7 +851,7 @@ mod tests {
         assert!(blob.0.is_empty());
         let (algorithm, public, signature): (&'static dyn VerificationAlgorithm, _, _) =
             match &key.pair {
-                Pair::Ecdsa(curve, pair) => {
+                Pair::Ecdsa { curve, pair } => {
                     assert_eq!(name, curve.algorithm());
                     let mut fixed = Vec::new();
                     let mut numbers = Reader(body);
@@ -861,7 +898,7 @@ mod tests {
                 TernKeyKind::EcdsaP384 => assert_eq!(secret.len(), 48),
                 TernKeyKind::EcdsaP521 => assert_eq!(secret.len(), 66),
                 _ => {
-                    pkcs1::RsaPrivateKeyRef::try_from(secret.as_slice()).unwrap();
+                    RsaPrivateKeyRef::try_from(secret.as_slice()).unwrap();
                 }
             }
             let loaded = SoftwareKey::load(kind, &secret).unwrap();
@@ -897,10 +934,10 @@ mod tests {
     #[cfg_attr(miri, ignore = "needs AWS-LC")]
     fn load_refuses_bad_secrets() {
         let order: Vec<u8> = [
-            [0xFF; 24].as_slice(),
+            [0xff; 24].as_slice(),
             &[
-                0xC7, 0x63, 0x4D, 0x81, 0xF4, 0x37, 0x2D, 0xDF, 0x58, 0x1A, 0x0D, 0xB2, 0x48, 0xB0,
-                0xA7, 0x7A, 0xEC, 0xEC, 0x19, 0x6A, 0xCC, 0xC5, 0x29, 0x73,
+                0xc7, 0x63, 0x4d, 0x81, 0xf4, 0x37, 0x2d, 0xdf, 0x58, 0x1a, 0x0d, 0xb2, 0x48, 0xb0,
+                0xa7, 0x7a, 0xec, 0xec, 0x19, 0x6a, 0xcc, 0xc5, 0x29, 0x73,
             ],
         ]
         .concat();
@@ -914,7 +951,7 @@ mod tests {
             (TernKeyKind::EcdsaP384, vec![1; 47]),
             (TernKeyKind::EcdsaP384, vec![1; 32]),
             (TernKeyKind::EcdsaP384, p521.secret().unwrap().to_vec()),
-            (TernKeyKind::EcdsaP521, vec![0xFF; 66]),
+            (TernKeyKind::EcdsaP521, vec![0xff; 66]),
             (TernKeyKind::EcdsaP521, vec![]),
             (TernKeyKind::Rsa, vec![]),
             (TernKeyKind::Rsa, vec![1; 48]),
@@ -957,7 +994,7 @@ mod tests {
     fn openssh_rsa_gets_its_crt_values_back() {
         let key = SoftwareKey::generate(TernKeyKind::Rsa, 3072).unwrap();
         let secret = key.secret().unwrap();
-        let k = pkcs1::RsaPrivateKeyRef::try_from(secret.as_slice()).unwrap();
+        let k = RsaPrivateKeyRef::try_from(secret.as_slice()).unwrap();
         let [n, e, d, i, p, q] = [
             k.modulus,
             k.public_exponent,
@@ -998,9 +1035,11 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore = "needs AWS-LC")]
     fn small_rsa_is_refused_with_its_size() {
+        use aws_lc_rs::encoding::AsDer;
+
         let small = RsaKeyPair::generate(KeySize::Rsa2048).unwrap();
         let outer: Pkcs8V1Der<'_> = small.as_der().unwrap();
-        let info = pkcs8::PrivateKeyInfoRef::try_from(outer.as_ref()).unwrap();
+        let info = PrivateKeyInfoRef::try_from(outer.as_ref()).unwrap();
         let pkcs1 = info.private_key.as_bytes();
         let expected = disallowed("This RSA key is 2048 bits; the minimum is 3072.");
         assert_eq!(error(&armor("RSA PRIVATE KEY", pkcs1)), expected);
@@ -1015,7 +1054,7 @@ mod tests {
     fn refusals() {
         let ed25519 = [
             &[
-                0x30, 0x2E, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2B, 0x65, 0x70, 0x04, 0x22,
+                0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22,
                 0x04, 0x20,
             ][..],
             &[7; 32],
@@ -1102,7 +1141,7 @@ mod tests {
     fn mpints_are_minimal_and_positive() {
         for (magnitude, encoded) in [
             (&[0, 0, 0x80, 1][..], &[0, 0, 0, 3, 0, 0x80, 1][..]),
-            (&[0, 0x7F], &[0, 0, 0, 1, 0x7F]),
+            (&[0, 0x7f], &[0, 0, 0, 1, 0x7f]),
             (&[0], &[0, 0, 0, 0]),
         ] {
             let mut out = Vec::new();

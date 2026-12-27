@@ -14,7 +14,8 @@
 /// Why an operation failed. Swift maps each code to its own error type and wording.
 ///
 /// The numbers are part of the C interface: add new ones, never renumber. `code >> 4` is the
-/// group: 1 for the handshake, 2 for signing in, 3 for the connection, 4 for channels and 5 for keys.
+/// group: 1 for the handshake, 2 for signing in, 3 for the connection, 4 for channels and 5 for
+/// keys.
 typedef enum TernErrorCode {
   /// Something in this library went wrong that no one planned for (a caught panic, say).
   TernErrorCode_Internal = 1,
@@ -153,14 +154,16 @@ typedef struct TernSlice {
   uintptr_t len;
 } TernSlice;
 
-/// Runs a task in the background. Called from any thread, also while another task is being polled, so
-/// it must not poll `task` before it returns.
+/// Runs a task in the background. Called from any thread, also while another task is being polled,
+/// so it must not poll `task` before it returns.
 ///
 /// # Arguments
-/// - `task`: the task to poll until it finishes, and then to free. It belongs to Swift from here on.
+/// - `task`: the task to poll until it finishes, and then to free. It belongs to Swift from here
+///   on.
 typedef void (*TernSpawn)(struct TernTask *task);
 
-/// A Swift object that Rust holds a reference to. The functions in the table next to it get its `ctx`.
+/// A Swift object that Rust holds a reference to. The functions in the table next to it get its
+/// `ctx`.
 ///
 /// Rust uses the object from any thread, also from several at once. In Swift, make one with
 /// `TernObject(retaining:)`, which only takes `Sendable` objects.
@@ -177,7 +180,8 @@ typedef struct TernWakerVTable {
   /// # Arguments
   /// - `ctx`: from `object`.
   void (*wake)(void *ctx);
-  /// Gives the object back. Called exactly once, from any thread, after every `wake` has returned.
+  /// Gives the object back. Called exactly once, from any thread, after every `wake` has
+  /// returned.
   ///
   /// # Arguments
   /// - `ctx`: from `object`.
@@ -202,8 +206,8 @@ typedef struct TernSignerVTable {
   /// - `message`: what to sign. Only valid during the call.
   /// - `reply`: where the answer goes. It has to be answered exactly once.
   void (*sign)(void *ctx, struct TernSlice message, struct TernSignReply *reply);
-  /// Gives the object back. Called exactly once, from any thread, after every `sign` has returned.
-  /// A reply can still be waiting for its answer.
+  /// Gives the object back. Called exactly once, from any thread, after every `sign` has
+  /// returned. A reply can still be waiting for its answer.
   ///
   /// # Arguments
   /// - `ctx`: from `object`.
@@ -512,8 +516,8 @@ struct TernKey *tern_key_parse(struct TernSlice text,
 ///
 /// # Arguments
 /// - `public_blob`: its SSH public key, as `tern_key_public_blob` gives it. ML-DSA-65 or ML-DSA-87.
-/// - `signer`: who signs with it. Its object belongs to Rust from here on. If this fails, the object
-///   is released before it returns.
+/// - `signer`: who signs with it. Its object belongs to Rust from here on. If this fails, the
+///   object is released before it returns.
 /// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
 ///   nobody wants it.
 ///
@@ -631,7 +635,8 @@ void tern_host_key_finish(struct TernHostKeyReply *reply, bool trusted);
 /// socket.
 ///
 /// # Arguments
-/// - `options`: where to sign in, and how. The objects of both callbacks belong to Rust from here on.
+/// - `options`: where to sign in, and how. The objects of both callbacks belong to Rust from here
+///   on.
 /// - `out`: gets the connection, to free with `tern_connection_free`. Set only on success. NULL if
 ///   nobody wants it, which closes the connection.
 /// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
@@ -647,10 +652,10 @@ void tern_host_key_finish(struct TernHostKeyReply *reply, bool trusted);
 /// - `Internal`: something in this library went wrong.
 ///
 /// # Safety
-/// In `options`, `username` must be readable, and not change, during the call, and `key` must point to
-/// a live key. `transport` and `host_key_check` must keep the promises of [`TernTransport`],
-/// [`TernHostKeyCheck`], their tables and [`TernObject`]. `out` and `error` must each be NULL or valid
-/// for writes from any thread until the task has finished or is freed.
+/// In `options`, `username` must be readable, and not change, during the call, and `key` must point
+/// to a live key. `transport` and `host_key_check` must keep the promises of [`TernTransport`],
+/// [`TernHostKeyCheck`], their tables and [`TernObject`]. `out` and `error` must each be NULL or
+/// valid for writes from any thread until the task has finished or is freed.
 struct TernTask *tern_connect(struct TernConnectOptions options,
                               struct TernConnection **out,
                               struct TernError **error);

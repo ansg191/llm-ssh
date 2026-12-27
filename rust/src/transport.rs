@@ -4,8 +4,8 @@
 //! receive or send, and Swift answers once through a one-shot reply. At most one receive and one
 //! send are outstanding, so a slow terminal slows the socket down instead of filling memory.
 //!
-//! russh polls a stream, while Swift calls back when it's done. One [`Shared`] per connection links the
-//! two, and the other types are handles to it, each with an owner of its own:
+//! russh polls a stream, while Swift calls back when it's done. One [`Shared`] per connection links
+//! the two, and the other types are handles to it, each with an owner of its own:
 //!
 //! ```text
 //! russh ──owns──> SwiftStream ───────┐
@@ -15,20 +15,20 @@
 //! Swift holds ──> TernSendReply ─────┘
 //! ```
 //!
-//! A read asks Swift to receive, leaves its waker in the [`State`] and waits. Swift's answer puts the
-//! bytes there and wakes it. A write hands its bytes over and returns at once; the next one waits for
-//! Swift's answer. Swift gets its socket back when the last handle is gone, so an answer may come
-//! after russh dropped the stream.
+//! A read asks Swift to receive, leaves its waker in the [`State`] and waits. Swift's answer puts
+//! the bytes there and wakes it. A write hands its bytes over and returns at once; the next one
+//! waits for Swift's answer. Swift gets its socket back when the last handle is gone, so an answer
+//! may come after russh dropped the stream.
 
 use std::ffi::c_void;
 use std::io;
 use std::pin::Pin;
 use std::ptr::NonNull;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
 
 use bitflags::bitflags;
-use bytes::{Buf, Bytes};
+use bytes::Bytes;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::object::TernObject;
@@ -146,10 +146,14 @@ struct Shared {
 }
 
 impl Shared {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().expect("no holder panicked")
+    }
+
     /// Closes the socket, and fails whatever waits for it.
     fn close(&self) {
         let (first, reader, writer) = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state();
             let first = !state.flags.contains(Flags::CLOSED);
             state.flags.insert(Flags::CLOSED);
             (first, state.reader.take(), state.writer.take())
@@ -157,12 +161,14 @@ impl Shared {
         if first {
             (self.transport.vtable.close)(self.transport.object.ctx());
         }
-        for waker in [reader, writer].into_iter().flatten() {
+        let waiting = [reader, writer].into_iter().flatten();
+        for waker in waiting {
             waker.wake();
         }
     }
 }
 
+/// What a read or a write gets once the socket is of no more use.
 fn broken() -> io::Error {
     io::ErrorKind::ConnectionAborted.into()
 }
@@ -175,6 +181,8 @@ pub struct SwiftStream(Arc<Shared>);
 pub struct Closer(Arc<Shared>);
 
 impl SwiftStream {
+    /// Takes over a connected socket.
+    #[must_use]
     pub fn new(transport: TernTransport) -> Self {
         Self(Arc::new(Shared {
             transport,
@@ -182,12 +190,15 @@ impl SwiftStream {
         }))
     }
 
+    /// A way to close the socket once russh has the stream.
+    #[must_use]
     pub fn closer(&self) -> Closer {
         Closer(self.0.clone())
     }
 }
 
 impl Closer {
+    /// Closes the socket. Reads and writes that wait for it fail. Later calls do nothing.
     pub fn close(&self) {
         self.0.close();
     }
@@ -205,9 +216,11 @@ impl AsyncRead for SwiftStream {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
+        use bytes::Buf;
+
         let shared = &self.0;
         {
-            let mut state = shared.state.lock().unwrap();
+            let mut state = shared.state();
             if !state.received.is_empty() {
                 let n = state.received.len().min(buf.remaining());
                 buf.put_slice(&state.received[..n]);
@@ -241,11 +254,11 @@ impl AsyncWrite for SwiftStream {
         data: &[u8],
     ) -> Poll<io::Result<usize>> {
         let shared = &self.0;
-        // Only the start of a long write. The count returned below says so, and the caller comes back
-        // with the rest.
+        // Only the start of a long write. The count returned below says so, and the caller comes
+        // back with the rest.
         let data = &data[..data.len().min(SEND_SIZE)];
         {
-            let mut state = shared.state.lock().unwrap();
+            let mut state = shared.state();
             if state.flags.intersects(Flags::BROKEN) {
                 return Poll::Ready(Err(broken()));
             }
@@ -269,7 +282,7 @@ impl AsyncWrite for SwiftStream {
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        let mut state = self.0.state.lock().unwrap();
+        let mut state = self.0.state();
         if state.flags.intersects(Flags::BROKEN) {
             return Poll::Ready(Err(broken()));
         }
@@ -283,7 +296,7 @@ impl AsyncWrite for SwiftStream {
     /// Lets the last bytes (russh's goodbye) out, then closes.
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         {
-            let mut state = self.0.state.lock().unwrap();
+            let mut state = self.0.state();
             if state.flags.contains(Flags::SENDING) && !state.flags.intersects(Flags::BROKEN) {
                 state.writer = Some(cx.waker().clone());
                 return Poll::Pending;
@@ -298,7 +311,7 @@ impl TernReceiveReply {
     /// Hands over what arrived, and lets the next receive start.
     pub fn finish(self, data: &[u8], status: TernIoStatus) {
         let reader = {
-            let mut state = self.0.state.lock().unwrap();
+            let mut state = self.0.state();
             state.flags.remove(Flags::RECEIVING);
             state.received = Bytes::copy_from_slice(data);
             match status {
@@ -318,7 +331,7 @@ impl TernSendReply {
     /// Lets the next send start, or fails the connection.
     pub fn finish(self, status: TernIoStatus) {
         let (reader, writer) = {
-            let mut state = self.0.state.lock().unwrap();
+            let mut state = self.0.state();
             state.flags.remove(Flags::SENDING);
             if status == TernIoStatus::Ok {
                 (None, state.writer.take())
@@ -328,7 +341,8 @@ impl TernSendReply {
                 (state.reader.take(), state.writer.take())
             }
         };
-        for waker in [reader, writer].into_iter().flatten() {
+        let waiting = [reader, writer].into_iter().flatten();
+        for waker in waiting {
             waker.wake();
         }
     }
@@ -336,7 +350,9 @@ impl TernSendReply {
 
 #[cfg(test)]
 mod tests {
-    use tokio::io::AsyncWriteExt;
+    use std::slice;
+
+    use tokio::runtime;
 
     use super::*;
 
@@ -354,10 +370,10 @@ mod tests {
         len: usize,
         reply: NonNull<TernSendReply>,
     ) {
-        // SAFETY: `ctx` is the `Sent` of the test, alive until it is released; `data` is valid during
-        // this call, and the reply is owned here.
+        // SAFETY: `ctx` is the `Sent` of the test, alive until it is released; `data` is valid
+        // during this call, and the reply is owned here.
         unsafe {
-            let data = std::slice::from_raw_parts(data, len).to_vec();
+            let data = slice::from_raw_parts(data, len).to_vec();
             ctx.cast::<Sent>().as_ref().lock().unwrap().push(data);
             Box::from_non_null(reply).finish(TernIoStatus::Ok);
         }
@@ -367,6 +383,8 @@ mod tests {
 
     #[test]
     fn a_long_write_goes_out_whole_in_pieces() {
+        use tokio::io::AsyncWriteExt;
+
         let sent = Arc::new(Sent::default());
         let mut stream = SwiftStream::new(TernTransport {
             object: TernObject::retaining(&sent),
@@ -379,9 +397,7 @@ mod tests {
         });
         let data: Vec<u8> = (0..SEND_SIZE * 2 + 1000).map(|i| (i % 251) as u8).collect();
         // Without Tokio's I/O, which Miri can't run on macOS.
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap();
+        let runtime = runtime::Builder::new_current_thread().build().unwrap();
         runtime.block_on(async {
             stream.write_all(&data).await.unwrap();
             stream.flush().await.unwrap();

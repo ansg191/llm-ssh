@@ -1,11 +1,12 @@
 //! What can go wrong, in the terms the app shows to people.
 
-use std::fmt;
+use std::{error, fmt, result};
 
 /// Why an operation failed. Swift maps each code to its own error type and wording.
 ///
 /// The numbers are part of the C interface: add new ones, never renumber. `code >> 4` is the
-/// group: 1 for the handshake, 2 for signing in, 3 for the connection, 4 for channels and 5 for keys.
+/// group: 1 for the handshake, 2 for signing in, 3 for the connection, 4 for channels and 5 for
+/// keys.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TernErrorCode {
@@ -74,26 +75,28 @@ pub enum TernErrorCode {
     KeyDisallowed = 0x55,
 }
 
+/// A [`TernErrorCode`] with the text that goes with it.
+#[must_use]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error {
     pub code: TernErrorCode,
+    /// What it means depends on the code. Empty if the code says it all.
     pub detail: String,
 }
 
-pub type Result<T, E = Error> = std::result::Result<T, E>;
+/// What anything in this crate that can fail returns.
+pub type Result<T, E = Error> = result::Result<T, E>;
 
 impl Error {
-    pub fn new(code: TernErrorCode, detail: impl Into<String>) -> Self {
-        Self {
-            code,
-            detail: detail.into(),
-        }
+    /// An error whose code needs a `detail`. For the others there is `From`.
+    pub fn new(code: TernErrorCode, detail: String) -> Self {
+        Self { code, detail }
     }
 }
 
 impl From<TernErrorCode> for Error {
     fn from(code: TernErrorCode) -> Self {
-        Self::new(code, "")
+        Self::new(code, String::new())
     }
 }
 
@@ -107,13 +110,17 @@ impl fmt::Display for Error {
     }
 }
 
-impl std::error::Error for Error {}
+impl error::Error for Error {}
 
 /// Text from the server, safe to show: one line, in the order it was sent, and not too long.
+#[must_use]
 pub fn printable(text: &str) -> String {
     const LIMIT: usize = 200;
     // Unicode's own line breaks, and the marks that change which way text runs.
-    let misleads = |c| matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let misleads = |c| {
+        matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}')
+            || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    };
     let mut shown: String = text
         .chars()
         .map(|c| {
@@ -138,15 +145,15 @@ mod tests {
     #[test]
     fn server_text_is_cleaned() {
         assert_eq!(printable("bye\r\n\u{1b}[31mnow\n"), "bye   [31mnow");
-        // Line breaks that aren't control characters, and marks that turn the text around.
         assert_eq!(
             printable("a\u{2028}b\u{2029}c\u{202e}d\u{2066}e\u{2069}f\u{200f}g\u{61c}h"),
-            "a b c d e f g h"
+            "a b c d e f g h",
+            "line breaks that aren't control characters, and marks that turn the text around"
         );
-        // Persian and emoji need the joiners.
         assert_eq!(
             printable("می\u{200c}خواهم 👩\u{200d}💻"),
-            "می\u{200c}خواهم 👩\u{200d}💻"
+            "می\u{200c}خواهم 👩\u{200d}💻",
+            "Persian and emoji need the joiners"
         );
         let long = printable(&"x".repeat(500));
         assert_eq!(long.chars().count(), 201);

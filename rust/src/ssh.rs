@@ -4,13 +4,12 @@
 //! in as Rust values, which is also how the tests drive it.
 
 use std::collections::VecDeque;
-use std::future::Future;
-use std::io;
 use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker, ready};
 use std::time::Duration;
+use std::{future, io, mem};
 
 use bytes::Bytes;
 use russh::client::{self, AuthResult, DisconnectReason, Handle, Msg};
@@ -23,12 +22,12 @@ use russh::{
 };
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio::time::{Instant, timeout};
+use tokio::time::{self, Instant};
 
-use crate::algorithms::{WINDOW_SIZE, client_config, no_common_algorithm};
-use crate::error::{Error, Result, TernErrorCode, printable};
+use crate::algorithms::{self, WINDOW_SIZE};
+use crate::error::{self, Error, Result, TernErrorCode};
 use crate::keys::SigningKey;
-use crate::task::spawn;
+use crate::task;
 
 /// How long a goodbye may take before the socket is closed anyway.
 const GOODBYE_TIME: Duration = Duration::from_secs(2);
@@ -49,13 +48,17 @@ pub type HostKeyCheck =
 /// A server's host key, in OpenSSH form.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostKey {
+    /// The SSH name of its type, such as `ssh-ed25519`.
     pub algorithm: String,
+    /// The public key, as in a `known_hosts` line but not base64.
     pub blob: Vec<u8>,
 }
 
 /// Who is signing in, and with what.
 pub struct Login {
+    /// The account on the server.
     pub username: String,
+    /// The key to sign in with.
     pub key: Arc<SigningKey>,
     /// The server has this long to get as far as showing its host key.
     pub greeting_time: Duration,
@@ -64,6 +67,7 @@ pub struct Login {
 // MARK: Status
 
 /// What everyone holding a piece of the connection can see of it.
+#[derive(Default)]
 struct Status {
     greeting: Mutex<Greeting>,
     /// How many times something has arrived.
@@ -80,18 +84,6 @@ struct Status {
 }
 
 impl Status {
-    fn new() -> Arc<Self> {
-        Arc::new(Self {
-            greeting: Mutex::default(),
-            arrivals: AtomicU64::new(0),
-            key_exchange: Mutex::default(),
-            greeted: watch::Sender::new(false),
-            ended: watch::Sender::new(None),
-            closing: AtomicBool::new(false),
-            abandoned: watch::Sender::new(false),
-        })
-    }
-
     fn is_open(&self) -> bool {
         self.ended.borrow().is_none()
     }
@@ -124,11 +116,11 @@ impl Status {
         let mut greeted = self.greeted.subscribe();
         loop {
             let start = Instant::now();
-            if timeout(limit, greeted.wait_for(|greeted| *greeted))
+            if time::timeout(limit, greeted.wait_for(|greeted| *greeted))
                 .await
                 .is_ok()
             {
-                std::future::pending::<()>().await;
+                future::pending::<()>().await;
             }
             if start.elapsed() < limit + OVERSLEPT {
                 break;
@@ -144,7 +136,7 @@ impl Status {
         loop {
             let start = Instant::now();
             let arrivals = self.arrivals.load(Ordering::Relaxed);
-            tokio::time::sleep(limit).await;
+            time::sleep(limit).await;
             if start.elapsed() < limit + OVERSLEPT
                 && self.arrivals.load(Ordering::Relaxed) == arrivals
             {
@@ -156,12 +148,12 @@ impl Status {
     /// Why the handshake or the sign-in broke off.
     async fn why(&self, error: &russh::Error) -> Error {
         {
-            let greeting = self.greeting.lock().unwrap();
+            let greeting = self.greeting.lock().expect("no holder panicked");
             if let Some(banner) = &greeting.unsupported {
-                return Error::new(TernErrorCode::UnsupportedProtocol, printable(banner));
+                return Error::new(TernErrorCode::UnsupportedProtocol, error::printable(banner));
             }
-            // Linux ends a refusal with a reset when this side's greeting got there first, so that one
-            // counts however the connection broke.
+            // Linux ends a refusal with a reset when this side's greeting got there first, so that
+            // one counts however the connection broke.
             if let Some(foreign) = greeting.foreign()
                 && (greeting.refusal.is_some()
                     || matches!(error, russh::Error::Version | russh::Error::Disconnect))
@@ -174,7 +166,7 @@ impl Status {
             return error;
         }
         // The session records a better reason, if it has one, just before it goes away.
-        timeout(Duration::from_secs(1), self.ended())
+        time::timeout(Duration::from_secs(1), self.ended())
             .await
             .ok()
             .flatten()
@@ -185,7 +177,9 @@ impl Status {
 /// russh's errors in the app's terms.
 fn translate(error: &russh::Error) -> Error {
     match error {
-        russh::Error::NoCommonAlgo { kind, theirs, .. } => no_common_algorithm(kind, theirs),
+        russh::Error::NoCommonAlgo { kind, theirs, .. } => {
+            algorithms::no_common_algorithm(kind, theirs)
+        }
         russh::Error::WrongServerSig | russh::Error::Signature(_) => {
             TernErrorCode::BadHostKeySignature.into()
         }
@@ -201,11 +195,14 @@ fn translate(error: &russh::Error) -> Error {
         russh::Error::Join(_) => TernErrorCode::Internal.into(),
         russh::Error::PacketAuth | russh::Error::DecryptionError => Error::new(
             TernErrorCode::Protocol,
-            "A packet arrived damaged or was tampered with",
+            "A packet arrived damaged or was tampered with".to_owned(),
         ),
         // Written here or in russh, in words of its own.
-        russh::Error::InvalidConfig(reason) => Error::new(TernErrorCode::Protocol, reason),
-        other => Error::new(TernErrorCode::Protocol, printable(&other.to_string())),
+        russh::Error::InvalidConfig(reason) => Error::new(TernErrorCode::Protocol, reason.clone()),
+        other => Error::new(
+            TernErrorCode::Protocol,
+            error::printable(&other.to_string()),
+        ),
     }
 }
 
@@ -237,12 +234,13 @@ impl Greeting {
             return None;
         }
         Some(match self.refusal {
-            Some(refusal) => Error::new(TernErrorCode::ServerDisconnected, refusal),
+            Some(refusal) => Error::new(TernErrorCode::ServerDisconnected, refusal.to_owned()),
             None => TernErrorCode::MalformedServerHello.into(),
         })
     }
 
     /// False once the server has shown that it speaks another version of SSH.
+    #[must_use]
     fn read(&mut self, bytes: &[u8]) -> bool {
         self.heard |= !bytes.is_empty();
         for &byte in bytes {
@@ -255,7 +253,7 @@ impl Greeting {
                 }
                 continue;
             }
-            let line = String::from_utf8_lossy(&std::mem::take(&mut self.line))
+            let line = String::from_utf8_lossy(&mem::take(&mut self.line))
                 .trim_end_matches('\r')
                 .to_owned();
             if line.starts_with("SSH-2.0-") || line.starts_with("SSH-1.99-") {
@@ -289,7 +287,7 @@ impl<S: AsyncRead + Unpin> AsyncRead for Watched<S> {
         self.status.arrivals.fetch_add(1, Ordering::Relaxed);
         if !self.greeted {
             let status = self.status.clone();
-            let mut greeting = status.greeting.lock().unwrap();
+            let mut greeting = status.greeting.lock().expect("no holder panicked");
             if !greeting.read(&buf.filled()[start..]) {
                 return Poll::Ready(Err(io::ErrorKind::Unsupported.into()));
             }
@@ -349,7 +347,8 @@ impl client::Handler for Callbacks {
             algorithm: key.algorithm().to_string(),
             blob: key.to_bytes()?,
         };
-        // russh doesn't look at the stream while this runs, so a closed socket wouldn't end the wait.
+        // russh doesn't look at the stream while this runs, so a closed socket wouldn't end the
+        // wait.
         let mut abandoned = self.status.abandoned.subscribe();
         tokio::select! {
             trusted = (self.check)(host_key) => Ok(trusted),
@@ -366,7 +365,7 @@ impl client::Handler for Callbacks {
         self.status
             .key_exchange
             .lock()
-            .unwrap()
+            .expect("no holder panicked")
             .get_or_insert_with(|| names.kex.as_ref().to_owned());
         Ok(())
     }
@@ -379,13 +378,13 @@ impl client::Handler for Callbacks {
             // Asked for from here.
             _ if self.status.closing.load(Ordering::SeqCst) => None,
             DisconnectReason::ReceivedDisconnect(info) => {
-                let message = printable(&info.message);
+                let message = error::printable(&info.message);
                 (!message.is_empty())
                     .then(|| Error::new(TernErrorCode::ServerDisconnected, message))
             }
             DisconnectReason::Error(russh::Error::UnknownKey) => Some(Error::new(
                 TernErrorCode::Protocol,
-                "Its host key changed during the session",
+                "Its host key changed during the session".to_owned(),
             )),
             DisconnectReason::Error(e) => {
                 Some(translate(&e)).filter(|e| e.code != TernErrorCode::ConnectionClosed)
@@ -417,7 +416,7 @@ impl From<SendError> for SignFailure {
     }
 }
 
-struct Signer<'a>(&'a SigningKey);
+struct Signer<'key>(&'key SigningKey);
 
 impl russh::Signer for Signer<'_> {
     type Error = SignFailure;
@@ -496,7 +495,8 @@ struct Inner {
     banner: String,
 }
 
-/// Ends russh's session unless the handshake finishes, so a cancelled connect leaves nothing behind.
+/// Ends russh's session unless the handshake finishes, so a cancelled connect leaves nothing
+/// behind.
 struct Unfinished {
     status: Arc<Status>,
     close_socket: Option<CloseSocket>,
@@ -522,7 +522,7 @@ impl Connection {
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
-        let status = Status::new();
+        let status = Arc::new(Status::default());
         let mut unfinished = Unfinished {
             status: status.clone(),
             close_socket: Some(close_socket.clone()),
@@ -536,14 +536,15 @@ impl Connection {
             status: status.clone(),
             check,
         };
+        let connecting = client::connect_stream(algorithms::client_config(), stream, callbacks);
         let mut handle = tokio::select! {
-            handle = client::connect_stream(client_config(), stream, callbacks) => match handle {
+            handle = connecting => match handle {
                 Ok(handle) => handle,
                 Err(e) => return Err(status.why(&e).await),
             },
             () = status.too_slow(login.greeting_time) => {
                 // A mail server, say, greets and then waits.
-                let foreign = status.greeting.lock().unwrap().foreign();
+                let foreign = status.greeting.lock().expect("no holder panicked").foreign();
                 return Err(foreign.unwrap_or(TernErrorCode::ServerSilent.into()));
             }
         };
@@ -553,16 +554,16 @@ impl Connection {
         let key_exchange = status
             .key_exchange
             .lock()
-            .unwrap()
+            .expect("no holder panicked")
             .clone()
             .unwrap_or_default();
         let banner = status
             .greeting
             .lock()
-            .unwrap()
+            .expect("no holder panicked")
             .banner
             .as_deref()
-            .map(printable)
+            .map(error::printable)
             .unwrap_or_default();
         Ok(Self(Arc::new(Inner {
             handle,
@@ -574,16 +575,19 @@ impl Connection {
     }
 
     /// The key exchange that was negotiated, by its SSH name.
+    #[must_use]
     pub fn key_exchange(&self) -> &str {
         &self.0.key_exchange
     }
 
     /// The server's identification line, safe to show.
+    #[must_use]
     pub fn banner(&self) -> &str {
         &self.0.banner
     }
 
     /// False as soon as either side has started to close.
+    #[must_use]
     pub fn is_active(&self) -> bool {
         self.0.is_active()
     }
@@ -610,6 +614,9 @@ impl Connection {
         }
     }
 
+    /// Opens a login shell in a terminal of this size, in characters.
+    ///
+    /// Dropping the future closes the shell.
     pub fn open_shell(
         &self,
         columns: u32,
@@ -618,6 +625,9 @@ impl Connection {
         self.start(Program::Shell { columns, rows })
     }
 
+    /// Runs a command line with an empty stdin and no terminal.
+    ///
+    /// Dropping the future closes its channel. A command that hasn't left yet doesn't run.
     pub fn exec(&self, command: Vec<u8>) -> impl Future<Output = Result<Channel>> + Send + 'static {
         self.start(Program::Command(command))
     }
@@ -628,7 +638,7 @@ impl Connection {
             // In a task of its own, so that giving up halfway still closes the channel: a finished
             // channel that nobody takes is dropped, and dropping it closes it.
             let (mut done, channel) = oneshot::channel();
-            spawn(async move {
+            task::spawn(async move {
                 let started = inner.start(program, &mut done).await;
                 let _ = done.send(started);
             });
@@ -644,7 +654,7 @@ impl Connection {
         if inner.status.closing.swap(true, Ordering::SeqCst) || !inner.status.is_open() {
             return;
         }
-        spawn(async move {
+        task::spawn(async move {
             let goodbye = async {
                 let _ = inner
                     .handle
@@ -652,7 +662,7 @@ impl Connection {
                     .await;
                 inner.status.ended().await;
             };
-            let _ = timeout(GOODBYE_TIME, goodbye).await;
+            let _ = time::timeout(GOODBYE_TIME, goodbye).await;
             (inner.close_socket)();
         });
     }
@@ -736,11 +746,11 @@ impl Inner {
 
 fn open_failure(reason: &ChannelOpenFailure) -> String {
     match reason {
-        ChannelOpenFailure::AdministrativelyProhibited => "Not allowed by the server".into(),
-        ChannelOpenFailure::ConnectFailed => "The connection failed".into(),
-        ChannelOpenFailure::UnknownChannelType => "Sessions aren't supported".into(),
-        ChannelOpenFailure::ResourceShortage => "The server is out of resources".into(),
-        ChannelOpenFailure::Other { reason, .. } => printable(reason),
+        ChannelOpenFailure::AdministrativelyProhibited => "Not allowed by the server".to_owned(),
+        ChannelOpenFailure::ConnectFailed => "The connection failed".to_owned(),
+        ChannelOpenFailure::UnknownChannelType => "Sessions aren't supported".to_owned(),
+        ChannelOpenFailure::ResourceShortage => "The server is out of resources".to_owned(),
+        ChannelOpenFailure::Other { reason, .. } => error::printable(reason),
     }
 }
 
@@ -763,6 +773,7 @@ pub enum Output {
     Bytes(Bytes),
     /// The channel is closed.
     Closed {
+        /// `None` if a signal ended the program, or the channel closed first.
         exit_status: Option<u32>,
         /// The whole connection went away, not just this channel.
         connection_lost: bool,
@@ -789,7 +800,7 @@ impl Channel {
             let _ = input.send(first);
         }
         let closed = Arc::new(watch::Sender::new(false));
-        spawn(write_input(
+        task::spawn(write_input(
             writer,
             queue,
             closed.subscribe(),
@@ -803,13 +814,17 @@ impl Channel {
         }
     }
 
+    /// False once the channel is closed, or its connection.
+    #[must_use]
     pub fn is_active(&self) -> bool {
         !*self.closed.borrow()
             && self.status.is_open()
             && !self.status.closing.load(Ordering::SeqCst)
     }
 
-    #[cfg(test)]
+    /// Whether the task that sends this channel's input is still there.
+    #[cfg(all(test, not(miri)))]
+    #[must_use]
     pub fn has_writer(&self) -> bool {
         !self.input.is_closed()
     }
@@ -819,6 +834,7 @@ impl Channel {
         let _ = self.input.send(Input::Bytes(bytes));
     }
 
+    /// Tells the program that its terminal has a new size, in characters.
     pub fn resize(&self, columns: u32, rows: u32) {
         let _ = self.input.send(Input::Resize { columns, rows });
     }
@@ -871,10 +887,11 @@ async fn write_input(
             }
         }
     };
-    // Input can be stuck for good behind a program that reads nothing. Don't let it hold up a close.
+    // Input can be stuck for good behind a program that reads nothing. Don't let it hold up a
+    // close.
     let too_late = async {
         let _ = closed.wait_for(|closed| *closed).await;
-        tokio::time::sleep(LAST_INPUT_TIME).await;
+        time::sleep(LAST_INPUT_TIME).await;
     };
     tokio::select! {
         () = send => {}
@@ -923,18 +940,26 @@ impl Reader {
         rows: u32,
     ) -> Result<()> {
         writer
-            .request_pty(true, "xterm-256color", columns, rows, 0, 0, &[])
+            .request_pty(
+                /* want_reply */ true,
+                "xterm-256color",
+                columns,
+                rows,
+                0,
+                0,
+                &[],
+            )
             .await
             .map_err(|e| translate(&e))?;
         // Most servers only take LANG and LC_* (AcceptEnv). A refusal does no harm.
         for (name, value) in [("LANG", "en_US.UTF-8"), ("COLORTERM", "truecolor")] {
             writer
-                .set_env(false, name, value)
+                .set_env(/* want_reply */ false, name, value)
                 .await
                 .map_err(|e| translate(&e))?;
         }
         writer
-            .request_shell(true)
+            .request_shell(/* want_reply */ true)
             .await
             .map_err(|e| translate(&e))?;
         // Only now the answers, which come in order: waiting for each would cost a round trip more.
@@ -953,7 +978,7 @@ impl Reader {
         command: Vec<u8>,
     ) -> Result<()> {
         writer
-            .exec(true, command)
+            .exec(/* want_reply */ true, command)
             .await
             .map_err(|e| translate(&e))?;
         if !self.accepted().await {
@@ -1017,7 +1042,7 @@ impl Reader {
                 Some(other) => self.note(&other),
                 None => {
                     // The session is gone. Wait until everyone can see that.
-                    let _ = timeout(Duration::from_secs(1), status.ended()).await;
+                    let _ = time::timeout(Duration::from_secs(1), status.ended()).await;
                     break !status.closing.load(Ordering::SeqCst);
                 }
             }
@@ -1056,7 +1081,7 @@ mod tests {
         let reason = "The server's RSA host key has only 1024 bits";
         assert_eq!(
             translate(&russh::Error::InvalidConfig(reason.into())),
-            Error::new(TernErrorCode::Protocol, reason)
+            Error::new(TernErrorCode::Protocol, reason.to_owned())
         );
     }
 
@@ -1064,7 +1089,8 @@ mod tests {
     fn a_line_without_an_end_stays_small() {
         let mut greeting = Greeting::default();
         // Miri is slow.
-        for _ in 0..if cfg!(miri) { 20 } else { 1000 } {
+        let reads = if cfg!(miri) { 20 } else { 1000 };
+        for _ in 0..reads {
             assert!(greeting.read(&[b'x'; 1024]));
         }
         assert!(greeting.line.len() <= Greeting::LONGEST_LINE);

@@ -1,0 +1,5 @@
+# https://google.github.io/styleguide/rustguide.html. The options that only nightly has: format with
+# `cargo +nightly fmt`. Stable warns about them and leaves such code as it is.
+format_macro_matchers = true
+hex_literal_case = "Lower"
+imports_granularity = "Module"
