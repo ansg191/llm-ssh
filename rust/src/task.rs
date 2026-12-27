@@ -9,11 +9,10 @@
 //! thread runs that clock and nothing else: it only ever wakes tasks, which Swift then polls.
 
 use std::ffi::c_void;
-use std::panic::{self, AssertUnwindSafe};
 use std::pin::Pin;
 use std::ptr::NonNull;
 use std::sync::{Arc, OnceLock};
-use std::task::{Context, Poll, Wake, Waker};
+use std::task::{Context, Wake, Waker};
 use std::{fmt, future, thread};
 
 use tokio::runtime::{self, Handle};
@@ -111,9 +110,6 @@ impl TernTask {
     }
 
     /// Runs the future until it waits for something. True once it has finished.
-    ///
-    /// A panic finishes the task too. It must not unwind into Swift, and a bug that some server
-    /// trips over should cost that one connection, not the app.
     #[must_use]
     pub fn poll(&mut self) -> bool {
         let Some(future) = self.future.as_mut() else {
@@ -121,18 +117,11 @@ impl TernTask {
         };
         let mut cx = Context::from_waker(&self.waker);
         let _clock = clock().enter();
-        let finished = panic::catch_unwind(AssertUnwindSafe(|| future.as_mut().poll(&mut cx)))
-            .map_or(true, |poll| poll == Poll::Ready(()));
+        let finished = future.as_mut().poll(&mut cx).is_ready();
         if finished {
-            self.discard();
+            self.future = None;
         }
         finished
-    }
-
-    /// Drops the future. A panic in a destructor goes no further than one in `poll`.
-    fn discard(&mut self) {
-        let future = self.future.take();
-        let _ = panic::catch_unwind(AssertUnwindSafe(|| drop(future)));
     }
 }
 
@@ -148,7 +137,7 @@ impl Drop for TernTask {
     fn drop(&mut self) {
         // Dropping a future runs its destructors, which may touch timers.
         let _clock = clock().enter();
-        self.discard();
+        self.future = None;
     }
 }
 
@@ -227,12 +216,6 @@ mod tests {
         assert!(task.poll(), "a finished task stays finished");
         drop(task);
         assert_eq!(Arc::strong_count(&wakes), 1);
-    }
-
-    #[test]
-    fn a_panic_finishes_the_task() {
-        let mut task = TernTask::new(async { panic!("expected by this test") });
-        assert!(task.poll());
     }
 
     #[test]

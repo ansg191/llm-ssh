@@ -11,7 +11,7 @@ use std::{error, fmt, result};
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TernErrorCode {
-    /// Something in this library went wrong that no one planned for (a caught panic, say).
+    /// Something in this library went wrong that no one planned for (AWS-LC failing, say).
     Internal = 0x01,
 
     /// No key exchange in common. The detail lists the server's, separated by commas.

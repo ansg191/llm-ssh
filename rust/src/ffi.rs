@@ -6,8 +6,8 @@
 //!   with the matching `..._free`. The free functions accept NULL.
 //! - A function that starts something slow returns a `TernTask`. Its result goes to the `out` and
 //!   `error` pointers while the task is polled, so they have to stay valid until it is freed.
-//!   Exactly one of the two is set when it finishes, and both start as NULL. If neither is, this
-//!   library has a bug: it panicked.
+//!   Exactly one of the two is set when it finishes, and both start as NULL.
+//! - A panic is a bug in this library. It ends the process and never unwinds into the caller.
 //! - What an output pointer pointed to before is overwritten, not freed.
 //! - A function borrows the keys, connections and channels it gets. A task keeps what it needs, so
 //!   they may be freed before it.

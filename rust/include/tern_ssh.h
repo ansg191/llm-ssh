@@ -17,7 +17,7 @@
 /// group: 1 for the handshake, 2 for signing in, 3 for the connection, 4 for channels and 5 for
 /// keys.
 typedef enum TernErrorCode {
-  /// Something in this library went wrong that no one planned for (a caught panic, say).
+  /// Something in this library went wrong that no one planned for (AWS-LC failing, say).
   TernErrorCode_Internal = 1,
   /// No key exchange in common. The detail lists the server's, separated by commas.
   TernErrorCode_NoCommonKeyExchange = 16,

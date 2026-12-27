@@ -42,13 +42,18 @@ tokio = { version = "1.55.0", features = ["rt-multi-thread", "test-util"] }
 [patch.crates-io]
 russh-util = { path = "russh-util" }
 
+[profile.dev]
+# As in a release, below.
+panic = "abort"
+
 # Unoptimized cryptography is slow enough to notice, also in a debug build of the app.
 [profile.dev.package."*"]
 opt-level = 2
 
 [profile.release]
-# A panic has to stay catchable: it costs one connection, not the app.
-panic = "unwind"
+# A panic is a bug, so it crashes the app. Stopping on the spot, rather than unwinding to the C
+# interface first, keeps the line that panicked in the crash report.
+panic = "abort"
 codegen-units = 1
 lto = "fat"
 # A third smaller than 3. Signing in takes a millisecond of CPU more, and the cipher is assembly.
