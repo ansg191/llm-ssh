@@ -43,7 +43,7 @@ nonisolated enum Keychain {
         }
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        let status = unsafe SecItemCopyMatching(query as CFDictionary, &result)
         switch status {
         case errSecSuccess: return result as? Data
         case errSecItemNotFound: return nil

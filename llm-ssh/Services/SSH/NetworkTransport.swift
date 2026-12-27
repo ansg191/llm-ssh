@@ -235,32 +235,32 @@ nonisolated final class NetworkTransport: Sendable {
 
     /// What Rust gets. It owns a reference to this transport, until Rust gives it back.
     func makeTernTransport() -> TernTransport {
-        TernTransport(object: TernObject(retaining: self), vtable: Self.vtable.pointer)
+        unsafe TernTransport(object: TernObject(retaining: self), vtable: Self.vtable.pointer)
     }
 
-    private static let vtable = VTable(TernTransportVTable(
+    private static let vtable = unsafe VTable(TernTransportVTable(
         receive: { ctx, max, reply in
-            nonisolated(unsafe) let reply = reply
-            NetworkTransport.from(ctx).receive(maximumLength: Int(max)) { result in
+            nonisolated(unsafe) let reply = unsafe reply
+            unsafe NetworkTransport.from(ctx).receive(maximumLength: Int(max)) { result in
                 switch result {
-                case .success(.data(let data)): data.withSlice { tern_receive_finish(reply, $0, TernIoStatus_Ok) }
-                case .success(.endOfStream): tern_receive_finish(reply, TernSlice(), TernIoStatus_EndOfStream)
-                case .failure: tern_receive_finish(reply, TernSlice(), TernIoStatus_Failed)
+                case .success(.data(let data)): unsafe data.withSlice { unsafe tern_receive_finish(reply, $0, TernIoStatus_Ok) }
+                case .success(.endOfStream): unsafe tern_receive_finish(reply, TernSlice(), TernIoStatus_EndOfStream)
+                case .failure: unsafe tern_receive_finish(reply, TernSlice(), TernIoStatus_Failed)
                 }
             }
         },
         send: { ctx, data, count, reply in
-            nonisolated(unsafe) let reply = reply
-            NetworkTransport.from(ctx).send(TernSlice(data: data, len: count).copy) { failure in
-                tern_send_finish(reply, failure == nil ? TernIoStatus_Ok : TernIoStatus_Failed)
+            nonisolated(unsafe) let reply = unsafe reply
+            unsafe NetworkTransport.from(ctx).send(TernSlice(data: data, len: count).copy) { failure in
+                unsafe tern_send_finish(reply, failure == nil ? TernIoStatus_Ok : TernIoStatus_Failed)
             }
         },
-        close: { NetworkTransport.from($0).close() },
-        release: { TernObject.release($0) }
+        close: { unsafe NetworkTransport.from($0).close() },
+        release: { unsafe TernObject.release($0) }
     ))
 
     private static func from(_ ctx: UnsafeMutableRawPointer?) -> NetworkTransport {
-        Unmanaged.fromOpaque(ctx!).takeUnretainedValue()
+        unsafe Unmanaged.fromOpaque(ctx!).takeUnretainedValue()
     }
 }
 

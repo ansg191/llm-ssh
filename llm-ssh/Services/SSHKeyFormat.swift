@@ -54,7 +54,7 @@ nonisolated enum KeyPolicy {
 
     /// Why a stored public key breaks the policy, or nil if it's fine.
     static func violation(forPublicBlob blob: Data) -> String? {
-        let reason = blob.withSlice(tern_key_policy_violation).take { String(decoding: $0, as: UTF8.self) }
+        let reason = unsafe blob.withSlice(tern_key_policy_violation).take { unsafe String(decoding: $0, as: UTF8.self) }
         return reason.isEmpty ? nil : reason
     }
 }
@@ -113,7 +113,7 @@ nonisolated struct SSHWriter {
     private(set) var data = Data()
 
     mutating func uint32(_ value: UInt32) {
-        withUnsafeBytes(of: value.bigEndian) { data.append(contentsOf: $0) }
+        withUnsafeBytes(of: value.bigEndian) { unsafe data.append(contentsOf: $0) }
     }
 
     mutating func bytes(_ bytes: Data) {

@@ -101,23 +101,23 @@ nonisolated struct SSHConnectionInfo: Sendable {
 ///
 /// Rust (rust/src) speaks SSH; the bytes go through a `NetworkTransport`. Everything this throws has
 /// a description that can be shown.
-nonisolated final class SSHConnection: @unchecked Sendable {
+@safe nonisolated final class SSHConnection: @unchecked Sendable {
     let info: SSHConnectionInfo
     /// Rust's side works from any thread.
     private let raw: OpaquePointer
     private let transport: NetworkTransport
 
     private init(raw: OpaquePointer, transport: NetworkTransport, hostKey: PresentedHostKey) {
-        self.raw = raw
+        unsafe self.raw = raw
         self.transport = transport
         info = SSHConnectionInfo(
-            keyExchange: KeyExchange(algorithm: tern_connection_key_exchange(raw).string),
-            serverBanner: tern_connection_server_banner(raw).string,
+            keyExchange: KeyExchange(algorithm: unsafe tern_connection_key_exchange(raw).string),
+            serverBanner: unsafe tern_connection_server_banner(raw).string,
             hostKey: hostKey
         )
     }
 
-    deinit { tern_connection_free(raw) }
+    deinit { unsafe tern_connection_free(raw) }
 
     /// Connects and signs in. Whatever `validateHostKey` throws ends the attempt and is thrown from
     /// here; it can take as long as the user needs. Cancelling the task closes the connection.
@@ -135,10 +135,10 @@ nonisolated final class SSHConnection: @unchecked Sendable {
         let transport = try await NetworkTransport.connect(host: host, port: port)
         let check = HostKeyCheck(validateHostKey)
         do {
-            let raw = try await RustRuntime.object { out, error in
-                withExtendedLifetime(privateKey) {
-                    Data(username.utf8).withSlice { username in
-                        let options = TernConnectOptions(
+            let raw = try await unsafe RustRuntime.object { out, error in
+                unsafe withExtendedLifetime(privateKey) {
+                    unsafe Data(username.utf8).withSlice { username in
+                        let options = unsafe TernConnectOptions(
                             username: username,
                             key: privateKey.raw,
                             transport: transport.makeTernTransport(),
@@ -146,11 +146,11 @@ nonisolated final class SSHConnection: @unchecked Sendable {
                             // Only the greeting is timed, not the user at the host key prompt.
                             greeting_timeout_ms: 15_000
                         )
-                        return tern_connect(options, out, error)
+                        return unsafe tern_connect(options, out, error)
                     }
                 }
             }
-            return SSHConnection(raw: raw, transport: transport, hostKey: check.hostKey)
+            return unsafe SSHConnection(raw: raw, transport: transport, hostKey: check.hostKey)
         } catch let error as RustError {
             switch error.code {
             case TernErrorCode_HostKeyRejected: throw check.failure ?? SSHClientError(error)
@@ -174,12 +174,12 @@ nonisolated final class SSHConnection: @unchecked Sendable {
     // MARK: Life and death
 
     /// False as soon as either side has started to close.
-    var isActive: Bool { tern_connection_is_active(raw) }
+    var isActive: Bool { unsafe tern_connection_is_active(raw) }
 
     /// Waits for the connection to end. Returns what ended it, or nil if it was simply closed.
     func waitUntilClosed() async -> (any Error)? {
-        let error = Slot<OpaquePointer?>(nil)
-        await RustTask(tern_connection_wait_closed(raw, error.pointer)).finish()
+        let error = unsafe Slot<OpaquePointer?>(nil)
+        await unsafe RustTask(tern_connection_wait_closed(raw, error.pointer)).finish()
         guard let ended = unsafe OwnedError(owning: error.value) else { return nil }
         return Self.describe(RustError(ended), transport: transport)
     }
@@ -187,8 +187,8 @@ nonisolated final class SSHConnection: @unchecked Sendable {
     /// Asks the server for a sign of life. The limit leaves time for a phone's radio to wake up.
     func ping(timeout: Duration = .seconds(10)) async -> Bool {
         let alive = Slot(false)
-        await RustTask(tern_connection_ping(raw, UInt32(clamping: Int(timeout / .milliseconds(1))), alive.pointer)).finish()
-        return alive.value
+        await unsafe RustTask(tern_connection_ping(raw, UInt32(clamping: Int(timeout / .milliseconds(1))), alive.pointer)).finish()
+        return unsafe alive.value
     }
 
     /// Runs when the network is usable again after a gap. The connection may not have survived it.
@@ -197,7 +197,7 @@ nonisolated final class SSHConnection: @unchecked Sendable {
     }
 
     /// Says goodbye and closes.
-    func close() { tern_connection_close(raw) }
+    func close() { unsafe tern_connection_close(raw) }
 
     /// Gives up on a server that stopped answering. A goodbye would only wait for it again.
     func abandon() -> any Error {
@@ -209,8 +209,8 @@ nonisolated final class SSHConnection: @unchecked Sendable {
 
     /// Opens a login shell in a terminal of this size.
     func openShell(columns: Int, rows: Int) async throws -> SSHChannel {
-        try await openChannel { [raw] out, error in
-            tern_connection_open_shell(raw, UInt32(clamping: columns), UInt32(clamping: rows), out, error)
+        try await unsafe openChannel { [raw] out, error in
+            unsafe tern_connection_open_shell(raw, UInt32(clamping: columns), UInt32(clamping: rows), out, error)
         }
     }
 
@@ -243,8 +243,8 @@ nonisolated final class SSHConnection: @unchecked Sendable {
         var capture = OutputCapture(maxBytes: maxBytes)
         let channel: SSHChannel
         do {
-            channel = try await openChannel { [raw] out, error in
-                Data(command.utf8).withSlice { tern_connection_exec(raw, $0, out, error) }
+            channel = try await unsafe openChannel { [raw] out, error in
+                unsafe Data(command.utf8).withSlice { unsafe tern_connection_exec(raw, $0, out, error) }
             }
         } catch is CancellationError {
             return capture.result(exitStatus: nil)
@@ -264,7 +264,7 @@ nonisolated final class SSHConnection: @unchecked Sendable {
         _ start: (UnsafeMutablePointer<OpaquePointer?>, UnsafeMutablePointer<OpaquePointer?>) -> OpaquePointer?
     ) async throws -> SSHChannel {
         do {
-            return SSHChannel(raw: try await RustRuntime.object(start))
+            return try await unsafe SSHChannel(raw: RustRuntime.object(start))
         } catch let error as RustError {
             throw Self.describe(error, transport: transport)
         }
@@ -272,7 +272,7 @@ nonisolated final class SSHConnection: @unchecked Sendable {
 }
 
 /// A shell or a command on a connection.
-nonisolated final class SSHChannel: @unchecked Sendable {
+@safe nonisolated final class SSHChannel: @unchecked Sendable {
     enum Event: Sendable {
         /// stdout and stderr, interleaved.
         case output([UInt8])
@@ -283,19 +283,19 @@ nonisolated final class SSHChannel: @unchecked Sendable {
     /// Rust's side works from any thread.
     private let raw: OpaquePointer
 
-    fileprivate init(raw: OpaquePointer) { self.raw = raw }
+    fileprivate init(raw: OpaquePointer) { unsafe self.raw = raw }
 
-    deinit { tern_channel_free(raw) }
+    deinit { unsafe tern_channel_free(raw) }
 
     /// Waits for the next event, or returns nil if this task is cancelled. One read at a time.
     ///
     /// The server may only send as much as gets read here, so a flood of output can't pile up.
     func read() async -> Event? {
-        let slot = Slot(TernChannelEvent())
-        guard await RustTask(tern_channel_read(raw, slot.pointer)).finishUnlessCancelled() else { return nil }
-        let event = slot.value
-        if event.kind == TernChannelEventKind_Output { return .output(event.output.take(Array.init)) }
-        return .closed(
+        let slot = unsafe Slot(TernChannelEvent())
+        guard await unsafe RustTask(tern_channel_read(raw, slot.pointer)).finishUnlessCancelled() else { return nil }
+        let event = unsafe slot.value
+        if unsafe event.kind == TernChannelEventKind_Output { return unsafe .output(event.output.take(Array.init)) }
+        return unsafe .closed(
             exitStatus: event.has_exit_status ? Int(event.exit_status) : nil,
             connectionLost: event.connection_lost
         )
@@ -303,15 +303,15 @@ nonisolated final class SSHChannel: @unchecked Sendable {
 
     /// Queues input. It leaves in the order it was written.
     func write(_ bytes: some ContiguousBytes) {
-        bytes.withSlice { tern_channel_write(raw, $0) }
+        unsafe bytes.withSlice { unsafe tern_channel_write(raw, $0) }
     }
 
     func resize(columns: Int, rows: Int) {
-        tern_channel_resize(raw, UInt32(clamping: columns), UInt32(clamping: rows))
+        unsafe tern_channel_resize(raw, UInt32(clamping: columns), UInt32(clamping: rows))
     }
 
     /// Closes the channel. A read that is waiting ends at once.
-    func close() { tern_channel_close(raw) }
+    func close() { unsafe tern_channel_close(raw) }
 }
 
 /// Passes the server's host key to the app and the app's decision back.
@@ -332,28 +332,28 @@ nonisolated private final class HostKeyCheck: Sendable {
 
     private func check(_ key: PresentedHostKey, _ reply: OpaquePointer?) {
         state.withLock { $0.hostKey = key }
-        nonisolated(unsafe) let reply = reply
+        nonisolated(unsafe) let reply = unsafe reply
         Task {
             do {
                 try await validate(key)
-                tern_host_key_finish(reply, true)
+                unsafe tern_host_key_finish(reply, true)
             } catch {
                 state.withLock { $0.failure = error }
-                tern_host_key_finish(reply, false)
+                unsafe tern_host_key_finish(reply, false)
             }
         }
     }
 
     func makeTernCheck() -> TernHostKeyCheck {
-        TernHostKeyCheck(object: TernObject(retaining: self), vtable: Self.vtable.pointer)
+        unsafe TernHostKeyCheck(object: TernObject(retaining: self), vtable: Self.vtable.pointer)
     }
 
-    private static let vtable = VTable(TernHostKeyCheckVTable(
+    private static let vtable = unsafe VTable(TernHostKeyCheckVTable(
         check: { ctx, algorithm, blob, reply in
-            Unmanaged<HostKeyCheck>.fromOpaque(ctx!).takeUnretainedValue()
+            unsafe Unmanaged<HostKeyCheck>.fromOpaque(ctx!).takeUnretainedValue()
                 .check(PresentedHostKey(keyType: algorithm.string, blob: blob.copy), reply)
         },
-        release: { TernObject.release($0) }
+        release: { unsafe TernObject.release($0) }
     ))
 }
 
