@@ -333,7 +333,11 @@ nonisolated private final class FakeServer: Sendable {
     var port: UInt16 { listener.port?.rawValue ?? 0 }
 
     init(says greeting: String, thenCloses closes: Bool = false) async throws {
-        listener = try NWListener(using: .tcp, on: .any)
+        // Only on 127.0.0.1. A listener on every address can get a port that another program already has on
+        // 127.0.0.1, and then the client reaches that program.
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
+        listener = try NWListener(using: parameters)
         let queue = DispatchQueue(label: "fake server")
         listener.newConnectionHandler = { [speaking, leaving] connection in
             connection.start(queue: queue)
@@ -344,7 +348,12 @@ nonisolated private final class FakeServer: Sendable {
             @Sendable func drain() {
                 connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, isComplete, error in
                     if data != nil { speaking.finish() }
-                    if isComplete || error != nil { leaving.finish() } else { drain() }
+                    if isComplete || error != nil {
+                        leaving.finish()
+                        connection.cancel()
+                    } else {
+                        drain()
+                    }
                 }
             }
             drain()
