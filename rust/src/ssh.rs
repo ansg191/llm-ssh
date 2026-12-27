@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker, ready};
 use std::time::Duration;
-use std::{future, io, mem};
+use std::{fmt, future, io, mem};
 
 use bytes::Bytes;
 use russh::client::{self, AuthResult, DisconnectReason, Handle, Msg};
@@ -39,10 +39,10 @@ const OVERSLEPT: Duration = Duration::from_secs(1);
 const MINIMUM_RSA_HOST_KEY_BITS: u32 = 2048;
 
 /// Closes the socket. May be called more than once.
-pub type CloseSocket = Arc<dyn Fn() + Send + Sync>;
+type CloseSocket = Arc<dyn Fn() + Send + Sync>;
 
 /// Decides whether to trust a server's host key. It can take as long as a person needs.
-pub type HostKeyCheck =
+type HostKeyCheck =
     Box<dyn Fn(HostKey) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
 
 /// A server's host key, in OpenSSH form.
@@ -195,7 +195,7 @@ fn translate(error: &russh::Error) -> Error {
         russh::Error::Join(_) => TernErrorCode::Internal.into(),
         russh::Error::PacketAuth | russh::Error::DecryptionError => Error::new(
             TernErrorCode::Protocol,
-            "A packet arrived damaged or was tampered with".to_owned(),
+            "A packet arrived damaged or was tampered with",
         ),
         // Written here or in russh, in words of its own.
         russh::Error::InvalidConfig(reason) => Error::new(TernErrorCode::Protocol, reason.clone()),
@@ -234,7 +234,7 @@ impl Greeting {
             return None;
         }
         Some(match self.refusal {
-            Some(refusal) => Error::new(TernErrorCode::ServerDisconnected, refusal.to_owned()),
+            Some(refusal) => Error::new(TernErrorCode::ServerDisconnected, refusal),
             None => TernErrorCode::MalformedServerHello.into(),
         })
     }
@@ -384,7 +384,7 @@ impl client::Handler for Callbacks {
             }
             DisconnectReason::Error(russh::Error::UnknownKey) => Some(Error::new(
                 TernErrorCode::Protocol,
-                "Its host key changed during the session".to_owned(),
+                "Its host key changed during the session",
             )),
             DisconnectReason::Error(e) => {
                 Some(translate(&e)).filter(|e| e.code != TernErrorCode::ConnectionClosed)
@@ -511,17 +511,34 @@ impl Drop for Unfinished {
     }
 }
 
+impl fmt::Debug for Connection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Connection")
+            .field("key_exchange", &self.key_exchange())
+            .field("banner", &self.banner())
+            .field("is_active", &self.is_active())
+            .finish_non_exhaustive()
+    }
+}
+
 impl Connection {
     /// Runs the handshake and signs in over a stream that is already connected.
-    pub async fn open<S>(
+    ///
+    /// `close_socket` may be called more than once. `check` decides whether to trust the server's
+    /// host key, and can take as long as a person needs.
+    pub async fn open<S, C, H, F>(
         stream: S,
-        close_socket: CloseSocket,
+        close_socket: C,
         login: Login,
-        check: HostKeyCheck,
+        check: H,
     ) -> Result<Self>
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+        C: Fn() + Send + Sync + 'static,
+        H: Fn(HostKey) -> F + Send + Sync + 'static,
+        F: Future<Output = bool> + Send + 'static,
     {
+        let close_socket: CloseSocket = Arc::new(close_socket);
         let status = Arc::new(Status::default());
         let mut unfinished = Unfinished {
             status: status.clone(),
@@ -534,7 +551,7 @@ impl Connection {
         };
         let callbacks = Callbacks {
             status: status.clone(),
-            check,
+            check: Box::new(move |host_key| Box::pin(check(host_key))),
         };
         let connecting = client::connect_stream(algorithms::client_config(), stream, callbacks);
         let mut handle = tokio::select! {
@@ -786,6 +803,14 @@ pub struct Channel {
     closed: Arc<watch::Sender<bool>>,
     reader: tokio::sync::Mutex<Reader>,
     status: Arc<Status>,
+}
+
+impl fmt::Debug for Channel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Channel")
+            .field("is_active", &self.is_active())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Channel {
@@ -1081,7 +1106,7 @@ mod tests {
         let reason = "The server's RSA host key has only 1024 bits";
         assert_eq!(
             translate(&russh::Error::InvalidConfig(reason.into())),
-            Error::new(TernErrorCode::Protocol, reason.to_owned())
+            Error::new(TernErrorCode::Protocol, reason)
         );
     }
 

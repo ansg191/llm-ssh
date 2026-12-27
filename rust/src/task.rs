@@ -14,7 +14,7 @@ use std::pin::Pin;
 use std::ptr::NonNull;
 use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll, Wake, Waker};
-use std::{future, thread};
+use std::{fmt, future, thread};
 
 use tokio::runtime::{self, Handle};
 
@@ -35,7 +35,7 @@ pub struct TernWaker {
 
 /// The functions of a [`TernWaker`].
 #[repr(C)]
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct TernWakerVTable {
     /// Asks for another poll. Called from any thread, any number of times, also while the task is
     /// being polled and after it finished.
@@ -133,6 +133,14 @@ impl TernTask {
     fn discard(&mut self) {
         let future = self.future.take();
         let _ = panic::catch_unwind(AssertUnwindSafe(|| drop(future)));
+    }
+}
+
+impl fmt::Debug for TernTask {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TernTask")
+            .field("finished", &self.future.is_none())
+            .finish_non_exhaustive()
     }
 }
 

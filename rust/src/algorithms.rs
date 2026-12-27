@@ -113,7 +113,7 @@ where
         AlgorithmKind::Kex => {
             let is_theirs = |weak: &str| theirs.clone().any(|name| name.as_ref() == weak);
             if let Some(weak) = WEAK_KEY_EXCHANGES.iter().find(|weak| is_theirs(weak)) {
-                return Error::new(TernErrorCode::WeakKeyExchange, (*weak).to_owned());
+                return Error::new(TernErrorCode::WeakKeyExchange, *weak);
             }
             TernErrorCode::NoCommonKeyExchange
         }
@@ -172,10 +172,7 @@ mod tests {
         );
         assert_eq!(
             error,
-            Error::new(
-                TernErrorCode::WeakKeyExchange,
-                "curve25519-sha256".to_owned()
-            )
+            Error::new(TernErrorCode::WeakKeyExchange, "curve25519-sha256")
         );
     }
 
@@ -198,7 +195,7 @@ mod tests {
         let error = no_common_algorithm(&AlgorithmKind::Cipher, ["aes256-ctr"]);
         assert_eq!(
             error,
-            Error::new(TernErrorCode::NoCommonCipher, "aes256-ctr".to_owned())
+            Error::new(TernErrorCode::NoCommonCipher, "aes256-ctr")
         );
     }
 }

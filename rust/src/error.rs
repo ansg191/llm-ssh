@@ -8,7 +8,8 @@ use std::{error, fmt, result};
 /// group: 1 for the handshake, 2 for signing in, 3 for the connection, 4 for channels and 5 for
 /// keys.
 #[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TernErrorCode {
     /// Something in this library went wrong that no one planned for (a caught panic, say).
     Internal = 0x01,
@@ -89,14 +90,20 @@ pub type Result<T, E = Error> = result::Result<T, E>;
 
 impl Error {
     /// An error whose code needs a `detail`. For the others there is `From`.
-    pub fn new(code: TernErrorCode, detail: String) -> Self {
-        Self { code, detail }
+    pub fn new<D>(code: TernErrorCode, detail: D) -> Self
+    where
+        D: Into<String>,
+    {
+        Self {
+            code,
+            detail: detail.into(),
+        }
     }
 }
 
 impl From<TernErrorCode> for Error {
     fn from(code: TernErrorCode) -> Self {
-        Self::new(code, String::new())
+        Self::new(code, "")
     }
 }
 

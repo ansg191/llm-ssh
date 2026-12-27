@@ -55,6 +55,12 @@ jobs:
           cargo clippy --locked --all-targets -- -D warnings
           cargo clippy --locked --target aarch64-apple-ios-sim -- -D warnings
 
+      # Finds links that readers of the documentation can't follow.
+      - name: Documentation
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --locked --no-deps
+
       # Also checks that include/tern_ssh.h matches the code.
       - name: Test
         run: cargo test --locked

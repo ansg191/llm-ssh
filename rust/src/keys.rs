@@ -9,6 +9,7 @@
 
 use std::fmt;
 use std::pin::Pin;
+use std::str::FromStr;
 
 use aws_lc_rs::encoding::{EcPrivateKeyBin, Pkcs8V1Der};
 use aws_lc_rs::rand::SystemRandom;
@@ -50,17 +51,23 @@ fn corrupt() -> Error {
 fn crypto() -> Error {
     Error::new(
         TernErrorCode::Internal,
-        "The cryptography library reported a failure".to_owned(),
+        "The cryptography library reported a failure",
     )
 }
 
 /// `what` reads well before "aren't supported".
-fn unsupported(what: &'static str) -> Error {
-    Error::new(TernErrorCode::KeyUnsupported, what.to_owned())
+fn unsupported<W>(what: W) -> Error
+where
+    W: Into<String>,
+{
+    Error::new(TernErrorCode::KeyUnsupported, what)
 }
 
-fn disallowed(reason: &'static str) -> Error {
-    Error::new(TernErrorCode::KeyDisallowed, reason.to_owned())
+fn disallowed<R>(reason: R) -> Error
+where
+    R: Into<String>,
+{
+    Error::new(TernErrorCode::KeyDisallowed, reason)
 }
 
 fn this_key_type() -> Error {
@@ -69,7 +76,8 @@ fn this_key_type() -> Error {
 
 /// The kinds of key that people can sign in with.
 #[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TernKeyKind {
     /// ECDSA on the 384-bit NIST curve.
     EcdsaP384 = 1,
@@ -84,7 +92,7 @@ pub enum TernKeyKind {
 }
 
 /// A raw signature that is still being made. `None` means that it failed.
-pub type Signing = Pin<Box<dyn Future<Output = Option<Vec<u8>>> + Send>>;
+type Signing = Pin<Box<dyn Future<Output = Option<Vec<u8>>> + Send>>;
 type Sign = Box<dyn Fn(Vec<u8>) -> Signing + Send + Sync>;
 
 /// A key to sign in with, wherever its private half lives.
@@ -105,44 +113,37 @@ enum Source {
 impl SigningKey {
     /// Makes a new software key. RSA can take seconds.
     pub fn generate(kind: TernKeyKind, rsa_bits: u32) -> Result<Self> {
-        Self::from_software(SoftwareKey::generate(kind, rsa_bits)?)
+        Self::try_from(SoftwareKey::generate(kind, rsa_bits)?)
     }
 
     /// Reads what [`SigningKey::secret`] returned.
     pub fn load(kind: TernKeyKind, secret: &[u8]) -> Result<Self> {
-        Self::from_software(SoftwareKey::load(kind, secret)?)
+        Self::try_from(SoftwareKey::load(kind, secret)?)
     }
 
     /// A key that someone else signs with. Only ML-DSA keys need this so far.
-    pub fn try_new_external(public_blob: &[u8], sign: Sign) -> Result<Self> {
+    ///
+    /// `sign` gets the message and gives the raw signature, or `None` if it failed.
+    pub fn try_new_external<S, F>(public_blob: &[u8], sign: S) -> Result<Self>
+    where
+        S: Fn(Vec<u8>) -> F + Send + Sync + 'static,
+        F: Future<Output = Option<Vec<u8>>> + Send + 'static,
+    {
         if let Some(reason) = violation(public_blob) {
-            return Err(Error::new(TernErrorCode::KeyDisallowed, reason));
+            return Err(disallowed(reason));
         }
         let kind = match Reader(public_blob).text()? {
             "ssh-mldsa-65" => TernKeyKind::MlDsa65,
             "ssh-mldsa-87" => TernKeyKind::MlDsa87,
-            other => {
-                return Err(Error::new(
-                    TernErrorCode::KeyUnsupported,
-                    format!("External {other} keys"),
-                ));
-            }
+            other => return Err(unsupported(format!("External {other} keys"))),
         };
         Ok(Self {
             public_key: PublicKey::from_bytes(public_blob).map_err(|_| corrupt())?,
             source: Source::External {
                 kind,
                 public_blob: public_blob.to_vec(),
-                sign,
+                sign: Box::new(move |message| Box::pin(sign(message))),
             },
-        })
-    }
-
-    /// Wraps a software key, say one that [`parse`] read.
-    pub fn from_software(key: SoftwareKey) -> Result<Self> {
-        Ok(Self {
-            public_key: PublicKey::from_bytes(key.public_blob()).map_err(|_| corrupt())?,
-            source: Source::Software(key),
         })
     }
 
@@ -209,6 +210,27 @@ impl SigningKey {
                 Ok(blob)
             }
         }
+    }
+}
+
+/// Wraps a software key, say one from a [`ParsedKey`].
+impl TryFrom<SoftwareKey> for SigningKey {
+    type Error = Error;
+
+    fn try_from(key: SoftwareKey) -> Result<Self> {
+        Ok(Self {
+            public_key: PublicKey::from_bytes(key.public_blob()).map_err(|_| corrupt())?,
+            source: Source::Software(key),
+        })
+    }
+}
+
+impl fmt::Debug for SigningKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SigningKey")
+            .field("kind", &self.kind())
+            .field("bits", &self.bits())
+            .finish_non_exhaustive()
     }
 }
 
@@ -558,39 +580,43 @@ pub struct ParsedKey {
 
 /// Reads an unencrypted OpenSSH, PKCS#8, SEC1 or PKCS#1 private key file and applies Tern's key
 /// policy.
-pub fn parse(text: &str) -> Result<ParsedKey> {
-    let text = text.trim();
-    let has = |marker: &str| text.contains(marker);
-    let body = |label: &str| pem_body(text, label).ok_or(corrupt());
-    let bare = |key: SoftwareKey| ParsedKey {
-        key,
-        comment: String::new(),
-    };
+impl FromStr for ParsedKey {
+    type Err = Error;
 
-    if has("BEGIN OPENSSH PRIVATE KEY") {
-        return parse_openssh(&body("OPENSSH PRIVATE KEY")?);
+    fn from_str(text: &str) -> Result<Self> {
+        let text = text.trim();
+        let has = |marker: &str| text.contains(marker);
+        let body = |label: &str| pem_body(text, label).ok_or(corrupt());
+        let bare = |key: SoftwareKey| Self {
+            key,
+            comment: String::new(),
+        };
+
+        if has("BEGIN OPENSSH PRIVATE KEY") {
+            return parse_openssh(&body("OPENSSH PRIVATE KEY")?);
+        }
+        if has("BEGIN ENCRYPTED PRIVATE KEY") || has("Proc-Type: 4,ENCRYPTED") {
+            return Err(TernErrorCode::KeyEncrypted.into());
+        }
+        if has("BEGIN DSA PRIVATE KEY") {
+            return Err(disallowed(DSA_REASON));
+        }
+        if has("BEGIN RSA PRIVATE KEY") {
+            return SoftwareKey::from_pkcs1(&body("RSA PRIVATE KEY")?)?
+                .checked_rsa()
+                .map(bare);
+        }
+        if has("BEGIN PRIVATE KEY") {
+            return parse_pkcs8(&body("PRIVATE KEY")?).map(bare);
+        }
+        if has("BEGIN EC PRIVATE KEY") {
+            return parse_sec1(&body("EC PRIVATE KEY")?, None).map(bare);
+        }
+        if text.starts_with("ssh-") || text.starts_with("ecdsa-") {
+            return Err(TernErrorCode::KeyIsPublic.into());
+        }
+        Err(TernErrorCode::KeyNotPrivateKey.into())
     }
-    if has("BEGIN ENCRYPTED PRIVATE KEY") || has("Proc-Type: 4,ENCRYPTED") {
-        return Err(TernErrorCode::KeyEncrypted.into());
-    }
-    if has("BEGIN DSA PRIVATE KEY") {
-        return Err(disallowed(DSA_REASON));
-    }
-    if has("BEGIN RSA PRIVATE KEY") {
-        return SoftwareKey::from_pkcs1(&body("RSA PRIVATE KEY")?)?
-            .checked_rsa()
-            .map(bare);
-    }
-    if has("BEGIN PRIVATE KEY") {
-        return parse_pkcs8(&body("PRIVATE KEY")?).map(bare);
-    }
-    if has("BEGIN EC PRIVATE KEY") {
-        return parse_sec1(&body("EC PRIVATE KEY")?, None).map(bare);
-    }
-    if text.starts_with("ssh-") || text.starts_with("ecdsa-") {
-        return Err(TernErrorCode::KeyIsPublic.into());
-    }
-    Err(TernErrorCode::KeyNotPrivateKey.into())
 }
 
 fn parse_openssh(data: &[u8]) -> Result<ParsedKey> {
@@ -623,12 +649,7 @@ fn parse_openssh(data: &[u8]) -> Result<ParsedKey> {
         "ssh-ed25519" => return Err(disallowed(ED25519_REASON)),
         "ecdsa-sha2-nistp256" => return Err(disallowed(P256_REASON)),
         "ssh-dss" => return Err(disallowed(DSA_REASON)),
-        other => {
-            return Err(Error::new(
-                TernErrorCode::KeyUnsupported,
-                format!("{other} keys"),
-            ));
-        }
+        other => return Err(unsupported(format!("{other} keys"))),
     };
     if section.text()? != curve.name() {
         return Err(corrupt());
@@ -730,16 +751,12 @@ fn bit_length(number: &[u8]) -> usize {
 fn check_rsa_bits(modulus: &[u8]) -> Result<usize> {
     let bits = bit_length(modulus);
     if bits < MIN_RSA_BITS {
-        return Err(Error::new(
-            TernErrorCode::KeyDisallowed,
-            format!("This RSA key is {bits} bits; the minimum is {MIN_RSA_BITS}."),
-        ));
+        return Err(disallowed(format!(
+            "This RSA key is {bits} bits; the minimum is {MIN_RSA_BITS}."
+        )));
     }
     if bits > MAX_RSA_BITS {
-        return Err(Error::new(
-            TernErrorCode::KeyUnsupported,
-            format!("RSA keys over {MAX_RSA_BITS} bits"),
-        ));
+        return Err(unsupported(format!("RSA keys over {MAX_RSA_BITS} bits")));
     }
     Ok(bits)
 }
@@ -841,7 +858,7 @@ mod tests {
     }
 
     fn error(text: &str) -> Error {
-        parse(text).unwrap_err()
+        text.parse::<ParsedKey>().unwrap_err()
     }
 
     fn verifies(key: &SoftwareKey, data: &[u8], blob: &[u8]) -> bool {
@@ -972,7 +989,8 @@ mod tests {
             let secret = key.secret().unwrap();
             let zeros = [&[0, 0, 0], secret.as_slice()].concat();
             for scalar in [strip_zeros(&secret), &zeros] {
-                let imported = parse(&ecdsa_file(curve, key.point(), scalar)).unwrap();
+                let file = ecdsa_file(curve, key.point(), scalar);
+                let imported: ParsedKey = file.parse().unwrap();
                 assert_eq!(imported.key.public_blob(), key.public_blob());
                 assert_eq!(*imported.key.secret().unwrap(), *secret);
                 assert_eq!(imported.comment, "me@laptop");
@@ -1005,7 +1023,7 @@ mod tests {
         ]
         .map(|v| v.as_bytes());
         let file = |d, i, p, q| openssh("none", 1, &[b"ssh-rsa", n, e, d, i, p, q, b"r"]);
-        let imported = parse(&file(d, i, p, q)).unwrap();
+        let imported: ParsedKey = file(d, i, p, q).parse().unwrap();
         assert_eq!(*imported.key.secret().unwrap(), *secret);
         assert_eq!(imported.key.public_blob(), key.public_blob());
 
@@ -1132,7 +1150,7 @@ mod tests {
             indented,
             format!("my key:\n{text}bye"),
         ] {
-            let imported = parse(&variant).unwrap();
+            let imported: ParsedKey = variant.parse().unwrap();
             assert_eq!(imported.key.public_blob(), key.public_blob());
         }
     }

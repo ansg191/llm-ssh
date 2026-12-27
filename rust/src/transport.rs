@@ -21,11 +21,11 @@
 //! may come after russh dropped the stream.
 
 use std::ffi::c_void;
-use std::io;
 use std::pin::Pin;
 use std::ptr::NonNull;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
+use std::{fmt, io};
 
 use bitflags::bitflags;
 use bytes::Bytes;
@@ -51,7 +51,7 @@ pub struct TernTransport {
 /// The functions of a [`TernTransport`]. Each may be called from any thread, and none may block or
 /// call back into the connection before it returns, except to answer its reply.
 #[repr(C)]
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct TernTransportVTable {
     /// Receives at least one byte, then answers with `tern_receive_finish`. The next receive only
     /// comes after the answer.
@@ -96,7 +96,8 @@ impl Drop for TernTransport {
 
 /// How a receive or a send went.
 #[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TernIoStatus {
     /// It worked.
     Ok = 0,
@@ -107,8 +108,11 @@ pub enum TernIoStatus {
 }
 
 /// One outstanding receive.
+#[derive(Debug)]
 pub struct TernReceiveReply(Arc<Shared>);
+
 /// One outstanding send.
+#[derive(Debug)]
 pub struct TernSendReply(Arc<Shared>);
 
 bitflags! {
@@ -143,6 +147,14 @@ struct State {
 struct Shared {
     transport: TernTransport,
     state: Mutex<State>,
+}
+
+impl fmt::Debug for Shared {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Shared")
+            .field("transport", &self.transport)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Shared {

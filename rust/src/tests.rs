@@ -24,8 +24,8 @@ use tokio::sync::{mpsc, watch};
 use tokio::time;
 
 use crate::error::{Error, TernErrorCode};
-use crate::keys::{Signing, SigningKey, TernKeyKind};
-use crate::ssh::{Channel, Connection, HostKey, HostKeyCheck, Login, Output};
+use crate::keys::{SigningKey, TernKeyKind};
+use crate::ssh::{Channel, Connection, HostKey, Login, Output};
 
 // MARK: Server
 
@@ -437,6 +437,10 @@ fn login(key: SigningKey) -> Login {
     }
 }
 
+/// Any host key check.
+type HostKeyCheck =
+    Box<dyn Fn(HostKey) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
+
 fn trusting() -> HostKeyCheck {
     Box::new(|_| Box::pin(async { true }))
 }
@@ -474,10 +478,10 @@ impl Setup {
         let socket_closes = Arc::new(AtomicUsize::new(0));
         let close_socket = {
             let (link, closes) = (link.clone(), socket_closes.clone());
-            Arc::new(move || {
+            move || {
                 closes.fetch_add(1, Ordering::SeqCst);
                 link.send_replace(Link::Cut);
-            })
+            }
         };
         let connection =
             Connection::open(client, close_socket, login(self.key), self.check).await?;
@@ -567,10 +571,7 @@ async fn refuses_256_bit_exchanges_by_name() {
     setup.config.preferred.kex = Cow::Borrowed(&[kex::CURVE25519, kex::ECDH_SHA2_NISTP256]);
     assert_eq!(
         setup.error().await,
-        Error::new(
-            TernErrorCode::WeakKeyExchange,
-            "ecdh-sha2-nistp256".to_owned()
-        )
+        Error::new(TernErrorCode::WeakKeyExchange, "ecdh-sha2-nistp256")
     );
 }
 
@@ -676,9 +677,7 @@ async fn the_host_key_check_is_not_timed() {
             true
         })
     });
-    Connection::open(client, Arc::new(|| {}), login, check)
-        .await
-        .unwrap();
+    Connection::open(client, || {}, login, check).await.unwrap();
 }
 
 /// What a server does after its first words.
@@ -703,19 +702,16 @@ async fn greeted_with(bytes: &[u8], then: Then) -> Error {
     };
     let mut login = login(p384());
     login.greeting_time = Duration::from_millis(300);
-    let result = Connection::open(client, Arc::new(|| {}), login, trusting()).await;
+    let result = Connection::open(client, || {}, login, trusting()).await;
     drop(server);
-    result.err().expect("connected")
+    result.expect_err("connected")
 }
 
 #[tokio::test]
 async fn servers_that_do_not_speak_ssh_2() {
     assert_eq!(
         greeted_with(b"SSH-1.5-Ancient\r\n", Then::KeepSilent).await,
-        Error::new(
-            TernErrorCode::UnsupportedProtocol,
-            "SSH-1.5-Ancient".to_owned()
-        )
+        Error::new(TernErrorCode::UnsupportedProtocol, "SSH-1.5-Ancient")
     );
     assert_eq!(
         greeted_with(b"HTTP/1.1 400 Bad Request\r\n\r\n", Then::HangUp).await,
@@ -743,7 +739,7 @@ async fn servers_that_do_not_speak_ssh_2() {
         for then in [Then::HangUp, Then::KeepSilent] {
             assert_eq!(
                 greeted_with(format!("{refusal}\r\n").as_bytes(), then).await,
-                Error::new(TernErrorCode::ServerDisconnected, refusal.to_owned()),
+                Error::new(TernErrorCode::ServerDisconnected, refusal),
                 "OpenSSH turns an address away in plain text, before its greeting: {then:?}"
             );
         }
@@ -800,16 +796,15 @@ impl AsyncWrite for ThenReset {
 #[tokio::test]
 async fn a_refusal_survives_a_reset() {
     let error = async |says| {
-        Connection::open(ThenReset(says), Arc::new(|| {}), login(p384()), trusting())
+        Connection::open(ThenReset(says), || {}, login(p384()), trusting())
             .await
-            .err()
-            .expect("connected")
+            .expect_err("connected")
     };
     assert_eq!(
         error(b"Not allowed at this time\r\n").await,
         Error::new(
             TernErrorCode::ServerDisconnected,
-            "Not allowed at this time".to_owned()
+            "Not allowed at this time"
         )
     );
     assert_eq!(
@@ -859,10 +854,9 @@ async fn giving_up_on_a_connect_leaves_nothing_behind() {
 
     // While Face ID waits for a face.
     let mut setup = Setup {
-        key: SigningKey::try_new_external(
-            &mldsa_blob("ssh-mldsa-65", &[7; 1952]),
-            Box::new(|_| Box::pin(future::pending())),
-        )
+        key: SigningKey::try_new_external(&mldsa_blob("ssh-mldsa-65", &[7; 1952]), |_| {
+            future::pending()
+        })
         .unwrap(),
         ..Setup::default()
     };
@@ -884,9 +878,9 @@ async fn giving_up_on_a_connect_leaves_nothing_behind() {
         let _ = &held;
         Box::pin(async { true })
     });
-    let close = Arc::new(move || {
+    let close = move || {
         link.send_replace(Link::Cut);
-    });
+    };
     let connecting = Connection::open(client, close, login(p384()), check);
     assert!(time::timeout(limit, connecting).await.is_err());
     gone(&token).await;
@@ -943,16 +937,16 @@ async fn signs_in_with_an_external_key() {
     ] {
         let pair = Arc::new(PqdsaKeyPair::generate(algorithm).unwrap());
         let blob = mldsa_blob(name, pair.public_key().as_ref());
-        let sign = move |message: Vec<u8>| -> Signing {
+        let sign = move |message: Vec<u8>| {
             let pair = pair.clone();
-            Box::pin(async move {
+            async move {
                 let mut signature = vec![0; pair.algorithm().signature_len()];
                 pair.sign(&message, &mut signature).ok()?;
                 Some(signature)
-            })
+            }
         };
         let setup = Setup {
-            key: SigningKey::try_new_external(&blob, Box::new(sign)).unwrap(),
+            key: SigningKey::try_new_external(&blob, sign).unwrap(),
             ..Setup::default()
         };
         let live = setup.connect().await.unwrap();
@@ -964,7 +958,7 @@ async fn signs_in_with_an_external_key() {
 async fn a_cancelled_signature_is_not_a_rejected_key() {
     let blob = mldsa_blob("ssh-mldsa-65", &[7; 1952]);
     let setup = Setup {
-        key: SigningKey::try_new_external(&blob, Box::new(|_| Box::pin(async { None }))).unwrap(),
+        key: SigningKey::try_new_external(&blob, |_| async { None }).unwrap(),
         ..Setup::default()
     };
     assert_eq!(setup.error().await, TernErrorCode::SigningFailed.into());
@@ -1228,7 +1222,7 @@ async fn a_server_that_hangs_up_may_say_why() {
         within(SOON, live.connection.ended()).await,
         Some(Error::new(
             TernErrorCode::ServerDisconnected,
-            "Closing  for lunch".to_owned()
+            "Closing  for lunch"
         ))
     );
     assert!(within(SOON, read_all(&channel)).await.connection_lost);
@@ -1299,7 +1293,7 @@ async fn a_ping_outlives_a_suspension() {
     let limit = Duration::from_secs(10);
     let (client, server) = slow_link(Duration::from_millis(100), usize::MAX);
     serve(server_config(), Server::default(), server);
-    let connection = Connection::open(client, Arc::new(|| {}), login(p384()), trusting())
+    let connection = Connection::open(client, || {}, login(p384()), trusting())
         .await
         .unwrap();
     let mut ping = Box::pin(connection.ping(limit));
@@ -1315,7 +1309,7 @@ async fn a_greeting_outlives_a_suspension() {
     serve(server_config(), Server::default(), server);
     let login = login(p384());
     let limit = login.greeting_time;
-    let mut opening = Box::pin(Connection::open(client, Arc::new(|| {}), login, trusting()));
+    let mut opening = Box::pin(Connection::open(client, || {}, login, trusting()));
     assert!(poll_once(&mut opening).await.is_none());
     time::advance(limit * 30).await;
     opening.await.unwrap();
@@ -1327,11 +1321,11 @@ async fn a_silent_server_is_given_up_after_a_suspension() {
     let (client, _server) = io::duplex(64 * 1024);
     let login = login(p384());
     let limit = login.greeting_time;
-    let mut opening = Box::pin(Connection::open(client, Arc::new(|| {}), login, trusting()));
+    let mut opening = Box::pin(Connection::open(client, || {}, login, trusting()));
     assert!(poll_once(&mut opening).await.is_none());
     time::advance(limit * 30).await;
     let resumed = time::Instant::now();
-    let error = opening.await.err().expect("connected");
+    let error = opening.await.expect_err("connected");
     assert_eq!(error, TernErrorCode::ServerSilent.into());
     let waited = resumed.elapsed();
     assert!(waited >= limit && waited < limit * 2, "{waited:?}");
@@ -1343,7 +1337,7 @@ async fn a_ping_waits_while_output_arrives() {
     let limit = Duration::from_secs(2);
     let (client, server) = slow_link(Duration::from_millis(100), 25_000);
     serve(server_config(), Server::default(), server);
-    let connection = Connection::open(client, Arc::new(|| {}), login(p384()), trusting())
+    let connection = Connection::open(client, || {}, login(p384()), trusting())
         .await
         .unwrap();
     let flood = connection.exec(b"flood 1000000".to_vec()).await.unwrap();
@@ -1393,7 +1387,7 @@ async fn round_trips_to_a_prompt() {
     let start = time::Instant::now();
     let trips = || start.elapsed().as_secs_f64() / round_trip.as_secs_f64();
 
-    let connection = Connection::open(client, Arc::new(|| {}), login(p384()), trusting())
+    let connection = Connection::open(client, || {}, login(p384()), trusting())
         .await
         .unwrap();
     let signed_in = trips();
@@ -1423,7 +1417,7 @@ async fn little_output_is_on_its_way_at_once() {
     ] {
         let (client, server) = slow_link(round_trip / 2, rate);
         serve(server_config(), Server::default(), server);
-        let connection = Connection::open(client, Arc::new(|| {}), login(p384()), trusting())
+        let connection = Connection::open(client, || {}, login(p384()), trusting())
             .await
             .unwrap();
         let flood = connection.exec(b"flood 8000000".to_vec()).await.unwrap();
