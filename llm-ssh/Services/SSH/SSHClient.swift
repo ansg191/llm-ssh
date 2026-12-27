@@ -347,7 +347,7 @@ nonisolated private final class HostKeyCheck: Sendable {
         TernHostKeyCheck(object: TernObject(retaining: self), vtable: Self.vtable.pointer)
     }
 
-    private static let vtable = Slot(TernHostKeyCheckVTable(
+    private static let vtable = VTable(TernHostKeyCheckVTable(
         check: { ctx, algorithm, blob, reply in
             Unmanaged<HostKeyCheck>.fromOpaque(ctx!).takeUnretainedValue()
                 .check(PresentedHostKey(keyType: algorithm.string, blob: blob.copy), reply)

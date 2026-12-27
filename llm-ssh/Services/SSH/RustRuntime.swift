@@ -39,9 +39,11 @@ nonisolated enum RustRuntime {
     }
 }
 
-/// Memory at a fixed address, for Rust to write a result to. In a `static let` it is never freed, so
-/// that's also where the tables of functions for Rust are.
-nonisolated final class Slot<Value>: @unchecked Sendable {
+/// Memory at a fixed address, for Rust to write a result to.
+///
+/// Deliberately not `Sendable`: the Swift task that makes one also polls the Rust task that writes to
+/// it, so it reads the result after the write, never during it. Nobody else has any business here.
+nonisolated final class Slot<Value> {
     let pointer = UnsafeMutablePointer<Value>.allocate(capacity: 1)
 
     init(_ value: Value) { pointer.initialize(to: value) }
@@ -56,6 +58,9 @@ nonisolated final class Slot<Value>: @unchecked Sendable {
 }
 
 /// Owns a Rust future. It can't be copied, so it is freed exactly once, whichever way it goes.
+///
+/// `Sendable` because Rust only makes tasks from futures that are `Send`, and because there is no
+/// second copy that another thread could poll at the same time.
 nonisolated struct RustTask: ~Copyable, @unchecked Sendable {
     private let raw: OpaquePointer
 
@@ -148,7 +153,7 @@ nonisolated final class WakeSignal: Sendable {
         TernWaker(object: TernObject(retaining: self), vtable: Self.vtable.pointer)
     }
 
-    private static let vtable = Slot(TernWakerVTable(
+    private static let vtable = VTable(TernWakerVTable(
         wake: { Unmanaged<WakeSignal>.fromOpaque($0!).takeUnretainedValue().wake() },
         release: { TernObject.release($0) }
     ))
@@ -167,6 +172,21 @@ extension TernObject {
     /// Takes the object back, whatever its class.
     nonisolated static func release(_ ctx: UnsafeMutableRawPointer?) {
         Unmanaged<AnyObject>.fromOpaque(ctx!).release()
+    }
+}
+
+/// A table of C functions for Rust, at an address that stays valid and unchanged for good. Keep it in a
+/// `static let`: every new one stays in memory.
+///
+/// `Sendable` because nothing can change the table any more, and functions that capture nothing may be
+/// called from any thread. Don't put anything but C functions in one.
+nonisolated struct VTable<Functions: BitwiseCopyable>: @unchecked Sendable {
+    let pointer: UnsafePointer<Functions>
+
+    init(_ functions: Functions) {
+        let memory = UnsafeMutablePointer<Functions>.allocate(capacity: 1)
+        memory.initialize(to: functions)
+        pointer = UnsafePointer(memory)
     }
 }
 

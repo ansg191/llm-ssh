@@ -89,7 +89,7 @@ nonisolated private final class ExternalSigner: Sendable {
         TernSigner(object: TernObject(retaining: self), vtable: Self.vtable.pointer)
     }
 
-    private static let vtable = Slot(TernSignerVTable(
+    private static let vtable = VTable(TernSignerVTable(
         sign: { ctx, message, reply in
             Unmanaged<ExternalSigner>.fromOpaque(ctx!).takeUnretainedValue().answer(reply, to: message.copy)
         },

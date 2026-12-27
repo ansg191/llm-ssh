@@ -238,7 +238,7 @@ nonisolated final class NetworkTransport: Sendable {
         TernTransport(object: TernObject(retaining: self), vtable: Self.vtable.pointer)
     }
 
-    private static let vtable = Slot(TernTransportVTable(
+    private static let vtable = VTable(TernTransportVTable(
         receive: { ctx, max, reply in
             nonisolated(unsafe) let reply = reply
             NetworkTransport.from(ctx).receive(maximumLength: Int(max)) { result in

@@ -1221,6 +1221,22 @@ pub unsafe extern "C" fn tern_channel_free(channel: Option<NonNull<TernChannel>>
     }
 }
 
+// Swift passes these between threads as `@unchecked Sendable` or `nonisolated(unsafe)`. Its compiler
+// takes that on trust, so this one checks it.
+const _: () = {
+    const fn used_by_many_threads<T: Send + Sync>() {}
+    const fn used_by_one_thread_at_a_time<T: Send>() {}
+
+    used_by_many_threads::<TernKey>();
+    used_by_many_threads::<TernConnection>();
+    used_by_many_threads::<TernChannel>();
+    used_by_one_thread_at_a_time::<TernTask>();
+    used_by_one_thread_at_a_time::<TernReceiveReply>();
+    used_by_one_thread_at_a_time::<TernSendReply>();
+    used_by_one_thread_at_a_time::<TernSignReply>();
+    used_by_one_thread_at_a_time::<TernHostKeyReply>();
+};
+
 /// Calls the functions the way Swift does. These tests stay clear of AWS-LC, so that Miri can run them.
 #[cfg(test)]
 mod tests {
