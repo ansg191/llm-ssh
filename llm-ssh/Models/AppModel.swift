@@ -5,142 +5,143 @@ import SwiftData
 enum AppTab: Hashable { case hosts, tasks, keys }
 
 enum HostRoute: Hashable {
-    case terminal(HostRecord)
-    case group(HostGroupRecord)
-    case allHosts
+  case terminal(HostRecord)
+  case group(HostGroupRecord)
+  case allHosts
 }
 
 enum HostEditorTarget: Identifiable {
-    case new(group: HostGroupRecord?)
-    case edit(HostRecord)
+  case new(group: HostGroupRecord?)
+  case edit(HostRecord)
 
-    var id: AnyHashable {
-        switch self {
-        case .new: AnyHashable("new")
-        case .edit(let host): AnyHashable(host.persistentModelID)
-        }
+  var id: AnyHashable {
+    switch self {
+    case .new: AnyHashable("new")
+    case .edit(let host): AnyHashable(host.persistentModelID)
     }
+  }
 }
 
 /// Navigation and session state. Hosts, groups and keys live in SwiftData; settings in AppSettings.
 @Observable
 final class AppModel {
-    let settings: AppSettings
+  let settings: AppSettings
 
-    var selectedTab: AppTab = .hosts
-    var hostPath: [HostRoute] = []
-    var hostEditor: HostEditorTarget?
-    var hostPendingDeletion: HostRecord?
+  var selectedTab: AppTab = .hosts
+  var hostPath: [HostRoute] = []
+  var hostEditor: HostEditorTarget?
+  var hostPendingDeletion: HostRecord?
 
-    var taskPath: [UUID] = []
-    /// Tasks running in this launch, by task ID. Finished ones stay so their screen stays live.
-    private(set) var runners: [UUID: TaskRunner] = [:]
+  var taskPath: [UUID] = []
+  /// Tasks running in this launch, by task ID. Finished ones stay so their screen stays live.
+  private(set) var runners: [UUID: TaskRunner] = [:]
 
-    /// SSH sessions by host. Kept after leaving the screen so the shell keeps running.
-    private(set) var sessions: [PersistentIdentifier: ShellSession] = [:]
-    /// The AI assistant per host, kept so a conversation survives closing the sheet.
-    @ObservationIgnored private var assistants: [PersistentIdentifier: AssistantSession] = [:]
-    @ObservationIgnored let context: ModelContext
+  /// SSH sessions by host. Kept after leaving the screen so the shell keeps running.
+  private(set) var sessions: [PersistentIdentifier: ShellSession] = [:]
+  /// The AI assistant per host, kept so a conversation survives closing the sheet.
+  @ObservationIgnored private var assistants: [PersistentIdentifier: AssistantSession] = [:]
+  @ObservationIgnored let context: ModelContext
 
-    init(settings: AppSettings, context: ModelContext) {
-        self.settings = settings
-        self.context = context
-        TaskRecord.markInterrupted(in: context)
+  init(settings: AppSettings, context: ModelContext) {
+    self.settings = settings
+    self.context = context
+    TaskRecord.markInterrupted(in: context)
+  }
+
+  // MARK: Hosts
+
+  func open(_ host: HostRecord) {
+    host.lastConnectedAt = .now
+    let session = shellSession(for: host)
+    if !session.isLive {
+      Task { await session.connect() }
+    } else if session.phase == .connected, session.tabs.isEmpty {
+      // A task connected it without a terminal.
+      session.newTab()
     }
+    hostPath.append(.terminal(host))
+  }
 
-    // MARK: Hosts
+  func shellSession(for host: HostRecord) -> ShellSession {
+    if let existing = sessions[host.persistentModelID] { return existing }
+    let session = ShellSession(host: host, context: context)
+    sessions[host.persistentModelID] = session
+    return session
+  }
 
-    func open(_ host: HostRecord) {
-        host.lastConnectedAt = .now
-        let session = shellSession(for: host)
-        if !session.isLive {
-            Task { await session.connect() }
-        } else if session.phase == .connected, session.tabs.isEmpty {
-            // A task connected it without a terminal.
-            session.newTab()
-        }
-        hostPath.append(.terminal(host))
+  func assistant(for host: HostRecord) -> AssistantSession {
+    if let existing = assistants[host.persistentModelID] {
+      existing.update(host: host)
+      return existing
     }
+    let assistant = AssistantSession(host: host, shell: shellSession(for: host), settings: settings)
+    assistants[host.persistentModelID] = assistant
+    return assistant
+  }
 
-    func shellSession(for host: HostRecord) -> ShellSession {
-        if let existing = sessions[host.persistentModelID] { return existing }
-        let session = ShellSession(host: host, context: context)
-        sessions[host.persistentModelID] = session
-        return session
+  func isLive(_ host: HostRecord) -> Bool {
+    sessions[host.persistentModelID]?.isLive ?? false
+  }
+
+  func tabCount(for host: HostRecord) -> Int {
+    guard let session = sessions[host.persistentModelID], session.isLive else { return 0 }
+    return session.tabs.count
+  }
+
+  /// The app is back in the foreground: sockets may have died while iOS had it suspended.
+  func sceneBecameActive() {
+    for session in sessions.values {
+      Task { await session.checkAlive() }
     }
+  }
 
-    func assistant(for host: HostRecord) -> AssistantSession {
-        if let existing = assistants[host.persistentModelID] {
-            existing.update(host: host)
-            return existing
-        }
-        let assistant = AssistantSession(host: host, shell: shellSession(for: host), settings: settings)
-        assistants[host.persistentModelID] = assistant
-        return assistant
+  func popRoute() {
+    if !hostPath.isEmpty { hostPath.removeLast() }
+  }
+
+  func delete(_ host: HostRecord, in context: ModelContext) {
+    let id = host.persistentModelID
+    hostPath.removeAll { route in
+      if case .terminal(let open) = route { return open.persistentModelID == id }
+      return false
     }
+    assistants[id]?.reset()
+    sessions[id]?.disconnect()
+    sessions[id] = nil
+    assistants[id] = nil
+    context.delete(host)
+    try? context.save()
+  }
 
-    func isLive(_ host: HostRecord) -> Bool {
-        sessions[host.persistentModelID]?.isLive ?? false
+  // MARK: Tasks
+
+  /// Starts a task: Claude picks the hosts and works through it. Opens it in the Tasks tab.
+  func startTask(_ prompt: String) {
+    let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.isEmpty else { return }
+    let record = TaskRecord(prompt: text)
+    context.insert(record)
+    let runner = TaskRunner(record: record, settings: settings, context: context) {
+      [unowned self] host in
+      shellSession(for: host)
     }
+    runners[runner.id] = runner
+    try? context.save()
+    selectedTab = .tasks
+    taskPath = [runner.id]
+    runner.start()
+  }
 
-    func tabCount(for host: HostRecord) -> Int {
-        guard let session = sessions[host.persistentModelID], session.isLive else { return 0 }
-        return session.tabs.count
-    }
+  func runner(for id: UUID) -> TaskRunner? {
+    runners[id]
+  }
 
-    /// The app is back in the foreground: sockets may have died while iOS had it suspended.
-    func sceneBecameActive() {
-        for session in sessions.values {
-            Task { await session.checkAlive() }
-        }
-    }
-
-    func popRoute() {
-        if !hostPath.isEmpty { hostPath.removeLast() }
-    }
-
-    func delete(_ host: HostRecord, in context: ModelContext) {
-        let id = host.persistentModelID
-        hostPath.removeAll { route in
-            if case .terminal(let open) = route { return open.persistentModelID == id }
-            return false
-        }
-        assistants[id]?.reset()
-        sessions[id]?.disconnect()
-        sessions[id] = nil
-        assistants[id] = nil
-        context.delete(host)
-        try? context.save()
-    }
-
-    // MARK: Tasks
-
-    /// Starts a task: Claude picks the hosts and works through it. Opens it in the Tasks tab.
-    func startTask(_ prompt: String) {
-        let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        let record = TaskRecord(prompt: text)
-        context.insert(record)
-        let runner = TaskRunner(record: record, settings: settings, context: context) { [unowned self] host in
-            shellSession(for: host)
-        }
-        runners[runner.id] = runner
-        try? context.save()
-        selectedTab = .tasks
-        taskPath = [runner.id]
-        runner.start()
-    }
-
-    func runner(for id: UUID) -> TaskRunner? {
-        runners[id]
-    }
-
-    func deleteTask(_ record: TaskRecord) {
-        let id = record.taskID
-        runners[id]?.stop()
-        runners[id] = nil
-        taskPath.removeAll { $0 == id }
-        context.delete(record)
-        try? context.save()
-    }
+  func deleteTask(_ record: TaskRecord) {
+    let id = record.taskID
+    runners[id]?.stop()
+    runners[id] = nil
+    taskPath.removeAll { $0 == id }
+    context.delete(record)
+    try? context.save()
+  }
 }
