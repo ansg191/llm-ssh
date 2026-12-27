@@ -290,7 +290,7 @@ final class IdentityRecord {
         case .secureEnclaveMLDSA87: "ML-DSA-87 (post-quantum)"
         case .ecdsaP384: "ECDSA P-384"
         case .ecdsaP521: "ECDSA P-521"
-        case .rsa: "RSA (keyBits)"
+        case .rsa: "RSA \(keyBits)"
         case nil: algorithm
         }
     }
@@ -356,12 +356,12 @@ enum PreviewContainer {
         let schema = Schema(AppSchema.models)
         let container = try! ModelContainer(for: schema, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
         SampleData.insert(into: container.mainContext)
-        let key = P384.Signing.PrivateKey()
+        let key = try! SigningKey.generate(.ecdsaP384, bits: 384)
         let identity = IdentityRecord(
             name: "preview p384",
             kind: .ecdsaP384,
             keyBits: 384,
-            publicKeyBlob: SSHKeyFormat.ecdsaPublicBlob(curve: .p384, x963: key.publicKey.x963Representation),
+            publicKeyBlob: key.publicBlob,
             keychainAccount: "preview",
             requiresUserPresence: true,
             wasImported: false

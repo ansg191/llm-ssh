@@ -1,6 +1,4 @@
 import Foundation
-import NIOCore
-import NIOSSH
 import Observation
 import SwiftData
 import SwiftTerm
@@ -20,7 +18,9 @@ final class ShellTab: Identifiable {
     private(set) var isRunning = false
 
     @ObservationIgnored let terminalView: SwiftTerm.TerminalView
-    @ObservationIgnored fileprivate var shell: SSHShell?
+    @ObservationIgnored fileprivate var shell: SSHChannel?
+    /// Feeds the shell's output to the view, and ends after the last of it.
+    @ObservationIgnored fileprivate var reader: Task<Void, Never>?
     @ObservationIgnored fileprivate weak var session: ShellSession?
 
     init(title: String) {
@@ -38,9 +38,25 @@ final class ShellTab: Identifiable {
     var columns: Int { terminalView.getTerminal().cols }
     var rows: Int { terminalView.getTerminal().rows }
 
-    fileprivate func attach(_ shell: SSHShell) {
+    /// Starts showing a shell. `onExit` runs after its last output, unless the connection went away.
+    fileprivate func attach(_ shell: SSHChannel, onExit: @escaping (Int?) -> Void) {
         self.shell = shell
         isRunning = true
+        // One chunk at a time: the server only sends more once this much is on screen, so Ctrl-C
+        // works right away even in the middle of a flood.
+        reader = Task { [weak self] in
+            while let event = await shell.read() {
+                // Detached meanwhile, and maybe showing another shell already.
+                guard let self, self.shell === shell else { return }
+                switch event {
+                case .output(let bytes):
+                    receive(bytes)
+                case .closed(let exitStatus, let connectionLost):
+                    if !connectionLost { onExit(exitStatus) }
+                    return
+                }
+            }
+        }
     }
 
     fileprivate func detach() {
@@ -145,7 +161,7 @@ struct HostKeyChange: Identifiable, Equatable {
     let hostName: String
     let address: String
     let identity: String
-    let storedFingerprint: String
+    let stored: PresentedHostKey
     let presented: PresentedHostKey
 
     static func == (lhs: HostKeyChange, rhs: HostKeyChange) -> Bool { lhs.id == rhs.id }
@@ -167,7 +183,7 @@ final class ShellSession {
     private(set) var phase: Phase = .idle
     private(set) var tabs: [ShellTab] = []
     var selectedTabID: UUID?
-    private(set) var keyExchange: String?
+    private(set) var keyExchange: KeyExchange?
     private(set) var serverBanner: String?
     private(set) var hostKeyFingerprint: String?
     var hostKeyPrompt: HostKeyPrompt?
@@ -225,7 +241,7 @@ final class ShellSession {
 
             phase = .connecting("Unlocking \u{201C}\(snapshot.name)\u{201D}…")
             let key = try await Task.detached(priority: .userInitiated) {
-                try SSHIdentityLoader.privateKey(for: snapshot, host: name)
+                try SSHIdentityLoader.signingKey(for: snapshot, host: name)
             }.value
             guard attempt == generation else { return }
 
@@ -237,7 +253,7 @@ final class ShellSession {
                 privateKey: key
             ) { [weak self] hostKey in
                 guard let self else { throw HostKeyError.rejected }
-                try await self.verify(PresentedHostKey(hostKey), identity: trustIdentity, address: address)
+                try await self.verify(hostKey, identity: trustIdentity, address: address, attempt: attempt)
             }
             guard attempt == generation else {
                 connection.close()
@@ -246,34 +262,36 @@ final class ShellSession {
             self.connection = connection
             keyExchange = connection.info.keyExchange
             serverBanner = connection.info.serverBanner
-            hostKeyFingerprint = PresentedHostKey(connection.info.hostKey).fingerprint
-            connection.closed.whenComplete { [weak self] result in
-                let error = (try? result.get()) ?? nil
-                DispatchQueue.main.async {
-                    MainActor.assumeIsolated { self?.connectionClosed(error: error, attempt: attempt) }
-                }
-            }
+            hostKeyFingerprint = connection.info.hostKey.fingerprint
 
             phase = .connecting("Starting shell…")
             if tabs.isEmpty && openTerminal { tabs = [makeTab()] }
             for tab in tabs { try await openShell(in: tab, over: connection) }
+            // Disconnected just as the last shell opened.
+            guard attempt == generation else { return }
             if selectedTabID == nil { selectedTabID = tabs.first?.id }
             phase = .connected
+            // Only now: the end of a connection that isn't up yet would go unnoticed.
+            watch(connection, attempt: attempt)
         } catch {
             guard attempt == generation else { return }
+            // This attempt is over. Its host key check may only get to run now, and mustn't ask any more.
+            generation += 1
             connection?.close()
             connection = nil
-            hostKeyPrompt = nil
-            if case HostKeyError.mismatch(let stored, let presented, let keyType)? = error as? HostKeyError {
+            // The server may have hung up while the prompt was open.
+            answerHostKeyPrompt(trust: false)
+            if case HostKeyError.mismatch(let stored, let presented)? = error as? HostKeyError {
                 hostKeyChange = HostKeyChange(
                     hostName: host.name,
                     address: host.address,
                     identity: HostKeyTrust.identity(host: host.hostname, port: host.port),
-                    storedFingerprint: stored,
-                    presented: PresentedHostKey(keyType: keyType, blob: Data(base64Encoded: presented) ?? Data())
+                    stored: stored,
+                    presented: presented
                 )
             }
-            phase = .failed(error.localizedDescription)
+            // Stopping a task cancels the connect that it started. That isn't a failure.
+            phase = Task.isCancelled ? .idle : .failed(error.localizedDescription)
         }
     }
 
@@ -282,9 +300,24 @@ final class ShellSession {
         connection?.close()
         connection = nil
         for tab in tabs { tab.detach() }
-        hostKeyPrompt?.continuation.resume(throwing: HostKeyError.rejected)
-        hostKeyPrompt = nil
+        answerHostKeyPrompt(trust: false)
         phase = .idle
+    }
+
+    /// Marks the session disconnected when its connection ends, and checks on the connection when the
+    /// phone gets its network back.
+    private func watch(_ connection: SSHConnection, attempt: Int) {
+        connection.onNetworkRestored { [weak self] in
+            Task { @MainActor in await self?.checkAlive() }
+        }
+        Task { [weak self] in
+            let error = await connection.waitUntilClosed()
+            // By now the tabs may belong to the next connection.
+            guard self?.generation == attempt else { return }
+            // Output that arrived before the end goes on screen before the note about it.
+            for reader in self?.tabs.compactMap(\.reader) ?? [] { await reader.value }
+            self?.connectionClosed(error: error, attempt: attempt)
+        }
     }
 
     /// Called when the app returns to the foreground: iOS may have killed the socket meanwhile.
@@ -293,18 +326,9 @@ final class ShellSession {
     @discardableResult
     func checkAlive() async -> Bool {
         guard phase == .connected, let connection else { return false }
-        let alive: Bool
-        if !connection.isActive {
-            alive = false
-        } else if let shell = tabs.compactMap(\.shell).first {
-            alive = await shell.ping()
-        } else {
-            // A task's session has no terminal to ping: a tiny command proves the link instead.
-            alive = (try? await connection.exec("true", timeout: .seconds(8))) != nil
-        }
+        let alive = await connection.ping()
         if !alive, self.connection === connection, phase == .connected {
-            connection.close()
-            connectionClosed(error: nil, attempt: generation)
+            connectionClosed(error: connection.abandon(), attempt: generation)
         }
         return alive
     }
@@ -455,23 +479,19 @@ final class ShellSession {
     }
 
     private func openShell(in tab: ShellTab, over connection: SSHConnection) async throws {
-        let shell = try await connection.openShell(
-            columns: tab.columns,
-            rows: tab.rows,
-            onData: { [weak tab] bytes in
-                // DispatchQueue.main keeps chunks in order; unstructured Tasks don't promise that.
-                DispatchQueue.main.async { MainActor.assumeIsolated { tab?.receive(bytes) } }
-            },
-            onClose: { [weak self, weak tab] status in
-                DispatchQueue.main.async {
-                    MainActor.assumeIsolated {
-                        guard let self, let tab else { return }
-                        self.shellExited(tab, status: status)
-                    }
-                }
-            }
-        )
-        tab.attach(shell)
+        let (columns, rows) = (tab.columns, tab.rows)
+        let shell = try await connection.openShell(columns: columns, rows: rows)
+        // Closed or disconnected while the shell was opening.
+        guard self.connection === connection, tabs.contains(where: { $0.id == tab.id }) else {
+            shell.close()
+            return
+        }
+        tab.attach(shell) { [weak self, weak tab] status in
+            guard let self, let tab else { return }
+            shellExited(tab, status: status)
+        }
+        // The keyboard may have come up meanwhile.
+        if tab.columns != columns || tab.rows != rows { shell.resize(columns: tab.columns, rows: tab.rows) }
     }
 
     private func shellExited(_ tab: ShellTab, status: Int?) {
@@ -495,7 +515,7 @@ final class ShellSession {
     private func connectionClosed(error: Error?, attempt: Int) {
         guard attempt == generation, phase == .connected else { return }
         connection = nil
-        let reason = error.map { SSHConnection.describe($0).localizedDescription } ?? "The connection was lost."
+        let reason = error?.localizedDescription ?? "The connection was lost."
         for tab in tabs where tab.isRunning {
             tab.detach()
             tab.note("disconnected")
@@ -505,13 +525,15 @@ final class ShellSession {
 
     // MARK: Host keys
 
-    private func verify(_ key: PresentedHostKey, identity: String, address: String) async throws {
+    private func verify(_ key: PresentedHostKey, identity: String, address: String, attempt: Int) async throws {
+        // Disconnected before the key arrived.
+        guard attempt == generation else { throw HostKeyError.rejected }
         let stored = knownKeys(for: identity).map(\.presentedKey)
         switch HostKeyTrust.evaluate(presented: key, stored: stored) {
         case .trusted:
             return
-        case .changed(let storedFingerprint):
-            throw HostKeyError.mismatch(stored: storedFingerprint, presented: key.blob.base64EncodedString(), keyType: key.keyType)
+        case .changed(let old):
+            throw HostKeyError.mismatch(stored: old, presented: key)
         case .unknown:
             phase = .connecting("Waiting for you to check the host key…")
             try await withCheckedThrowingContinuation { continuation in
@@ -519,6 +541,8 @@ final class ShellSession {
             }
             context.insert(KnownHostRecord(identity: identity, key: key))
             try? context.save()
+            // Disconnected right after the answer.
+            guard attempt == generation else { throw HostKeyError.rejected }
             phase = .connecting("Signing in…")
         }
     }
@@ -533,11 +557,10 @@ final class ShellSession {
         }
     }
 
-    /// After the user confirms a legitimate key change: forget the old key, trust the new one, reconnect.
+    /// After the user confirms a legitimate key change: forget what was known of the server, trust the
+    /// new key, reconnect.
     func replaceHostKey(_ change: HostKeyChange) async {
-        for record in knownKeys(for: change.identity) where record.keyType == change.presented.keyType {
-            context.delete(record)
-        }
+        for record in knownKeys(for: change.identity) { context.delete(record) }
         context.insert(KnownHostRecord(identity: change.identity, key: change.presented))
         try? context.save()
         hostKeyChange = nil

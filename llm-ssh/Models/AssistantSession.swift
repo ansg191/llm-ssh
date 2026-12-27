@@ -503,7 +503,7 @@ final class AssistantSession {
             proposal.state = .finished(exitStatus: result.exitStatus, timedOut: result.timedOut)
             return AIBackend.report(result, timeLimit: timeLimit, redact: settings.redactSecrets)
         } catch {
-            let message = SSHConnection.describe(error).localizedDescription
+            let message = error.localizedDescription
             proposal.state = .failed(message)
             return Prompt.runCommandCouldNotRun.text(message)
         }
@@ -550,7 +550,7 @@ enum AssistantError: LocalizedError {
 // MARK: - Tools
 
 /// Lets tools, which run off the main actor, reach the assistant without keeping it alive.
-nonisolated final class AssistantBridge: @unchecked Sendable {
+nonisolated final class AssistantBridge: Sendable {
     @MainActor private weak var assistant: AssistantSession?
 
     @MainActor init(_ assistant: AssistantSession) {

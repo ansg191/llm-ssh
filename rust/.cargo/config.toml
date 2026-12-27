@@ -1,0 +1,4 @@
+# The oldest iOS the app supports, as in the Xcode project, which passes its own value. Without this
+# a build by hand stamps the C code for the newest iOS.
+[env]
+IPHONEOS_DEPLOYMENT_TARGET = "27.0"

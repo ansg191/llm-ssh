@@ -1,0 +1,4 @@
+module TernSSH {
+    header "tern_ssh.h"
+    export *
+}

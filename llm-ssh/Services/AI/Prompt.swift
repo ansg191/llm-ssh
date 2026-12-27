@@ -77,6 +77,7 @@ nonisolated enum Prompt: String, CaseIterable {
     func text(_ values: String...) -> String {
         let template = Bundle.main.localizedString(forKey: rawValue, value: nil, table: "Prompts")
         assert(template != rawValue, "Prompts.xcstrings has no entry for \(rawValue)")
-        return values.isEmpty ? template : String(format: template, arguments: values)
+        // The values are all strings, so the templates may only use %@.
+        return values.isEmpty ? template : unsafe String(format: template, arguments: values)
     }
 }

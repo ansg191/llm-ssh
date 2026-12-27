@@ -7,7 +7,9 @@ RUN apk add --no-cache openssh-server bash \
  && mkdir -p /home/tern/.ssh \
  && chown tern:tern /home/tern/.ssh \
  && chmod 700 /home/tern/.ssh \
- && printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' >> /etc/ssh/sshd_config
+ && printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' >> /etc/ssh/sshd_config \
+ # Some tests sign in with the wrong key. A few of those, and sshd would lock out the rest.
+ && printf 'PerSourcePenalties no\n' >> /etc/ssh/sshd_config
 COPY entrypoint.sh /entrypoint.sh
 EXPOSE 22
 ENTRYPOINT ["/bin/sh", "/entrypoint.sh"]

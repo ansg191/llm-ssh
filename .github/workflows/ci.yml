@@ -19,8 +19,83 @@ env:
   SIMULATOR: iPhone 18 Pro
   SIMULATOR_OS: "27.0"
   DESTINATION: platform=iOS Simulator,name=iPhone 18 Pro,OS=27.0
+  # For Miri, and for the options in rust/rustfmt.toml that only nightly has.
+  RUST_NIGHTLY: nightly-2026-11-25
 
 jobs:
+  rust:
+    name: Rust
+    runs-on: xcode-27
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      # rust-toolchain.toml names the compiler, its components and the targets, and Xcode builds with it
+      # too. rustup reads it; dtolnay/rust-toolchain would need all three repeated here.
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2.9.3
+        with:
+          workspaces: rust
+
+      - name: Format
+        run: |
+          rustup toolchain install "$RUST_NIGHTLY" --profile minimal --component rustfmt
+          cargo "+$RUST_NIGHTLY" fmt --check
+
+      - name: Clippy
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --target aarch64-apple-ios-sim -- -D warnings
+
+      # Finds links that readers of the documentation can't follow.
+      - name: Documentation
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --locked --no-deps
+
+      # Also checks that include/tern_ssh.h matches the code.
+      - name: Test
+        run: cargo test --locked
+
+  # Looks for undefined behavior in the unsafe code around the C interface.
+  miri:
+    name: Miri
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: rust
+    env:
+      # The thread behind Tokio's clock never ends, which Miri would call a leak.
+      MIRIFLAGS: -Zmiri-ignore-leaks
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Miri
+        run: |
+          rustup toolchain install "$RUST_NIGHTLY" --profile minimal --component miri,rust-src
+          # Overrides rust-toolchain.toml from the next step on.
+          echo "RUSTUP_TOOLCHAIN=$RUST_NIGHTLY" >> "$GITHUB_ENV"
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2.9.3
+        with:
+          workspaces: rust
+
+      # Leaves out the tests that need AWS-LC, which is C and assembly.
+      - name: Test
+        run: cargo miri test --locked --lib
+
   build:
     name: Build
     runs-on: xcode-27
@@ -36,6 +111,18 @@ jobs:
         with:
           path: build/SourcePackages
           key: spm-${{ runner.os }}-${{ hashFiles('llm-ssh.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+
+      # Xcode's "Build tern-ssh" phase runs cargo.
+      - name: Install the Rust toolchain
+        working-directory: rust
+        run: rustup toolchain install
+
+      # Shared with the UI tests.
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2.9.3
+        with:
+          workspaces: rust
+          shared-key: app
 
       - name: Download Metal toolchain
         run: xcodebuild -downloadComponent MetalToolchain
@@ -71,7 +158,8 @@ jobs:
     name: Unit and integration tests
     needs: build
     runs-on: xcode-27
-    timeout-minutes: 20
+    # Well over what the steps may take: a job that runs into this limit loses its log and results.
+    timeout-minutes: 35
     env:
       # macOS runners have no Docker, so the integration tests sign in to the runner's own sshd
       # (see scripts/test.sh).
@@ -101,13 +189,37 @@ jobs:
           xcrun simctl bootstatus "$udid" -b
           echo "DESTINATION=id=$udid" >> "$GITHUB_ENV"
 
+      # A simulator that has just booted starts hundreds of background processes. They have kept the
+      # runner so busy that launching the app alone took eight minutes. This gives up waiting after
+      # eight, and the tests then get their chance anyway.
+      - name: Wait for the simulator to go quiet
+        run: |
+          while [ "$SECONDS" -lt 480 ]; do
+            idle=$(top -l 2 -s 10 -n 0 | awk '/^CPU usage/ { idle = int($7) } END { print idle }')
+            echo "$(date +%T) $idle% idle, load $(sysctl -n vm.loadavg)"
+            [ "$idle" -lt 50 ] || break
+          done
+
+      # The load tells a stuck test from a stuck machine if this runs into its limit.
       - name: Test
-        timeout-minutes: 15
-        run: >-
-          scripts/test.sh ios
-          -skip-testing:llm-sshUITests
-          -collect-test-diagnostics never
-          -resultBundlePath build/UnitTests.xcresult
+        timeout-minutes: 12
+        run: |
+          # The first sample of top has no CPU use for each process yet.
+          while date; do
+            top -l 2 -s 1 -n 12 -o cpu -stats pid,command,cpu,rsize,time | tail -n 24
+            sleep 20
+          done > build/load.txt 2>&1 &
+          recorder=$!
+          trap 'kill "$recorder"' EXIT
+          scripts/test.sh ios \
+            -skip-testing:llm-sshUITests \
+            -collect-test-diagnostics never \
+            -resultBundlePath build/UnitTests.xcresult
+
+      - name: Show the load during the tests
+        if: failure()
+        timeout-minutes: 2
+        run: cat build/load.txt
 
       - name: Upload test results
         if: failure()

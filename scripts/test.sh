@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs all of Tern's tests: unit, integration and UI.
 #
-# Starts a throwaway SSH server with a fresh P-384 key for the integration and UI tests,
+# Starts a throwaway SSH server with fresh keys for the integration and UI tests,
 # and stops it afterwards. Without the server those tests skip.
 #
 #   scripts/test.sh                       # iPhone 17 simulator
@@ -13,7 +13,7 @@
 # TERN_TEST_SSH_SERVER picks the server:
 #   docker (default)  an Alpine container (TestSupport/sshd); needs Docker (OrbStack)
 #   local             this Mac's own sshd, running as you on 127.0.0.1 and accepting only the
-#                     test key; used in CI, where macOS runners have no Docker
+#                     test keys; used in CI, where macOS runners have no Docker
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -38,6 +38,11 @@ cleanup() {
 trap cleanup EXIT
 
 ssh-keygen -q -t ecdsa -b 384 -N '' -C tern-tests -f "$work/key"
+# The other kinds of key Tern signs in with.
+ssh-keygen -q -t ecdsa -b 521 -N '' -C tern-tests-p521 -f "$work/key_p521"
+ssh-keygen -q -t rsa -b 3072 -N '' -C tern-tests-rsa -f "$work/key_rsa"
+cat "$work"/key*.pub > "$work/authorized_keys"
+encode() { base64 < "$1" | tr -d '\n'; }
 
 case "$server" in
   docker)
@@ -47,13 +52,12 @@ case "$server" in
     fi
     docker build -q -t "$name" TestSupport/sshd >/dev/null
     docker rm -f "$name" >/dev/null 2>&1 || true
-    docker run -d --name "$name" -p "127.0.0.1:$port:22" -e AUTHORIZED_KEYS="$(cat "$work/key.pub")" "$name" >/dev/null
+    docker run -d --name "$name" -p "127.0.0.1:$port:22" -e AUTHORIZED_KEYS="$(cat "$work/authorized_keys")" "$name" >/dev/null
     user=tern
     os=Alpine
     ;;
   local)
     ssh-keygen -q -t ecdsa -b 384 -N '' -C tern-tests-host -f "$work/host_key"
-    cp "$work/key.pub" "$work/authorized_keys"
     chmod 600 "$work/authorized_keys"
     cat > "$work/sshd_config" <<EOF
 Port $port
@@ -67,6 +71,8 @@ PasswordAuthentication no
 KbdInteractiveAuthentication no
 UsePAM no
 StrictModes no
+# Some tests sign in with the wrong key. A few of those, and sshd would lock out the rest.
+PerSourcePenalties no
 EOF
     /usr/sbin/sshd -D -e -f "$work/sshd_config" 2>"$work/sshd.log" &
     sshd_pid=$!
@@ -97,5 +103,6 @@ fi
 TEST_RUNNER_TERN_TEST_SSH_PORT="$port" \
 TEST_RUNNER_TERN_TEST_SSH_USER="$user" \
 TEST_RUNNER_TERN_TEST_SSH_OS="$os" \
-TEST_RUNNER_TERN_TEST_SSH_KEY="$(base64 < "$work/key" | tr -d '\n')" \
+TEST_RUNNER_TERN_TEST_SSH_KEY="$(encode "$work/key")" \
+TEST_RUNNER_TERN_TEST_SSH_OTHER_KEYS="$(encode "$work/key_p521"),$(encode "$work/key_rsa")" \
   xcodebuild "${action[@]}" -destination "$destination" ${extra[@]+"${extra[@]}"} "$@"
