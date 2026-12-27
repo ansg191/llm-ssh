@@ -60,7 +60,7 @@ nonisolated final class SigningKey: @unchecked Sendable {
     private static func object(_ make: (UnsafeMutablePointer<OpaquePointer?>) -> OpaquePointer?) throws -> OpaquePointer {
         var error: OpaquePointer?
         if let object = make(&error) { return object }
-        throw KeyImportError.explaining(RustError(taking: error))
+        throw KeyImportError.explaining(RustError(unsafe OwnedError(owning: error)))
     }
 }
 

@@ -35,7 +35,7 @@ nonisolated enum RustRuntime {
         guard let task = start(out.pointer, error.pointer) else { throw RustError.unexplained }
         guard await RustTask(task).finishUnlessCancelled() else { throw CancellationError() }
         if let object = out.value { return object }
-        throw RustError(taking: error.value)
+        throw RustError(unsafe OwnedError(owning: error.value))
     }
 }
 
@@ -205,15 +205,31 @@ nonisolated struct RustError: Error, Equatable {
         self.detail = detail
     }
 
-    init(taking error: OpaquePointer?) {
-        guard let error else {
-            self = .unexplained
-            return
+    init(_ error: consuming OwnedError?) {
+        switch consume error {
+        case let error?: self.init(code: error.code, detail: error.detail)
+        case nil: self = .unexplained
         }
-        code = tern_error_code(error)
-        detail = tern_error_detail(error).string
-        tern_error_free(error)
     }
+}
+
+/// Owns an error from Rust. It can't be copied, so it is freed exactly once.
+nonisolated struct OwnedError: ~Copyable {
+    private let raw: OpaquePointer
+
+    /// Takes over what Rust wrote to an `error` pointer. Nil if Rust didn't write one.
+    ///
+    /// Unsafe, because the compiler can't check it: `raw` must be a `TernError` that nobody else frees
+    /// or uses again. Call this once, right where Rust hands the error over.
+    @unsafe init?(owning raw: OpaquePointer?) {
+        guard let raw else { return nil }
+        self.raw = raw
+    }
+
+    deinit { tern_error_free(raw) }
+
+    var code: TernErrorCode { tern_error_code(raw) }
+    var detail: String { tern_error_detail(raw).string }
 }
 
 extension TernSlice {

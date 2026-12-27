@@ -180,7 +180,8 @@ nonisolated final class SSHConnection: @unchecked Sendable {
     func waitUntilClosed() async -> (any Error)? {
         let error = Slot<OpaquePointer?>(nil)
         await RustTask(tern_connection_wait_closed(raw, error.pointer)).finish()
-        return error.value.map { Self.describe(RustError(taking: $0), transport: transport) }
+        guard let ended = unsafe OwnedError(owning: error.value) else { return nil }
+        return Self.describe(RustError(ended), transport: transport)
     }
 
     /// Asks the server for a sign of life. The limit leaves time for a phone's radio to wake up.
