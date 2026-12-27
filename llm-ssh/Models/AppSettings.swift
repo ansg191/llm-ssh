@@ -2,202 +2,229 @@ import Foundation
 import Observation
 
 enum LLMProvider: String, CaseIterable, Identifiable {
-    case anthropic
-    case custom
+  case anthropic
+  case custom
 
-    var id: String { rawValue }
+  var id: String { rawValue }
 
-    var displayName: String {
-        switch self {
-        case .anthropic: "Anthropic API"
-        case .custom: "Custom endpoint"
-        }
+  var displayName: String {
+    switch self {
+    case .anthropic: "Anthropic API"
+    case .custom: "Custom endpoint"
     }
+  }
 
-    var keyPlaceholder: String {
-        switch self {
-        case .anthropic: "sk-ant-…"
-        case .custom: "API key or token"
-        }
+  var keyPlaceholder: String {
+    switch self {
+    case .anthropic: "sk-ant-…"
+    case .custom: "API key or token"
     }
+  }
 }
 
-/// The Claude models Tern offers. The raw value is the API model ID.
+/// The Claude models Tern offers.
+///
+/// The raw value is the API model ID.
 enum ClaudeModelChoice: String, CaseIterable, Identifiable {
-    case opus5_5 = "claude-opus-5-5"
-    case sonnet5_5 = "claude-sonnet-5-5"
-    case haiku5_5 = "claude-haiku-5-5"
-    case fable5_2 = "claude-fable-5-2"
+  case opus55 = "claude-opus-5-5"
+  case sonnet55 = "claude-sonnet-5-5"
+  case haiku55 = "claude-haiku-5-5"
+  case fable52 = "claude-fable-5-2"
 
-    var id: String { rawValue }
+  var id: String { rawValue }
 
-    var displayName: String {
-        switch self {
-        case .opus5_5: "Claude Opus 5.5"
-        case .sonnet5_5: "Claude Sonnet 5.5"
-        case .haiku5_5: "Claude Haiku 5.5"
-        case .fable5_2: "Claude Fable 5.2"
-        }
+  var displayName: String {
+    switch self {
+    case .opus55: "Claude Opus 5.5"
+    case .sonnet55: "Claude Sonnet 5.5"
+    case .haiku55: "Claude Haiku 5.5"
+    case .fable52: "Claude Fable 5.2"
     }
+  }
 
-    var shortName: String {
-        switch self {
-        case .opus5_5: "Opus 5.5"
-        case .sonnet5_5: "Sonnet 5.5"
-        case .haiku5_5: "Haiku 5.5"
-        case .fable5_2: "Fable 5.2"
-        }
+  var shortName: String {
+    switch self {
+    case .opus55: "Opus 5.5"
+    case .sonnet55: "Sonnet 5.5"
+    case .haiku55: "Haiku 5.5"
+    case .fable52: "Fable 5.2"
     }
+  }
 
-    /// Prices are per million input / output tokens, from Anthropic's price list.
-    var summary: String {
-        switch self {
-        case .opus5_5: "Recommended for server work. $4 / $20 per million tokens."
-        case .sonnet5_5: "Faster, half the price of Opus. $2 / $10."
-        case .haiku5_5: "Fastest and cheapest, for quick questions. $0.10 / $0.50."
-        case .fable5_2: "Most capable, slower and pricier. $8 / $40. Not available to zero-data-retention accounts."
-        }
+  /// Prices are per million input / output tokens, from Anthropic's price list.
+  var summary: String {
+    switch self {
+    case .opus55: "Recommended for server work. $4 / $20 per million tokens."
+    case .sonnet55: "Faster, half the price of Opus. $2 / $10."
+    case .haiku55: "Fastest and cheapest, for quick questions. $0.10 / $0.50."
+    case .fable52:
+      "Most capable, slower and pricier. $8 / $40. Not available to zero-data-retention accounts."
     }
+  }
 }
 
 /// The features that call a model, each with its own model setting.
 enum AIFeature: String, CaseIterable, Identifiable {
-    /// The bar under the terminal that writes a command.
-    case commandBar
-    /// The ✦ assistant: questions, analysis, running commands with approval.
-    case assistant
-    /// Multi-host tasks from the Tasks tab.
-    case tasks
-    /// Judges whether a command the fixed rules don't recognize is read-only.
-    case safetyCheck
+  /// The bar under the terminal that writes a command.
+  case commandBar
+  /// The ✦ assistant: questions, analysis, running commands with approval.
+  case assistant
+  /// Multi-host tasks from the Tasks tab.
+  case tasks
+  /// Judges whether a command the fixed rules don't recognize is read-only.
+  case safetyCheck
 
-    var id: String { rawValue }
+  var id: String { rawValue }
 
-    var displayName: String {
-        switch self {
-        case .commandBar: "Command bar"
-        case .assistant: "Assistant"
-        case .tasks: "Tasks"
-        case .safetyCheck: "Safety check"
-        }
+  var displayName: String {
+    switch self {
+    case .commandBar: "Command bar"
+    case .assistant: "Assistant"
+    case .tasks: "Tasks"
+    case .safetyCheck: "Safety check"
     }
+  }
 
-    var detail: String {
-        switch self {
-        case .commandBar: "Writes a command from your description"
-        case .assistant: "The ✦ button: questions and fixes"
-        case .tasks: "Multi-host tasks"
-        case .safetyCheck: "Approves commands that fit your request"
-        }
+  var detail: String {
+    switch self {
+    case .commandBar: "Writes a command from your description"
+    case .assistant: "The ✦ button: questions and fixes"
+    case .tasks: "Multi-host tasks"
+    case .safetyCheck: "Approves commands that fit your request"
     }
+  }
 
-    /// The model a feature uses until the user picks one.
-    var defaultModel: ClaudeModelChoice {
-        switch self {
-        case .commandBar: .sonnet5_5
-        case .assistant, .tasks: .opus5_5
-        case .safetyCheck: .haiku5_5
-        }
+  /// The model a feature uses until the user picks one.
+  var defaultModel: ClaudeModelChoice {
+    switch self {
+    case .commandBar: .sonnet55
+    case .assistant, .tasks: .opus55
+    case .safetyCheck: .haiku55
     }
+  }
 
-    fileprivate var defaultsKey: String {
-        switch self {
-        // The assistant keeps the key the single model setting used, so that choice carries over.
-        case .assistant: "settings.claudeModel"
-        default: "settings.model.\(rawValue)"
-        }
+  fileprivate var defaultsKey: String {
+    switch self {
+    // The assistant keeps the key the single model setting used, so that choice carries over.
+    case .assistant: "settings.claudeModel"
+    default: "settings.model.\(rawValue)"
     }
+  }
 }
 
 enum OfflineFallback: String, CaseIterable, Identifiable {
-    case onDevice
-    case off
+  case onDevice
+  case off
 
-    var id: String { rawValue }
+  var id: String { rawValue }
 
-    var displayName: String {
-        switch self {
-        case .onDevice: "On-device"
-        case .off: "Off"
-        }
+  var displayName: String {
+    switch self {
+    case .onDevice: "On-device"
+    case .off: "Off"
     }
+  }
 }
 
-/// User settings, saved in UserDefaults. API keys live in the Keychain.
+/// User settings, saved in UserDefaults.
+///
+/// API keys live in the Keychain.
 @Observable
 final class AppSettings {
-    private enum Key {
-        static let provider = "settings.provider"
-        static let customEndpoint = "settings.customEndpoint"
-        static let offlineFallback = "settings.offlineFallback"
-        static let autoRunReadOnly = "settings.autoRunReadOnly"
-        static let modelSafetyCheck = "settings.modelSafetyCheck"
-        static let biometricsForSudo = "settings.biometricsForSudo"
-        static let redactSecrets = "settings.redactSecrets"
-        static let agentOnProd = "settings.agentOnProd"
-        static let confirmTaskHosts = "settings.confirmTaskHosts"
+  private enum Key {
+    static let provider = "settings.provider"
+    static let customEndpoint = "settings.customEndpoint"
+    static let offlineFallback = "settings.offlineFallback"
+    static let autoRunReadOnly = "settings.autoRunReadOnly"
+    static let modelSafetyCheck = "settings.modelSafetyCheck"
+    static let biometricsForSudo = "settings.biometricsForSudo"
+    static let redactSecrets = "settings.redactSecrets"
+    static let agentOnProd = "settings.agentOnProd"
+    static let confirmTaskHosts = "settings.confirmTaskHosts"
+  }
+
+  static let apiKeyService = "com.anshulg.tern.apikey"
+
+  @ObservationIgnored private let defaults: UserDefaults
+
+  var provider: LLMProvider { didSet { defaults.set(provider.rawValue, forKey: Key.provider) } }
+
+  var customEndpoint: String { didSet { defaults.set(customEndpoint, forKey: Key.customEndpoint) } }
+
+  /// The Claude model each feature uses.
+  private(set) var models: [AIFeature: ClaudeModelChoice] = [:]
+
+  var offlineFallback: OfflineFallback {
+    didSet { defaults.set(offlineFallback.rawValue, forKey: Key.offlineFallback) }
+  }
+
+  var autoRunReadOnly: Bool {
+    didSet { defaults.set(autoRunReadOnly, forKey: Key.autoRunReadOnly) }
+  }
+
+  /// Ask the safety-check model about commands the fixed read-only rules don't recognize.
+  var modelSafetyCheck: Bool {
+    didSet { defaults.set(modelSafetyCheck, forKey: Key.modelSafetyCheck) }
+  }
+
+  var biometricsForSudo: Bool {
+    didSet { defaults.set(biometricsForSudo, forKey: Key.biometricsForSudo) }
+  }
+
+  var redactSecrets: Bool { didSet { defaults.set(redactSecrets, forKey: Key.redactSecrets) } }
+
+  var agentOnProd: Bool { didSet { defaults.set(agentOnProd, forKey: Key.agentOnProd) } }
+
+  /// Show the hosts Claude picked for a task before it starts.
+  var confirmTaskHosts: Bool {
+    didSet { defaults.set(confirmTaskHosts, forKey: Key.confirmTaskHosts) }
+  }
+
+  private(set) var providersWithKeys: Set<LLMProvider> = []
+
+  init(defaults: UserDefaults = .standard) {
+    self.defaults = defaults
+    provider = LLMProvider(rawValue: defaults.string(forKey: Key.provider) ?? "") ?? .anthropic
+    customEndpoint = defaults.string(forKey: Key.customEndpoint) ?? ""
+    offlineFallback =
+      OfflineFallback(rawValue: defaults.string(forKey: Key.offlineFallback) ?? "") ?? .onDevice
+    autoRunReadOnly = defaults.object(forKey: Key.autoRunReadOnly) as? Bool ?? true
+    modelSafetyCheck = defaults.object(forKey: Key.modelSafetyCheck) as? Bool ?? true
+    biometricsForSudo = defaults.object(forKey: Key.biometricsForSudo) as? Bool ?? true
+    redactSecrets = defaults.object(forKey: Key.redactSecrets) as? Bool ?? true
+    agentOnProd = defaults.object(forKey: Key.agentOnProd) as? Bool ?? false
+    confirmTaskHosts = defaults.object(forKey: Key.confirmTaskHosts) as? Bool ?? false
+    for feature in AIFeature.allCases {
+      models[feature] =
+        ClaudeModelChoice(rawValue: defaults.string(forKey: feature.defaultsKey) ?? "")
+        ?? feature.defaultModel
     }
-
-    static let apiKeyService = "com.anshulg.tern.apikey"
-
-    @ObservationIgnored private let defaults: UserDefaults
-
-    var provider: LLMProvider { didSet { defaults.set(provider.rawValue, forKey: Key.provider) } }
-    var customEndpoint: String { didSet { defaults.set(customEndpoint, forKey: Key.customEndpoint) } }
-    /// The Claude model each feature uses.
-    private(set) var models: [AIFeature: ClaudeModelChoice] = [:]
-    var offlineFallback: OfflineFallback { didSet { defaults.set(offlineFallback.rawValue, forKey: Key.offlineFallback) } }
-    var autoRunReadOnly: Bool { didSet { defaults.set(autoRunReadOnly, forKey: Key.autoRunReadOnly) } }
-    /// Ask the safety-check model about commands the fixed read-only rules don't recognize.
-    var modelSafetyCheck: Bool { didSet { defaults.set(modelSafetyCheck, forKey: Key.modelSafetyCheck) } }
-    var biometricsForSudo: Bool { didSet { defaults.set(biometricsForSudo, forKey: Key.biometricsForSudo) } }
-    var redactSecrets: Bool { didSet { defaults.set(redactSecrets, forKey: Key.redactSecrets) } }
-    var agentOnProd: Bool { didSet { defaults.set(agentOnProd, forKey: Key.agentOnProd) } }
-    /// Show the hosts Claude picked for a task before it starts.
-    var confirmTaskHosts: Bool { didSet { defaults.set(confirmTaskHosts, forKey: Key.confirmTaskHosts) } }
-
-    private(set) var providersWithKeys: Set<LLMProvider> = []
-
-    init(defaults: UserDefaults = .standard) {
-        self.defaults = defaults
-        provider = LLMProvider(rawValue: defaults.string(forKey: Key.provider) ?? "") ?? .anthropic
-        customEndpoint = defaults.string(forKey: Key.customEndpoint) ?? ""
-        offlineFallback = OfflineFallback(rawValue: defaults.string(forKey: Key.offlineFallback) ?? "") ?? .onDevice
-        autoRunReadOnly = defaults.object(forKey: Key.autoRunReadOnly) as? Bool ?? true
-        modelSafetyCheck = defaults.object(forKey: Key.modelSafetyCheck) as? Bool ?? true
-        biometricsForSudo = defaults.object(forKey: Key.biometricsForSudo) as? Bool ?? true
-        redactSecrets = defaults.object(forKey: Key.redactSecrets) as? Bool ?? true
-        agentOnProd = defaults.object(forKey: Key.agentOnProd) as? Bool ?? false
-        confirmTaskHosts = defaults.object(forKey: Key.confirmTaskHosts) as? Bool ?? false
-        for feature in AIFeature.allCases {
-            models[feature] = ClaudeModelChoice(rawValue: defaults.string(forKey: feature.defaultsKey) ?? "") ?? feature.defaultModel
-        }
-        for provider in LLMProvider.allCases
-        where (try? Keychain.get(service: Self.apiKeyService, account: provider.rawValue)) != nil {
-            providersWithKeys.insert(provider)
-        }
+    for provider in LLMProvider.allCases
+    where (try? Keychain.get(service: Self.apiKeyService, account: provider.rawValue)) != nil {
+      providersWithKeys.insert(provider)
     }
+  }
 
-    func model(for feature: AIFeature) -> ClaudeModelChoice {
-        models[feature] ?? feature.defaultModel
-    }
+  func model(for feature: AIFeature) -> ClaudeModelChoice {
+    models[feature] ?? feature.defaultModel
+  }
 
-    func setModel(_ model: ClaudeModelChoice, for feature: AIFeature) {
-        models[feature] = model
-        defaults.set(model.rawValue, forKey: feature.defaultsKey)
-    }
+  func setModel(_ model: ClaudeModelChoice, for feature: AIFeature) {
+    models[feature] = model
+    defaults.set(model.rawValue, forKey: feature.defaultsKey)
+  }
 
-    func hasAPIKey(for provider: LLMProvider) -> Bool {
-        providersWithKeys.contains(provider)
-    }
+  func hasAPIKey(for provider: LLMProvider) -> Bool {
+    providersWithKeys.contains(provider)
+  }
 
-    func saveAPIKey(_ key: String, for provider: LLMProvider) throws {
-        try Keychain.set(Data(key.utf8), service: Self.apiKeyService, account: provider.rawValue)
-        providersWithKeys.insert(provider)
-    }
+  func saveAPIKey(_ key: String, for provider: LLMProvider) throws {
+    try Keychain.set(Data(key.utf8), service: Self.apiKeyService, account: provider.rawValue)
+    providersWithKeys.insert(provider)
+  }
 
-    func deleteAPIKey(for provider: LLMProvider) throws {
-        try Keychain.delete(service: Self.apiKeyService, account: provider.rawValue)
-        providersWithKeys.remove(provider)
-    }
+  func deleteAPIKey(for provider: LLMProvider) throws {
+    try Keychain.delete(service: Self.apiKeyService, account: provider.rawValue)
+    providersWithKeys.remove(provider)
+  }
 }

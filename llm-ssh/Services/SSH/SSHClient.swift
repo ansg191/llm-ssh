@@ -4,401 +4,501 @@ import Synchronization
 import TernSSH
 
 nonisolated enum SSHClientError: LocalizedError, Equatable {
-    case noCommonKeyExchange(String)
-    case weakKeyExchange(String)
-    case unsupportedProtocol(String)
-    case malformedServerHello
-    case serverSilent
-    case publicKeyNotAccepted
-    case authenticationFailed
-    case mldsaKeyRejected
-    case hostKeyRejected
-    case connectionClosed
-    case ptyRefused
-    case shellRefused
-    case unsupportedKey(String)
-    case proxyJumpUnsupported
-    case connectFailed(String)
+  case noCommonKeyExchange(String)
+  case weakKeyExchange(String)
+  case unsupportedProtocol(String)
+  case malformedServerHello
+  case serverSilent
+  case publicKeyNotAccepted
+  case authenticationFailed
+  case mldsaKeyRejected
+  case hostKeyRejected
+  case connectionClosed
+  case ptyRefused
+  case shellRefused
+  case unsupportedKey(String)
+  case proxyJumpUnsupported
+  case connectFailed(String)
 
-    var errorDescription: String? {
-        switch self {
-        case .noCommonKeyExchange(let offered):
-            "The server and Tern share no key exchange method. The server offered: \(offered)."
-        case .weakKeyExchange(let algorithm):
-            "The server would only agree to \(algorithm), a 256-bit key exchange. Tern requires a post-quantum exchange, or ECDH P-384 or P-521 (add mlkem768x25519-sha256 or ecdh-sha2-nistp384 to the server's KexAlgorithms)."
-        case .unsupportedProtocol(let banner):
-            "The server speaks an unsupported protocol (\(banner))."
-        case .malformedServerHello:
-            "The server's greeting couldn't be read. It may not be an SSH server."
-        case .serverSilent:
-            "The server didn't respond with an SSH greeting in time."
-        case .publicKeyNotAccepted:
-            "The server doesn't allow public key sign-in for this account."
-        case .authenticationFailed:
-            "The server rejected your key. Check that its public key is in ~/.ssh/authorized_keys for this user."
-        case .mldsaKeyRejected:
-            "The server rejected your ML-DSA key. Most servers, OpenSSH included, don't accept this key type yet: pick an ECDSA or RSA key for this host. If yours does, check that the public key is in ~/.ssh/authorized_keys for this user."
-        case .hostKeyRejected:
-            "Connection cancelled: the server's host key wasn't trusted."
-        case .connectionClosed:
-            "The connection was closed."
-        case .ptyRefused:
-            "The server refused to open a terminal."
-        case .shellRefused:
-            "The server refused to start a shell."
-        case .unsupportedKey(let type):
-            "Tern can't sign in with \(type) keys. Pick another key for this host."
-        case .proxyJumpUnsupported:
-            "Connecting through a jump host isn't supported yet."
-        case .connectFailed(let reason):
-            reason
-        }
+  var errorDescription: String? {
+    switch self {
+    case .noCommonKeyExchange(let offered):
+      "The server and Tern share no key exchange method. The server offered: \(offered)."
+    case .weakKeyExchange(let algorithm):
+      """
+      The server would only agree to \(algorithm), a 256-bit key exchange. Tern requires a \
+      post-quantum exchange, or ECDH P-384 or P-521 (add mlkem768x25519-sha256 or \
+      ecdh-sha2-nistp384 to the server's KexAlgorithms).
+      """
+    case .unsupportedProtocol(let banner):
+      "The server speaks an unsupported protocol (\(banner))."
+    case .malformedServerHello:
+      "The server's greeting couldn't be read. It may not be an SSH server."
+    case .serverSilent:
+      "The server didn't respond with an SSH greeting in time."
+    case .publicKeyNotAccepted:
+      "The server doesn't allow public key sign-in for this account."
+    case .authenticationFailed:
+      """
+      The server rejected your key. Check that its public key is in ~/.ssh/authorized_keys for \
+      this user.
+      """
+    case .mldsaKeyRejected:
+      """
+      The server rejected your ML-DSA key. Most servers, OpenSSH included, don't accept this key \
+      type yet: pick an ECDSA or RSA key for this host. If yours does, check that the public key \
+      is in ~/.ssh/authorized_keys for this user.
+      """
+    case .hostKeyRejected:
+      "Connection cancelled: the server's host key wasn't trusted."
+    case .connectionClosed:
+      "The connection was closed."
+    case .ptyRefused:
+      "The server refused to open a terminal."
+    case .shellRefused:
+      "The server refused to start a shell."
+    case .unsupportedKey(let type):
+      "Tern can't sign in with \(type) keys. Pick another key for this host."
+    case .proxyJumpUnsupported:
+      "Connecting through a jump host isn't supported yet."
+    case .connectFailed(let reason):
+      reason
     }
+  }
 
-    /// Turns Rust's error codes into messages a person can act on.
-    init(_ error: RustError) {
-        let detail = error.detail
-        self = switch error.code {
-        case TernErrorCode_NoCommonKeyExchange: .noCommonKeyExchange(detail)
-        case TernErrorCode_WeakKeyExchange: .weakKeyExchange(detail)
-        case TernErrorCode_NoCommonCipher:
-            .connectFailed("The server and Tern share no encryption method. Tern needs AES-GCM or ChaCha20-Poly1305; the server offered: \(detail).")
-        case TernErrorCode_NoCommonHostKey:
-            .connectFailed("Tern doesn't support any of the server's host key types. The server offered: \(detail).")
-        case TernErrorCode_UnsupportedProtocol: .unsupportedProtocol(detail)
-        case TernErrorCode_MalformedServerHello: .malformedServerHello
-        case TernErrorCode_ServerSilent: .serverSilent
-        case TernErrorCode_BadHostKeySignature:
-            .connectFailed("The server's host key signature couldn't be verified. The connection may be tampered with, or the server's RSA key is larger than 8192 bits, which Tern can't check.")
-        case TernErrorCode_HostKeyRejected: .hostKeyRejected
-        case TernErrorCode_PublicKeyNotAccepted: .publicKeyNotAccepted
-        case TernErrorCode_AuthenticationFailed: .authenticationFailed
-        case TernErrorCode_MoreAuthenticationNeeded:
-            .connectFailed("The server accepted your key but wants another sign-in step too, such as a password. Tern only signs in with keys.")
-        case TernErrorCode_SigningFailed: .connectFailed("This key couldn't sign in.")
-        case TernErrorCode_RsaSha1Only:
-            .connectFailed("The server only accepts RSA signatures made with SHA-1, which isn't safe any more. Pick an ECDSA key for this host.")
-        case TernErrorCode_ConnectionClosed, TernErrorCode_TransportFailed: .connectionClosed
-        case TernErrorCode_ServerDisconnected: .connectFailed("The server closed the connection: \(detail)")
-        case TernErrorCode_Protocol: .connectFailed("SSH error: \(detail).")
-        case TernErrorCode_ChannelRefused: .connectFailed("The server refused to open a session: \(detail).")
-        case TernErrorCode_PtyRefused: .ptyRefused
-        case TernErrorCode_ShellRefused: .shellRefused
-        case TernErrorCode_ExecRefused: .connectFailed("The server refused to run the command.")
-        default: .connectFailed("Something went wrong inside Tern. \(detail)")
-        }
-    }
+  /// Turns Rust's error codes into messages a person can act on.
+  init(_ error: RustError) {
+    let detail = error.detail
+    self =
+      switch error.code {
+      case TernErrorCode_NoCommonKeyExchange: .noCommonKeyExchange(detail)
+      case TernErrorCode_WeakKeyExchange: .weakKeyExchange(detail)
+      case TernErrorCode_NoCommonCipher:
+        .connectFailed(
+          """
+          The server and Tern share no encryption method. Tern needs AES-GCM or ChaCha20-Poly1305; \
+          the server offered: \(detail).
+          """
+        )
+      case TernErrorCode_NoCommonHostKey:
+        .connectFailed(
+          "Tern doesn't support any of the server's host key types. The server offered: \(detail)."
+        )
+      case TernErrorCode_UnsupportedProtocol: .unsupportedProtocol(detail)
+      case TernErrorCode_MalformedServerHello: .malformedServerHello
+      case TernErrorCode_ServerSilent: .serverSilent
+      case TernErrorCode_BadHostKeySignature:
+        .connectFailed(
+          """
+          The server's host key signature couldn't be verified. The connection may be tampered \
+          with, or the server's RSA key is larger than 8192 bits, which Tern can't check.
+          """
+        )
+      case TernErrorCode_HostKeyRejected: .hostKeyRejected
+      case TernErrorCode_PublicKeyNotAccepted: .publicKeyNotAccepted
+      case TernErrorCode_AuthenticationFailed: .authenticationFailed
+      case TernErrorCode_MoreAuthenticationNeeded:
+        .connectFailed(
+          """
+          The server accepted your key but wants another sign-in step too, such as a password. \
+          Tern only signs in with keys.
+          """
+        )
+      case TernErrorCode_SigningFailed: .connectFailed("This key couldn't sign in.")
+      case TernErrorCode_RsaSha1Only:
+        .connectFailed(
+          """
+          The server only accepts RSA signatures made with SHA-1, which isn't safe any more. Pick \
+          an ECDSA key for this host.
+          """
+        )
+      case TernErrorCode_ConnectionClosed, TernErrorCode_TransportFailed: .connectionClosed
+      case TernErrorCode_ServerDisconnected:
+        .connectFailed("The server closed the connection: \(detail)")
+      case TernErrorCode_Protocol: .connectFailed("SSH error: \(detail).")
+      case TernErrorCode_ChannelRefused:
+        .connectFailed("The server refused to open a session: \(detail).")
+      case TernErrorCode_PtyRefused: .ptyRefused
+      case TernErrorCode_ShellRefused: .shellRefused
+      case TernErrorCode_ExecRefused: .connectFailed("The server refused to run the command.")
+      default: .connectFailed("Something went wrong inside Tern. \(detail)")
+      }
+  }
 }
 
 /// What a finished handshake tells us, for the status line.
 nonisolated struct SSHConnectionInfo: Sendable {
-    var keyExchange: KeyExchange
-    var serverBanner: String
-    var hostKey: PresentedHostKey
+  var keyExchange: KeyExchange
+  var serverBanner: String
+  var hostKey: PresentedHostKey
 }
 
-/// One authenticated SSH connection. Shells are session channels on it, so tabs share a connection.
+/// One authenticated SSH connection.
 ///
-/// Rust (rust/src) speaks SSH; the bytes go through a `NetworkTransport`. Everything this throws has
-/// a description that can be shown.
+/// Shells are session channels on it, so tabs share a connection.
+///
+/// Rust (rust/src) speaks SSH; the bytes go through a `NetworkTransport`. Everything this throws
+/// has a description that can be shown.
 nonisolated final class SSHConnection: Sendable {
-    let info: SSHConnectionInfo
-    private let handle: RustHandle
-    private let transport: NetworkTransport
+  let info: SSHConnectionInfo
+  private let handle: RustHandle
+  private let transport: NetworkTransport
 
-    private init(handle: consuming RustHandle, transport: NetworkTransport, hostKey: PresentedHostKey) {
-        info = SSHConnectionInfo(
-            keyExchange: KeyExchange(algorithm: unsafe handle.use { unsafe tern_connection_key_exchange($0).string }),
-            serverBanner: unsafe handle.use { unsafe tern_connection_server_banner($0).string },
-            hostKey: hostKey
-        )
-        self.handle = handle
-        self.transport = transport
+  private init(handle: consuming RustHandle, transport: NetworkTransport, hostKey: PresentedHostKey)
+  {
+    info = SSHConnectionInfo(
+      keyExchange: KeyExchange(
+        algorithm: unsafe handle.use { unsafe tern_connection_key_exchange($0).string }
+      ),
+      serverBanner: unsafe handle.use { unsafe tern_connection_server_banner($0).string },
+      hostKey: hostKey
+    )
+    self.handle = handle
+    self.transport = transport
+  }
+
+  /// Connects and signs in.
+  ///
+  /// Whatever `validateHostKey` throws ends the attempt and is thrown from here; it can take as
+  /// long as the user needs. Cancelling the task closes the connection.
+  static func connect(
+    host: String,
+    port: Int,
+    username: String,
+    privateKey: SigningKey,
+    validateHostKey: @escaping @Sendable (PresentedHostKey) async throws -> Void
+  ) async throws -> SSHConnection {
+    guard let port = UInt16(exactly: port).flatMap(NWEndpoint.Port.init(rawValue:)) else {
+      throw SSHClientError.connectFailed("Port must be between 1 and 65535.")
     }
-
-    /// Connects and signs in. Whatever `validateHostKey` throws ends the attempt and is thrown from
-    /// here; it can take as long as the user needs. Cancelling the task closes the connection.
-    static func connect(
-        host: String,
-        port: Int,
-        username: String,
-        privateKey: SigningKey,
-        validateHostKey: @escaping @Sendable (PresentedHostKey) async throws -> Void
-    ) async throws -> SSHConnection {
-        guard let port = UInt16(exactly: port).flatMap(NWEndpoint.Port.init(rawValue:)) else {
-            throw SSHClientError.connectFailed("Port must be between 1 and 65535.")
+    RustRuntime.start()
+    let transport = try await NetworkTransport.connect(host: host, port: port)
+    let check = HostKeyCheck(validateHostKey)
+    do {
+      let raw = try await unsafe RustRuntime.object { out, error in
+        unsafe privateKey.handle.use { key in
+          unsafe Data(username.utf8).withSlice { username in
+            let options = unsafe TernConnectOptions(
+              username: username,
+              key: key,
+              transport: transport.makeTernTransport(),
+              host_key_check: check.makeTernCheck(),
+              // Only the greeting is timed, not the user at the host key prompt.
+              greeting_timeout_ms: 15_000
+            )
+            return unsafe tern_connect(options, out, error)
+          }
         }
-        RustRuntime.start()
-        let transport = try await NetworkTransport.connect(host: host, port: port)
-        let check = HostKeyCheck(validateHostKey)
-        do {
-            let raw = try await unsafe RustRuntime.object { out, error in
-                unsafe privateKey.handle.use { key in
-                    unsafe Data(username.utf8).withSlice { username in
-                        let options = unsafe TernConnectOptions(
-                            username: username,
-                            key: key,
-                            transport: transport.makeTernTransport(),
-                            host_key_check: check.makeTernCheck(),
-                            // Only the greeting is timed, not the user at the host key prompt.
-                            greeting_timeout_ms: 15_000
-                        )
-                        return unsafe tern_connect(options, out, error)
-                    }
-                }
-            }
-            let handle = unsafe RustHandle(owning: raw, freedBy: tern_connection_free)
-            return SSHConnection(handle: handle, transport: transport, hostKey: check.hostKey)
-        } catch let error as RustError {
-            switch error.code {
-            case TernErrorCode_HostKeyRejected: throw check.failure ?? SSHClientError(error)
-            case TernErrorCode_SigningFailed: throw privateKey.signingFailure ?? SSHClientError(error)
-            case TernErrorCode_AuthenticationFailed where privateKey.kind.isSecureEnclave: throw SSHClientError.mldsaKeyRejected
-            default: throw describe(error, transport: transport)
-            }
+      }
+      let handle = unsafe RustHandle(owning: raw, freedBy: tern_connection_free)
+      return SSHConnection(handle: handle, transport: transport, hostKey: check.hostKey)
+    } catch let error as RustError {
+      switch error.code {
+      case TernErrorCode_HostKeyRejected: throw check.failure ?? SSHClientError(error)
+      case TernErrorCode_SigningFailed: throw privateKey.signingFailure ?? SSHClientError(error)
+      case TernErrorCode_AuthenticationFailed where privateKey.kind.isSecureEnclave:
+        throw SSHClientError.mldsaKeyRejected
+      default: throw describe(error, transport: transport)
+      }
+    }
+  }
+
+  /// Rust only knows that the network failed.
+  ///
+  /// The transport knows why, unless Tern itself closed it.
+  private static func describe(_ error: RustError, transport: NetworkTransport) -> any Error {
+    switch error.code {
+    case TernErrorCode_TransportFailed, TernErrorCode_ConnectionClosed:
+      if let failure = transport.failure, failure != .closed { return failure }
+      return SSHClientError(error)
+    default: return SSHClientError(error)
+    }
+  }
+
+  // MARK: Life and death
+
+  /// False as soon as either side has started to close.
+  var isActive: Bool { unsafe handle.use { unsafe tern_connection_is_active($0) } }
+
+  /// Waits for the connection to end.
+  ///
+  /// Returns what ended it, or nil if it was simply closed.
+  func waitUntilClosed() async -> (any Error)? {
+    let error = unsafe Slot<OpaquePointer?>(nil)
+    await unsafe RustTask(handle.use { unsafe tern_connection_wait_closed($0, error.pointer) })
+      .finish()
+    guard let ended = unsafe OwnedError(owning: error.value) else { return nil }
+    return Self.describe(RustError(ended), transport: transport)
+  }
+
+  /// Asks the server for a sign of life.
+  ///
+  /// The limit leaves time for a phone's radio to wake up.
+  func ping(timeout: Duration = .seconds(10)) async -> Bool {
+    let alive = Slot(false)
+    let limit = UInt32(clamping: Int(timeout / .milliseconds(1)))
+    await unsafe RustTask(handle.use { unsafe tern_connection_ping($0, limit, alive.pointer) })
+      .finish()
+    return unsafe alive.value
+  }
+
+  /// Runs when the network is usable again after a gap.
+  ///
+  /// The connection may not have survived it.
+  func onNetworkRestored(_ action: @escaping @Sendable () -> Void) {
+    transport.onRestored(action)
+  }
+
+  /// Says goodbye and closes.
+  func close() { unsafe handle.use { unsafe tern_connection_close($0) } }
+
+  /// Gives up on a server that stopped answering.
+  ///
+  /// A goodbye would only wait for it again.
+  func abandon() -> any Error {
+    transport.fail(.unresponsive)
+    return transport.failure ?? NetworkTransport.Failure.unresponsive
+  }
+
+  // MARK: Channels
+
+  /// Opens a login shell in a terminal of this size.
+  func openShell(columns: Int, rows: Int) async throws -> SSHChannel {
+    try await unsafe openChannel { connection, out, error in
+      unsafe tern_connection_open_shell(
+        connection,
+        UInt32(clamping: columns),
+        UInt32(clamping: rows),
+        out,
+        error
+      )
+    }
+  }
+
+  /// Runs one command on its own channel (no PTY, no stdin) and collects its output.
+  ///
+  /// Output is capped at `maxBytes`, keeping the start and the end. When `timeout` passes or
+  /// the calling task is cancelled, the channel is closed and the output so far is returned.
+  func exec(
+    _ command: String,
+    timeout: Duration = .seconds(120),
+    maxBytes: Int = 256 * 1024
+  ) async throws -> SSHExecResult {
+    try await withThrowingTaskGroup(of: SSHExecResult?.self) { group in
+      group.addTask { try await self.run(command, maxBytes: maxBytes) }
+      group.addTask {
+        try? await Task.sleep(for: timeout)
+        return nil
+      }
+      defer { group.cancelAll() }
+      if let finished = try await group.next() ?? nil { return finished }
+      // Out of time, unless the caller cancelled. Either way the command's task now closes the
+      // channel. The server confirms that only once the process exits, so nobody waits for it:
+      // without a TTY the process isn't hung up, and ends on its own or on its next write.
+      let timedOut = !Task.isCancelled
+      group.cancelAll()
+      var partial = try await group.next() ?? nil
+      partial?.timedOut = timedOut
+      return partial
+        ?? SSHExecResult(output: "", exitStatus: nil, truncated: false, timedOut: timedOut)
+    }
+  }
+
+  /// Runs a command to its end, or until this task is cancelled.
+  private func run(_ command: String, maxBytes: Int) async throws -> SSHExecResult {
+    var capture = OutputCapture(maxBytes: maxBytes)
+    let channel: SSHChannel
+    do {
+      channel = try await unsafe openChannel { connection, out, error in
+        unsafe Data(command.utf8).withSlice {
+          unsafe tern_connection_exec(connection, $0, out, error)
         }
+      }
+    } catch is CancellationError {
+      return capture.result(exitStatus: nil)
     }
-
-    /// Rust only knows that the network failed. The transport knows why, unless Tern itself closed it.
-    private static func describe(_ error: RustError, transport: NetworkTransport) -> any Error {
-        switch error.code {
-        case TernErrorCode_TransportFailed, TernErrorCode_ConnectionClosed:
-            if let failure = transport.failure, failure != .closed { return failure }
-            return SSHClientError(error)
-        default: return SSHClientError(error)
-        }
+    defer { channel.close() }
+    while let event = await channel.read() {
+      switch event {
+      case .output(let bytes): capture.append(bytes)
+      case .closed(let exitStatus, _): return capture.result(exitStatus: exitStatus)
+      }
     }
+    return capture.result(exitStatus: nil)
+  }
 
-    // MARK: Life and death
-
-    /// False as soon as either side has started to close.
-    var isActive: Bool { unsafe handle.use { unsafe tern_connection_is_active($0) } }
-
-    /// Waits for the connection to end. Returns what ended it, or nil if it was simply closed.
-    func waitUntilClosed() async -> (any Error)? {
-        let error = unsafe Slot<OpaquePointer?>(nil)
-        await unsafe RustTask(handle.use { unsafe tern_connection_wait_closed($0, error.pointer) }).finish()
-        guard let ended = unsafe OwnedError(owning: error.value) else { return nil }
-        return Self.describe(RustError(ended), transport: transport)
+  @concurrent
+  private func openChannel(
+    _ start: (
+      _ connection: OpaquePointer, UnsafeMutablePointer<OpaquePointer?>,
+      UnsafeMutablePointer<OpaquePointer?>
+    ) -> OpaquePointer?
+  ) async throws -> SSHChannel {
+    do {
+      let raw = try await unsafe RustRuntime.object { out, error in
+        unsafe handle.use { unsafe start($0, out, error) }
+      }
+      return unsafe SSHChannel(RustHandle(owning: raw, freedBy: tern_channel_free))
+    } catch let error as RustError {
+      throw Self.describe(error, transport: transport)
     }
-
-    /// Asks the server for a sign of life. The limit leaves time for a phone's radio to wake up.
-    func ping(timeout: Duration = .seconds(10)) async -> Bool {
-        let alive = Slot(false)
-        let limit = UInt32(clamping: Int(timeout / .milliseconds(1)))
-        await unsafe RustTask(handle.use { unsafe tern_connection_ping($0, limit, alive.pointer) }).finish()
-        return unsafe alive.value
-    }
-
-    /// Runs when the network is usable again after a gap. The connection may not have survived it.
-    func onNetworkRestored(_ action: @escaping @Sendable () -> Void) {
-        transport.onRestored(action)
-    }
-
-    /// Says goodbye and closes.
-    func close() { unsafe handle.use { unsafe tern_connection_close($0) } }
-
-    /// Gives up on a server that stopped answering. A goodbye would only wait for it again.
-    func abandon() -> any Error {
-        transport.fail(.unresponsive)
-        return transport.failure ?? NetworkTransport.Failure.unresponsive
-    }
-
-    // MARK: Channels
-
-    /// Opens a login shell in a terminal of this size.
-    func openShell(columns: Int, rows: Int) async throws -> SSHChannel {
-        try await unsafe openChannel { connection, out, error in
-            unsafe tern_connection_open_shell(connection, UInt32(clamping: columns), UInt32(clamping: rows), out, error)
-        }
-    }
-
-    /// Runs one command on its own channel (no PTY, no stdin) and collects its output.
-    ///
-    /// Output is capped at `maxBytes`, keeping the start and the end. When `timeout` passes or
-    /// the calling task is cancelled, the channel is closed and the output so far is returned.
-    func exec(_ command: String, timeout: Duration = .seconds(120), maxBytes: Int = 256 * 1024) async throws -> SSHExecResult {
-        try await withThrowingTaskGroup(of: SSHExecResult?.self) { group in
-            group.addTask { try await self.run(command, maxBytes: maxBytes) }
-            group.addTask {
-                try? await Task.sleep(for: timeout)
-                return nil
-            }
-            defer { group.cancelAll() }
-            if let finished = try await group.next() ?? nil { return finished }
-            // Out of time, unless the caller cancelled. Either way the command's task now closes the
-            // channel. The server confirms that only once the process exits, so nobody waits for it:
-            // without a TTY the process isn't hung up, and ends on its own or on its next write.
-            let timedOut = !Task.isCancelled
-            group.cancelAll()
-            var partial = try await group.next() ?? nil
-            partial?.timedOut = timedOut
-            return partial ?? SSHExecResult(output: "", exitStatus: nil, truncated: false, timedOut: timedOut)
-        }
-    }
-
-    /// Runs a command to its end, or until this task is cancelled.
-    private func run(_ command: String, maxBytes: Int) async throws -> SSHExecResult {
-        var capture = OutputCapture(maxBytes: maxBytes)
-        let channel: SSHChannel
-        do {
-            channel = try await unsafe openChannel { connection, out, error in
-                unsafe Data(command.utf8).withSlice { unsafe tern_connection_exec(connection, $0, out, error) }
-            }
-        } catch is CancellationError {
-            return capture.result(exitStatus: nil)
-        }
-        defer { channel.close() }
-        while let event = await channel.read() {
-            switch event {
-            case .output(let bytes): capture.append(bytes)
-            case .closed(let exitStatus, _): return capture.result(exitStatus: exitStatus)
-            }
-        }
-        return capture.result(exitStatus: nil)
-    }
-
-    @concurrent
-    private func openChannel(
-        _ start: (_ connection: OpaquePointer, UnsafeMutablePointer<OpaquePointer?>, UnsafeMutablePointer<OpaquePointer?>) -> OpaquePointer?
-    ) async throws -> SSHChannel {
-        do {
-            let raw = try await unsafe RustRuntime.object { out, error in unsafe handle.use { unsafe start($0, out, error) } }
-            return unsafe SSHChannel(RustHandle(owning: raw, freedBy: tern_channel_free))
-        } catch let error as RustError {
-            throw Self.describe(error, transport: transport)
-        }
-    }
+  }
 }
 
 /// A shell or a command on a connection.
 nonisolated final class SSHChannel: Sendable {
-    enum Event: Sendable {
-        /// stdout and stderr, interleaved.
-        case output([UInt8])
-        /// Nothing comes after this. `connectionLost` means that the whole connection went away.
-        case closed(exitStatus: Int?, connectionLost: Bool)
-    }
-
-    private let handle: RustHandle
-
-    fileprivate init(_ handle: consuming RustHandle) { self.handle = handle }
-
-    /// Waits for the next event, or returns nil if this task is cancelled. One read at a time.
+  enum Event: Sendable {
+    /// stdout and stderr, interleaved.
+    case output([UInt8])
+    /// Nothing comes after this.
     ///
-    /// The server may only send as much as gets read here, so a flood of output can't pile up.
-    func read() async -> Event? {
-        let slot = unsafe Slot(TernChannelEvent())
-        guard await unsafe RustTask(handle.use { unsafe tern_channel_read($0, slot.pointer) }).finishUnlessCancelled() else { return nil }
-        let event = unsafe slot.value
-        if unsafe event.kind == TernChannelEventKind_Output { return unsafe .output(event.output.take(Array.init)) }
-        return unsafe .closed(
-            exitStatus: event.has_exit_status ? Int(event.exit_status) : nil,
-            connectionLost: event.connection_lost
-        )
-    }
+    /// `connectionLost` means that the whole connection went away.
+    case closed(exitStatus: Int?, connectionLost: Bool)
+  }
 
-    /// Queues input. It leaves in the order it was written.
-    func write(_ bytes: some ContiguousBytes) {
-        unsafe bytes.withSlice { bytes in unsafe handle.use { unsafe tern_channel_write($0, bytes) } }
-    }
+  private let handle: RustHandle
 
-    func resize(columns: Int, rows: Int) {
-        unsafe handle.use { unsafe tern_channel_resize($0, UInt32(clamping: columns), UInt32(clamping: rows)) }
-    }
+  fileprivate init(_ handle: consuming RustHandle) { self.handle = handle }
 
-    /// Closes the channel. A read that is waiting ends at once.
-    func close() { unsafe handle.use { unsafe tern_channel_close($0) } }
+  /// Waits for the next event, or returns nil if this task is cancelled.
+  ///
+  /// One read at a time.
+  ///
+  /// The server may only send as much as gets read here, so a flood of output can't pile up.
+  func read() async -> Event? {
+    let slot = unsafe Slot(TernChannelEvent())
+    guard
+      await unsafe RustTask(handle.use { unsafe tern_channel_read($0, slot.pointer) })
+        .finishUnlessCancelled()
+    else { return nil }
+    let event = unsafe slot.value
+    if unsafe event.kind == TernChannelEventKind_Output {
+      return unsafe .output(event.output.take(Array.init))
+    }
+    return unsafe .closed(
+      exitStatus: event.has_exit_status ? Int(event.exit_status) : nil,
+      connectionLost: event.connection_lost
+    )
+  }
+
+  /// Queues input.
+  ///
+  /// It leaves in the order it was written.
+  func write(_ bytes: some ContiguousBytes) {
+    unsafe bytes.withSlice { bytes in unsafe handle.use { unsafe tern_channel_write($0, bytes) } }
+  }
+
+  func resize(columns: Int, rows: Int) {
+    unsafe handle.use {
+      unsafe tern_channel_resize($0, UInt32(clamping: columns), UInt32(clamping: rows))
+    }
+  }
+
+  /// Closes the channel.
+  ///
+  /// A read that is waiting ends at once.
+  func close() { unsafe handle.use { unsafe tern_channel_close($0) } }
 }
 
 /// Passes the server's host key to the app and the app's decision back.
 nonisolated private final class HostKeyCheck: Sendable {
-    private struct State {
-        var hostKey = PresentedHostKey(keyType: "unknown", blob: Data())
-        var failure: (any Error)?
+  private struct State {
+    var hostKey = PresentedHostKey(keyType: "unknown", blob: Data())
+    var failure: (any Error)?
+  }
+
+  private let validate: @Sendable (PresentedHostKey) async throws -> Void
+  private let state = Mutex(State())
+
+  init(_ validate: @escaping @Sendable (PresentedHostKey) async throws -> Void) {
+    self.validate = validate
+  }
+
+  var hostKey: PresentedHostKey { state.withLock { $0.hostKey } }
+
+  /// Why the app turned the key down.
+  var failure: (any Error)? { state.withLock { $0.failure } }
+
+  private func check(_ key: PresentedHostKey, _ reply: OpaquePointer?) {
+    state.withLock { $0.hostKey = key }
+    nonisolated(unsafe) let reply = unsafe reply
+    Task {
+      do {
+        try await validate(key)
+        unsafe tern_host_key_finish(reply, true)
+      } catch {
+        state.withLock { $0.failure = error }
+        unsafe tern_host_key_finish(reply, false)
+      }
     }
+  }
 
-    private let validate: @Sendable (PresentedHostKey) async throws -> Void
-    private let state = Mutex(State())
+  func makeTernCheck() -> TernHostKeyCheck {
+    unsafe TernHostKeyCheck(object: TernObject(retaining: self), vtable: Self.vtable.pointer)
+  }
 
-    init(_ validate: @escaping @Sendable (PresentedHostKey) async throws -> Void) { self.validate = validate }
-
-    var hostKey: PresentedHostKey { state.withLock { $0.hostKey } }
-    /// Why the app turned the key down.
-    var failure: (any Error)? { state.withLock { $0.failure } }
-
-    private func check(_ key: PresentedHostKey, _ reply: OpaquePointer?) {
-        state.withLock { $0.hostKey = key }
-        nonisolated(unsafe) let reply = unsafe reply
-        Task {
-            do {
-                try await validate(key)
-                unsafe tern_host_key_finish(reply, true)
-            } catch {
-                state.withLock { $0.failure = error }
-                unsafe tern_host_key_finish(reply, false)
-            }
-        }
-    }
-
-    func makeTernCheck() -> TernHostKeyCheck {
-        unsafe TernHostKeyCheck(object: TernObject(retaining: self), vtable: Self.vtable.pointer)
-    }
-
-    private static let vtable = unsafe VTable(TernHostKeyCheckVTable(
-        check: { ctx, algorithm, blob, reply in
-            unsafe Unmanaged<HostKeyCheck>.fromOpaque(ctx!).takeUnretainedValue()
-                .check(PresentedHostKey(keyType: algorithm.string, blob: blob.copy), reply)
-        },
-        release: { unsafe TernObject.release($0) }
-    ))
+  private static let vtable = unsafe VTable(
+    TernHostKeyCheckVTable(
+      check: { ctx, algorithm, blob, reply in
+        unsafe TernObject.borrowed(ctx, as: HostKeyCheck.self)
+          .check(PresentedHostKey(keyType: algorithm.string, blob: blob.copy), reply)
+      },
+      release: { unsafe TernObject.release($0) }
+    )
+  )
 }
 
 /// What a command run with `SSHConnection.exec` produced. stdout and stderr are interleaved.
 nonisolated struct SSHExecResult: Sendable {
-    var output: String
-    var exitStatus: Int?
-    var truncated: Bool
-    var timedOut: Bool
+  var output: String
+  var exitStatus: Int?
+  var truncated: Bool
+  var timedOut: Bool
 }
 
 /// Collects a command's output, keeping the head and the tail when it gets long.
 nonisolated struct OutputCapture {
-    private let headLimit: Int
-    private let tailLimit: Int
-    private var head: [UInt8] = []
-    private var tail: [UInt8] = []
-    private var dropped = 0
+  private let headLimit: Int
+  private let tailLimit: Int
+  private var head: [UInt8] = []
+  private var tail: [UInt8] = []
+  private var dropped = 0
 
-    init(maxBytes: Int) {
-        headLimit = maxBytes / 4
-        tailLimit = maxBytes - maxBytes / 4
-    }
+  init(maxBytes: Int) {
+    headLimit = maxBytes / 4
+    tailLimit = maxBytes - maxBytes / 4
+  }
 
-    mutating func append(_ bytes: [UInt8]) {
-        let toHead = min(headLimit - head.count, bytes.count)
-        head += bytes.prefix(toHead)
-        tail += bytes.dropFirst(toHead)
-        // Not at every byte over the limit, or each append would move the whole tail.
-        if tail.count > tailLimit * 2 { trimTail() }
-    }
+  mutating func append(_ bytes: [UInt8]) {
+    let toHead = min(headLimit - head.count, bytes.count)
+    head += bytes.prefix(toHead)
+    tail += bytes.dropFirst(toHead)
+    // Not at every byte over the limit, or each append would move the whole tail.
+    if tail.count > tailLimit * 2 { trimTail() }
+  }
 
-    private mutating func trimTail() {
-        let excess = max(tail.count - tailLimit, 0)
-        dropped += excess
-        tail.removeFirst(excess)
-    }
+  private mutating func trimTail() {
+    let excess = max(tail.count - tailLimit, 0)
+    dropped += excess
+    tail.removeFirst(excess)
+  }
 
-    func result(exitStatus: Int?) -> SSHExecResult {
-        var kept = self
-        kept.trimTail()
-        let output = if kept.dropped == 0 {
-            String(decoding: kept.head + kept.tail, as: UTF8.self)
-        } else {
-            String(decoding: kept.head, as: UTF8.self)
-                + "\n… [\(kept.dropped) bytes of output not kept] …\n"
-                + String(decoding: kept.tail, as: UTF8.self)
-        }
-        return SSHExecResult(output: output, exitStatus: exitStatus, truncated: kept.dropped > 0, timedOut: false)
-    }
+  func result(exitStatus: Int?) -> SSHExecResult {
+    var kept = self
+    kept.trimTail()
+    let output =
+      if kept.dropped == 0 {
+        String(decoding: kept.head + kept.tail, as: UTF8.self)
+      } else {
+        String(decoding: kept.head, as: UTF8.self)
+          + "\n… [\(kept.dropped) bytes of output not kept] …\n"
+          + String(decoding: kept.tail, as: UTF8.self)
+      }
+    return SSHExecResult(
+      output: output,
+      exitStatus: exitStatus,
+      truncated: kept.dropped > 0,
+      timedOut: false
+    )
+  }
 }
