@@ -189,6 +189,17 @@ jobs:
           xcrun simctl bootstatus "$udid" -b
           echo "DESTINATION=id=$udid" >> "$GITHUB_ENV"
 
+      # A simulator that has just booted starts hundreds of background processes. They have kept the
+      # runner so busy that launching the app alone took eight minutes. This gives up waiting after
+      # eight, and the tests then get their chance anyway.
+      - name: Wait for the simulator to go quiet
+        run: |
+          while [ "$SECONDS" -lt 480 ]; do
+            idle=$(top -l 2 -s 10 -n 0 | awk '/^CPU usage/ { idle = int($7) } END { print idle }')
+            echo "$(date +%T) $idle% idle, load $(sysctl -n vm.loadavg)"
+            [ "$idle" -lt 50 ] || break
+          done
+
       # The load tells a stuck test from a stuck machine if this runs into its limit.
       - name: Test
         timeout-minutes: 12
