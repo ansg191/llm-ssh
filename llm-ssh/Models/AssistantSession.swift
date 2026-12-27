@@ -3,7 +3,6 @@ import Foundation
 import FoundationModels
 import LocalAuthentication
 import Observation
-import SwiftData
 
 /// A command the assistant wants to run, and what became of it.
 @Observable
@@ -115,7 +114,8 @@ final class AssistantSession {
   /// Which backend the current session was built for; a change rebuilds it on the next question.
   @ObservationIgnored private var sessionBackend: String?
   @ObservationIgnored private let safety: SafetyChecker
-  /// Streaming state: the reply row being filled, and how much of this turn's text earlier rows already show.
+  /// Streaming state: the reply row being filled, and how much of this turn's text earlier rows
+  /// already show.
   @ObservationIgnored private var replyID: UUID?
   @ObservationIgnored private var turnText = ""
   @ObservationIgnored private var shownCount = 0
@@ -165,7 +165,9 @@ final class AssistantSession {
   /// Whether the user can pick a Claude model right now (a Claude provider is set up).
   var canChooseModel: Bool { AIBackend.hasClaude(settings) }
 
-  /// The assistant's Claude model. Changing it mid-conversation keeps the conversation.
+  /// The assistant's Claude model.
+  ///
+  /// Changing it mid-conversation keeps the conversation.
   var claudeModel: ClaudeModelChoice {
     get { settings.model(for: .assistant) }
     set { settings.setModel(newValue, for: .assistant) }
@@ -193,8 +195,10 @@ final class AssistantSession {
   private(set) var generationError: String?
   @ObservationIgnored private var generationTask: Task<Void, Never>?
 
-  /// Turns the command-bar description into one shell command and types it at the prompt
-  /// of the current tab, without pressing Return. Calls `onInserted` once it's there.
+  /// Turns the command-bar description into one shell command and types it at the prompt of the
+  /// current tab, without pressing Return.
+  ///
+  /// Calls `onInserted` once it's there.
   func generateCommand(onInserted: @escaping () -> Void) {
     let description = commandDraft.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !description.isEmpty, !isGenerating else { return }
@@ -520,11 +524,14 @@ final class AssistantSession {
     }
 
     if !autoRun {
-      let decision = await withTaskCancellationHandler {
-        await withCheckedContinuation { proposal.decision = $0 }
-      } onCancel: {
-        Task { @MainActor in proposal.resolve(.reject) }
-      }
+      let decision = await withTaskCancellationHandler(
+        operation: {
+          await withCheckedContinuation { proposal.decision = $0 }
+        },
+        onCancel: {
+          Task { @MainActor in proposal.resolve(.reject) }
+        }
+      )
       switch decision {
       case .reject:
         proposal.state = .rejected
@@ -544,7 +551,7 @@ final class AssistantSession {
       let ok =
         (try? await context.evaluatePolicy(
           .deviceOwnerAuthentication,
-          localizedReason: "Run \u{201C}\(command)\u{201D} on \(host.name)"
+          localizedReason: "Run “\(command)” on \(host.name)"
         )) ?? false
       guard ok else {
         proposal.state = .failed("Not run: Face ID didn't confirm.")
@@ -565,20 +572,19 @@ final class AssistantSession {
       return Prompt.runCommandCouldNotRun.text(message)
     }
   }
-
 }
 
 extension ClaudeModelChoice {
   var model: ClaudeModel {
     switch self {
-    case .opus5_5: .opus5_5
-    case .sonnet5_5: .sonnet5_5
-    case .haiku5_5: .haiku5_5
+    case .opus55: .opus5_5
+    case .sonnet55: .sonnet5_5
+    case .haiku55: .haiku5_5
     // Not built into ClaudeForFoundationModels 0.2.3; same request surface as Fable 5.1.
-    case .fable5_2:
+    case .fable52:
       ClaudeModel(
         id: rawValue,
-        capabilities: .init(
+        capabilities: ClaudeModel.Capabilities(
           effortLevels: [.low, .medium, .high, .xhigh, .max],
           adaptiveThinking: true,
           structuredOutput: true,
@@ -588,23 +594,12 @@ extension ClaudeModelChoice {
     }
   }
 
-  /// Server-side fallbacks retry a declined request (server work can trip the cyber classifier)
-  /// on the model the API picks for that policy area. Haiku has no server-side fallback.
+  /// Server-side fallbacks retry a declined request (server work can trip the cyber classifier) on
+  /// the model the API picks for that policy area.
+  ///
+  /// Haiku has no server-side fallback.
   var fallbacks: ClaudeFallbacks {
-    self == .haiku5_5 ? [] : .serverDefault
-  }
-}
-
-enum AssistantError: LocalizedError {
-  case notConfigured
-  case badEndpoint
-
-  var errorDescription: String? {
-    switch self {
-    case .notConfigured:
-      "No model is set up. Add an Anthropic API key in Keys → AI provider, or turn on the on-device fallback."
-    case .badEndpoint: "The custom endpoint must be an https:// URL."
-    }
+    self == .haiku55 ? [] : .serverDefault
   }
 }
 

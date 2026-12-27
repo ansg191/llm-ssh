@@ -89,22 +89,22 @@ struct AppSettingsTests {
 
   @Test func eachFeatureHasItsOwnDefault() {
     let settings = AppSettings(defaults: freshDefaults())
-    #expect(settings.model(for: .commandBar) == .sonnet5_5)
-    #expect(settings.model(for: .assistant) == .opus5_5)
-    #expect(settings.model(for: .tasks) == .opus5_5)
-    #expect(settings.model(for: .safetyCheck) == .haiku5_5)
+    #expect(settings.model(for: .commandBar) == .sonnet55)
+    #expect(settings.model(for: .assistant) == .opus55)
+    #expect(settings.model(for: .tasks) == .opus55)
+    #expect(settings.model(for: .safetyCheck) == .haiku55)
   }
 
   @Test func aChosenModelIsKept() {
     let defaults = freshDefaults()
-    AppSettings(defaults: defaults).setModel(.haiku5_5, for: .commandBar)
-    #expect(AppSettings(defaults: defaults).model(for: .commandBar) == .haiku5_5)
+    AppSettings(defaults: defaults).setModel(.haiku55, for: .commandBar)
+    #expect(AppSettings(defaults: defaults).model(for: .commandBar) == .haiku55)
   }
 
   @Test func theOldSingleModelSettingCarriesToTheAssistant() {
     let defaults = freshDefaults()
-    defaults.set(ClaudeModelChoice.sonnet5_5.rawValue, forKey: "settings.claudeModel")
-    #expect(AppSettings(defaults: defaults).model(for: .assistant) == .sonnet5_5)
+    defaults.set(ClaudeModelChoice.sonnet55.rawValue, forKey: "settings.claudeModel")
+    #expect(AppSettings(defaults: defaults).model(for: .assistant) == .sonnet55)
   }
 }
 
@@ -135,7 +135,8 @@ struct TaskModelTests {
     #expect(!snapshot.isActive)
   }
 
-  /// A finished, successful result; built by decoding because the app never calls the memberwise init.
+  /// A finished, successful result; built by decoding because the app never calls the memberwise
+  /// init.
   private func finished() throws -> TaskHostResult {
     let json =
       #"{"host": "a", "isRunning": false, "exitStatus": 0, "timedOut": false, "output": ""}"#

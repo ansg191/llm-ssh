@@ -179,12 +179,12 @@ struct ShellSessionTests {
     }
   }
 
-  /// Someone in the middle could offer another type of key than the one that's known, to be met with
-  /// the harmless question of a first connection.
+  /// Someone in the middle could offer another type of key than the one that's known, to be met
+  /// with the harmless question of a first connection.
   @Test func warnsWhenAKnownServerShowsAnotherTypeOfKey() async throws {
     try await run {
       let identity = HostKeyTrust.identity(host: TestServer.host, port: TestServer.port ?? 22)
-      for (type, byte) in [("ssh-rsa", UInt8(1)), ("ecdsa-sha2-nistp521", 2)] {
+      for (type, byte) in [("ssh-rsa", 1 as UInt8), ("ecdsa-sha2-nistp521", 2)] {
         context.insert(
           KnownHostRecord(
             identity: identity,
@@ -226,7 +226,9 @@ struct ShellSessionTests {
     }
   }
 
-  /// Going back before the server has shown its host key. The question must not come up later.
+  /// Going back before the server has shown its host key.
+  ///
+  /// The question must not come up later.
   @Test func disconnectsBeforeTheHostKeyArrives() async throws {
     try await run {
       var isDone = false
@@ -234,7 +236,9 @@ struct ShellSessionTests {
         await session.connect()
         isDone = true
       }
-      while session.phase != .connecting("Connecting to \(TestServer.host)…") { await Task.yield() }
+      while session.phase != .connecting("Connecting to \(TestServer.host)…") {
+        await Task.yield()
+      }
       session.disconnect()
       try await wait(for: "the attempt to end") { isDone || session.hostKeyPrompt != nil }
       #expect(session.phase == .idle)
@@ -272,7 +276,9 @@ struct ShellSessionTests {
     }
   }
 
-  /// A tab can go before its shell arrives. The shell must not stay behind on the server.
+  /// A tab can go before its shell arrives.
+  ///
+  /// The shell must not stay behind on the server.
   @Test func closesATabWhoseShellIsStillOpening() async throws {
     try await run {
       try await connect()

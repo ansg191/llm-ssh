@@ -12,16 +12,21 @@ nonisolated enum SSHIdentityLoader {
     let isAllowed: Bool
   }
 
-  /// Reads the private key from the Keychain. May show Face ID, so call it off the main actor.
-  /// Secure Enclave keys ask when they sign instead, since they never leave the enclave.
+  /// Reads the private key from the Keychain.
+  ///
+  /// May show Face ID, so call it off the main actor. Secure Enclave keys ask when they sign
+  /// instead, since they never leave the enclave.
   static func signingKey(for identity: Snapshot, host: String) throws -> SigningKey {
     guard identity.isAllowed else {
       throw SSHClientError.connectFailed(
-        "The key \u{201C}\(identity.name)\u{201D} isn't allowed by your key policy. Pick another key for this host."
+        """
+        The key “\(identity.name)” isn't allowed by your key policy. Pick another key \
+        for this host.
+        """
       )
     }
     guard let kind = identity.kind else { throw SSHClientError.unsupportedKey(identity.typeName) }
-    let reason = "Sign in to \(host) with \u{201C}\(identity.name)\u{201D}"
+    let reason = "Sign in to \(host) with “\(identity.name)”"
     guard
       let secret = try Keychain.get(
         service: KeyStore.service,
@@ -30,7 +35,7 @@ nonisolated enum SSHIdentityLoader {
       )
     else {
       throw SSHClientError.connectFailed(
-        "The private key for \u{201C}\(identity.name)\u{201D} is missing from this device's Keychain."
+        "The private key for “\(identity.name)” is missing from this device's Keychain."
       )
     }
     switch kind {
@@ -74,7 +79,7 @@ nonisolated enum SSHIdentityLoader {
 
 extension IdentityRecord {
   var loaderSnapshot: SSHIdentityLoader.Snapshot {
-    .init(
+    SSHIdentityLoader.Snapshot(
       name: name,
       kind: kind,
       typeName: typeName,

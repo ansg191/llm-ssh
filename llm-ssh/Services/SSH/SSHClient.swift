@@ -25,7 +25,11 @@ nonisolated enum SSHClientError: LocalizedError, Equatable {
     case .noCommonKeyExchange(let offered):
       "The server and Tern share no key exchange method. The server offered: \(offered)."
     case .weakKeyExchange(let algorithm):
-      "The server would only agree to \(algorithm), a 256-bit key exchange. Tern requires a post-quantum exchange, or ECDH P-384 or P-521 (add mlkem768x25519-sha256 or ecdh-sha2-nistp384 to the server's KexAlgorithms)."
+      """
+      The server would only agree to \(algorithm), a 256-bit key exchange. Tern requires a \
+      post-quantum exchange, or ECDH P-384 or P-521 (add mlkem768x25519-sha256 or \
+      ecdh-sha2-nistp384 to the server's KexAlgorithms).
+      """
     case .unsupportedProtocol(let banner):
       "The server speaks an unsupported protocol (\(banner))."
     case .malformedServerHello:
@@ -35,9 +39,16 @@ nonisolated enum SSHClientError: LocalizedError, Equatable {
     case .publicKeyNotAccepted:
       "The server doesn't allow public key sign-in for this account."
     case .authenticationFailed:
-      "The server rejected your key. Check that its public key is in ~/.ssh/authorized_keys for this user."
+      """
+      The server rejected your key. Check that its public key is in ~/.ssh/authorized_keys for \
+      this user.
+      """
     case .mldsaKeyRejected:
-      "The server rejected your ML-DSA key. Most servers, OpenSSH included, don't accept this key type yet: pick an ECDSA or RSA key for this host. If yours does, check that the public key is in ~/.ssh/authorized_keys for this user."
+      """
+      The server rejected your ML-DSA key. Most servers, OpenSSH included, don't accept this key \
+      type yet: pick an ECDSA or RSA key for this host. If yours does, check that the public key \
+      is in ~/.ssh/authorized_keys for this user.
+      """
     case .hostKeyRejected:
       "Connection cancelled: the server's host key wasn't trusted."
     case .connectionClosed:
@@ -64,7 +75,10 @@ nonisolated enum SSHClientError: LocalizedError, Equatable {
       case TernErrorCode_WeakKeyExchange: .weakKeyExchange(detail)
       case TernErrorCode_NoCommonCipher:
         .connectFailed(
-          "The server and Tern share no encryption method. Tern needs AES-GCM or ChaCha20-Poly1305; the server offered: \(detail)."
+          """
+          The server and Tern share no encryption method. Tern needs AES-GCM or ChaCha20-Poly1305; \
+          the server offered: \(detail).
+          """
         )
       case TernErrorCode_NoCommonHostKey:
         .connectFailed(
@@ -75,19 +89,28 @@ nonisolated enum SSHClientError: LocalizedError, Equatable {
       case TernErrorCode_ServerSilent: .serverSilent
       case TernErrorCode_BadHostKeySignature:
         .connectFailed(
-          "The server's host key signature couldn't be verified. The connection may be tampered with, or the server's RSA key is larger than 8192 bits, which Tern can't check."
+          """
+          The server's host key signature couldn't be verified. The connection may be tampered \
+          with, or the server's RSA key is larger than 8192 bits, which Tern can't check.
+          """
         )
       case TernErrorCode_HostKeyRejected: .hostKeyRejected
       case TernErrorCode_PublicKeyNotAccepted: .publicKeyNotAccepted
       case TernErrorCode_AuthenticationFailed: .authenticationFailed
       case TernErrorCode_MoreAuthenticationNeeded:
         .connectFailed(
-          "The server accepted your key but wants another sign-in step too, such as a password. Tern only signs in with keys."
+          """
+          The server accepted your key but wants another sign-in step too, such as a password. \
+          Tern only signs in with keys.
+          """
         )
       case TernErrorCode_SigningFailed: .connectFailed("This key couldn't sign in.")
       case TernErrorCode_RsaSha1Only:
         .connectFailed(
-          "The server only accepts RSA signatures made with SHA-1, which isn't safe any more. Pick an ECDSA key for this host."
+          """
+          The server only accepts RSA signatures made with SHA-1, which isn't safe any more. Pick \
+          an ECDSA key for this host.
+          """
         )
       case TernErrorCode_ConnectionClosed, TernErrorCode_TransportFailed: .connectionClosed
       case TernErrorCode_ServerDisconnected:
@@ -110,10 +133,12 @@ nonisolated struct SSHConnectionInfo: Sendable {
   var hostKey: PresentedHostKey
 }
 
-/// One authenticated SSH connection. Shells are session channels on it, so tabs share a connection.
+/// One authenticated SSH connection.
 ///
-/// Rust (rust/src) speaks SSH; the bytes go through a `NetworkTransport`. Everything this throws has
-/// a description that can be shown.
+/// Shells are session channels on it, so tabs share a connection.
+///
+/// Rust (rust/src) speaks SSH; the bytes go through a `NetworkTransport`. Everything this throws
+/// has a description that can be shown.
 nonisolated final class SSHConnection: Sendable {
   let info: SSHConnectionInfo
   private let handle: RustHandle
@@ -132,8 +157,10 @@ nonisolated final class SSHConnection: Sendable {
     self.transport = transport
   }
 
-  /// Connects and signs in. Whatever `validateHostKey` throws ends the attempt and is thrown from
-  /// here; it can take as long as the user needs. Cancelling the task closes the connection.
+  /// Connects and signs in.
+  ///
+  /// Whatever `validateHostKey` throws ends the attempt and is thrown from here; it can take as
+  /// long as the user needs. Cancelling the task closes the connection.
   static func connect(
     host: String,
     port: Int,
@@ -176,7 +203,9 @@ nonisolated final class SSHConnection: Sendable {
     }
   }
 
-  /// Rust only knows that the network failed. The transport knows why, unless Tern itself closed it.
+  /// Rust only knows that the network failed.
+  ///
+  /// The transport knows why, unless Tern itself closed it.
   private static func describe(_ error: RustError, transport: NetworkTransport) -> any Error {
     switch error.code {
     case TernErrorCode_TransportFailed, TernErrorCode_ConnectionClosed:
@@ -191,7 +220,9 @@ nonisolated final class SSHConnection: Sendable {
   /// False as soon as either side has started to close.
   var isActive: Bool { unsafe handle.use { unsafe tern_connection_is_active($0) } }
 
-  /// Waits for the connection to end. Returns what ended it, or nil if it was simply closed.
+  /// Waits for the connection to end.
+  ///
+  /// Returns what ended it, or nil if it was simply closed.
   func waitUntilClosed() async -> (any Error)? {
     let error = unsafe Slot<OpaquePointer?>(nil)
     await unsafe RustTask(handle.use { unsafe tern_connection_wait_closed($0, error.pointer) })
@@ -200,7 +231,9 @@ nonisolated final class SSHConnection: Sendable {
     return Self.describe(RustError(ended), transport: transport)
   }
 
-  /// Asks the server for a sign of life. The limit leaves time for a phone's radio to wake up.
+  /// Asks the server for a sign of life.
+  ///
+  /// The limit leaves time for a phone's radio to wake up.
   func ping(timeout: Duration = .seconds(10)) async -> Bool {
     let alive = Slot(false)
     let limit = UInt32(clamping: Int(timeout / .milliseconds(1)))
@@ -209,7 +242,9 @@ nonisolated final class SSHConnection: Sendable {
     return unsafe alive.value
   }
 
-  /// Runs when the network is usable again after a gap. The connection may not have survived it.
+  /// Runs when the network is usable again after a gap.
+  ///
+  /// The connection may not have survived it.
   func onNetworkRestored(_ action: @escaping @Sendable () -> Void) {
     transport.onRestored(action)
   }
@@ -217,7 +252,9 @@ nonisolated final class SSHConnection: Sendable {
   /// Says goodbye and closes.
   func close() { unsafe handle.use { unsafe tern_connection_close($0) } }
 
-  /// Gives up on a server that stopped answering. A goodbye would only wait for it again.
+  /// Gives up on a server that stopped answering.
+  ///
+  /// A goodbye would only wait for it again.
   func abandon() -> any Error {
     transport.fail(.unresponsive)
     return transport.failure ?? NetworkTransport.Failure.unresponsive
@@ -313,7 +350,9 @@ nonisolated final class SSHChannel: Sendable {
   enum Event: Sendable {
     /// stdout and stderr, interleaved.
     case output([UInt8])
-    /// Nothing comes after this. `connectionLost` means that the whole connection went away.
+    /// Nothing comes after this.
+    ///
+    /// `connectionLost` means that the whole connection went away.
     case closed(exitStatus: Int?, connectionLost: Bool)
   }
 
@@ -321,7 +360,9 @@ nonisolated final class SSHChannel: Sendable {
 
   fileprivate init(_ handle: consuming RustHandle) { self.handle = handle }
 
-  /// Waits for the next event, or returns nil if this task is cancelled. One read at a time.
+  /// Waits for the next event, or returns nil if this task is cancelled.
+  ///
+  /// One read at a time.
   ///
   /// The server may only send as much as gets read here, so a flood of output can't pile up.
   func read() async -> Event? {
@@ -340,7 +381,9 @@ nonisolated final class SSHChannel: Sendable {
     )
   }
 
-  /// Queues input. It leaves in the order it was written.
+  /// Queues input.
+  ///
+  /// It leaves in the order it was written.
   func write(_ bytes: some ContiguousBytes) {
     unsafe bytes.withSlice { bytes in unsafe handle.use { unsafe tern_channel_write($0, bytes) } }
   }
@@ -351,7 +394,9 @@ nonisolated final class SSHChannel: Sendable {
     }
   }
 
-  /// Closes the channel. A read that is waiting ends at once.
+  /// Closes the channel.
+  ///
+  /// A read that is waiting ends at once.
   func close() { unsafe handle.use { unsafe tern_channel_close($0) } }
 }
 
@@ -370,6 +415,7 @@ nonisolated private final class HostKeyCheck: Sendable {
   }
 
   var hostKey: PresentedHostKey { state.withLock { $0.hostKey } }
+
   /// Why the app turned the key down.
   var failure: (any Error)? { state.withLock { $0.failure } }
 
@@ -394,7 +440,7 @@ nonisolated private final class HostKeyCheck: Sendable {
   private static let vtable = unsafe VTable(
     TernHostKeyCheckVTable(
       check: { ctx, algorithm, blob, reply in
-        unsafe Unmanaged<HostKeyCheck>.fromOpaque(ctx!).takeUnretainedValue()
+        unsafe TernObject.borrowed(ctx, as: HostKeyCheck.self)
           .check(PresentedHostKey(keyType: algorithm.string, blob: blob.copy), reply)
       },
       release: { unsafe TernObject.release($0) }

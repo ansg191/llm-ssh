@@ -1,9 +1,11 @@
 import Foundation
 
-/// Everything Tern sends to a language model: instructions, prompt templates, tool descriptions
-/// and tool results. The text lives in Prompts.xcstrings, as Apple recommends for Foundation
-/// Models prompts. Keys carry a version: to change a prompt for a new model, add a "-v2" entry
-/// beside the old one instead of editing it, then point the case here at the new key.
+/// Everything Tern sends to a language model: instructions, prompt templates, tool descriptions and
+/// tool results.
+///
+/// The text lives in Prompts.xcstrings, as Apple recommends for Foundation Models prompts. Keys
+/// carry a version: to change a prompt for a new model, add a "-v2" entry beside the old one
+/// instead of editing it, then point the case here at the new key.
 ///
 /// Templates use %@ (or %1$@, %2$@ for several) for the values filled in. Keys starting with
 /// "guide." describe the fields of tool arguments and structured outputs (@Guide).

@@ -22,7 +22,9 @@ enum HostEditorTarget: Identifiable {
   }
 }
 
-/// Navigation and session state. Hosts, groups and keys live in SwiftData; settings in AppSettings.
+/// Navigation and session state.
+///
+/// Hosts, groups and keys live in SwiftData; settings in AppSettings.
 @Observable
 final class AppModel {
   let settings: AppSettings
@@ -33,10 +35,14 @@ final class AppModel {
   var hostPendingDeletion: HostRecord?
 
   var taskPath: [UUID] = []
-  /// Tasks running in this launch, by task ID. Finished ones stay so their screen stays live.
+  /// Tasks running in this launch, by task ID.
+  ///
+  /// Finished ones stay so their screen stays live.
   private(set) var runners: [UUID: TaskRunner] = [:]
 
-  /// SSH sessions by host. Kept after leaving the screen so the shell keeps running.
+  /// SSH sessions by host.
+  ///
+  /// Kept after leaving the screen so the shell keeps running.
   private(set) var sessions: [PersistentIdentifier: ShellSession] = [:]
   /// The AI assistant per host, kept so a conversation survives closing the sheet.
   @ObservationIgnored private var assistants: [PersistentIdentifier: AssistantSession] = [:]
@@ -115,7 +121,9 @@ final class AppModel {
 
   // MARK: Tasks
 
-  /// Starts a task: Claude picks the hosts and works through it. Opens it in the Tasks tab.
+  /// Starts a task: Claude picks the hosts and works through it.
+  ///
+  /// Opens it in the Tasks tab.
   func startTask(_ prompt: String) {
     let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !text.isEmpty else { return }

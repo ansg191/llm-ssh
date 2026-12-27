@@ -37,9 +37,12 @@ final class ShellTab: Identifiable {
   }
 
   var columns: Int { terminalView.getTerminal().cols }
+
   var rows: Int { terminalView.getTerminal().rows }
 
-  /// Starts showing a shell. `onExit` runs after its last output, unless the connection went away.
+  /// Starts showing a shell.
+  ///
+  /// `onExit` runs after its last output, unless the connection went away.
   fileprivate func attach(_ shell: SSHChannel, onExit: @escaping (Int?) -> Void) {
     self.shell = shell
     isRunning = true
@@ -117,9 +120,13 @@ extension ShellTab: TerminalViewDelegate {
   }
 
   func hostCurrentDirectoryUpdate(source: SwiftTerm.TerminalView, directory: String?) {}
+
   func scrolled(source: SwiftTerm.TerminalView, position: Double) {}
+
   func bell(source: SwiftTerm.TerminalView) {}
+
   func iTermContent(source: SwiftTerm.TerminalView, content: ArraySlice<UInt8>) {}
+
   func rangeChanged(source: SwiftTerm.TerminalView, startY: Int, endY: Int) {}
 
   func clipboardCopy(source: SwiftTerm.TerminalView, content: Data) {
@@ -238,8 +245,9 @@ final class ShellSession {
 
   // MARK: Connecting
 
-  /// Connects and opens the terminal tabs. A task connects without a terminal; opening the
-  /// host later adds one.
+  /// Connects and opens the terminal tabs.
+  ///
+  /// A task connects without a terminal; opening the host later adds one.
   func connect(openTerminal: Bool = true) async {
     guard !isLive else { return }
     generation += 1
@@ -268,7 +276,7 @@ final class ShellSession {
       )
       let trustIdentity = HostKeyTrust.identity(host: hostname, port: port)
 
-      phase = .connecting("Unlocking \u{201C}\(snapshot.name)\u{201D}…")
+      phase = .connecting("Unlocking “\(snapshot.name)”…")
       let key = try await Task.detached(priority: .userInitiated) {
         try SSHIdentityLoader.signingKey(for: snapshot, host: name)
       }.value
@@ -350,8 +358,9 @@ final class ShellSession {
   }
 
   /// Called when the app returns to the foreground: iOS may have killed the socket meanwhile.
-  /// Proves the link with a round trip; a dead one is closed and marked disconnected right
-  /// away. False when it was dead.
+  ///
+  /// Proves the link with a round trip; a dead one is closed and marked disconnected right away.
+  /// False when it was dead.
   @discardableResult
   func checkAlive() async -> Bool {
     guard phase == .connected, let connection else { return false }
@@ -379,11 +388,13 @@ final class ShellSession {
   /// Printed by the watchdog when it stopped a command at its time limit.
   nonisolated static let timeLimitMarker = "__TERN_TIME_LIMIT__"
 
-  /// A POSIX sh watchdog that needs only sleep and kill, so it works the same on GNU, BusyBox
-  /// and macOS servers. sshd starts each exec channel in its own session, so `kill 0` reaches
-  /// everything the command started. At the limit it sends TERM, then KILL 10 seconds later.
-  /// $0 is the login shell, $1 the command, $2 the limit in seconds.
-  /// (BusyBox's `timeout` only signals its direct child, which left grandchildren running.)
+  /// A POSIX sh watchdog that needs only sleep and kill, so it works the same on GNU, BusyBox and
+  /// macOS servers.
+  ///
+  /// sshd starts each exec channel in its own session, so `kill 0` reaches everything the command
+  /// started. At the limit it sends TERM, then KILL 10 seconds later. $0 is the login shell, $1 the
+  /// command, $2 the limit in seconds. (BusyBox's `timeout` only signals its direct child, which
+  /// left grandchildren running.)
   nonisolated static let watchdog = """
     trap 't=1' TERM
     ( trap '' TERM; sleep "$2"; kill -TERM 0; sleep 10; kill -KILL 0 ) </dev/null >/dev/null 2>&1 &
@@ -392,13 +403,16 @@ final class ShellSession {
     c=$!
     wait "$c"
     s=$?
-    if [ -n "$t" ]; then wait "$c"; kill -KILL "$w" 2>/dev/null; echo "\(timeLimitMarker)" >&2; exit 124; fi
+    if [ -n "$t" ]; then wait "$c"; kill -KILL "$w" 2>/dev/null; \
+    echo "\(timeLimitMarker)" >&2; exit 124; fi
     kill -KILL "$w" 2>/dev/null
     exit "$s"
     """
 
   /// Runs a command on its own channel, for the assistant, stopping it after `timeLimit` seconds.
-  /// A `timeLimit` of 0 means no limit: it runs until it ends, the user stops it, or the connection drops.
+  ///
+  /// A `timeLimit` of 0 means no limit: it runs until it ends, the user stops it, or the connection
+  /// drops.
   func exec(_ command: String, timeLimit: Int) async throws -> SSHExecResult {
     guard phase == .connected, let connection else { throw SSHClientError.connectionClosed }
     if timeLimit == 0 {
@@ -412,7 +426,10 @@ final class ShellSession {
     }
     // The command runs in the user's login shell, as it would without the watchdog.
     let wrapped =
-      "/bin/sh -c \(Self.shellQuote(Self.watchdog)) \(Self.shellQuote(remoteShell ?? "/bin/sh")) \(Self.shellQuote(command)) \(timeLimit)"
+      """
+      /bin/sh -c \(Self.shellQuote(Self.watchdog)) \(Self.shellQuote(remoteShell ?? "/bin/sh")) \
+      \(Self.shellQuote(command)) \(timeLimit)
+      """
     let started = ContinuousClock.now
     // Tern's own limit is a backstop, after the watchdog's TERM and KILL.
     var result = try await connection.exec(wrapped, timeout: .seconds(timeLimit + 20))
@@ -439,8 +456,9 @@ final class ShellSession {
 
   enum InsertResult { case inserted, fullScreenApp, notAtPrompt, noTerminal }
 
-  /// Replaces whatever is at the prompt of the current tab with `command`, without pressing
-  /// Return. Refuses while a full-screen program (vim, less, htop) has the screen.
+  /// Replaces whatever is at the prompt of the current tab with `command`, without pressing Return.
+  ///
+  /// Refuses while a full-screen program (vim, less, htop) has the screen.
   func insertCommand(_ command: String) -> InsertResult {
     guard let tab = selectedTab else { return .noTerminal }
     let terminal = tab.terminalView.getTerminal()
@@ -454,12 +472,13 @@ final class ShellSession {
     return .inserted
   }
 
-  /// Whether the text before the cursor ends a shell prompt ("user@host:~$ ", "% ", "❯ "),
-  /// possibly followed by something the user already typed.
+  /// Whether the text before the cursor ends a shell prompt, possibly followed by something the
+  /// user already typed.
+  ///
+  /// Prompts look like "user@host:~$ ", "% " or "❯ ".
   nonisolated static func cursorIsAtPrompt(_ terminal: Terminal) -> Bool {
-    let rows = String(decoding: terminal.getBufferAsData(), as: UTF8.self).components(
-      separatedBy: "\n"
-    ).dropLast()
+    let text = String(decoding: terminal.getBufferAsData(), as: UTF8.self)
+    let rows = text.components(separatedBy: "\n").dropLast()
     let cursor = terminal.getCursorLocation()
     // The screen is the last `terminal.rows` lines of the buffer.
     let index = rows.count - terminal.rows + cursor.y
@@ -605,8 +624,8 @@ final class ShellSession {
     }
   }
 
-  /// After the user confirms a legitimate key change: forget what was known of the server, trust the
-  /// new key, reconnect.
+  /// After the user confirms a legitimate key change: forget what was known of the server, trust
+  /// the new key, reconnect.
   func replaceHostKey(_ change: HostKeyChange) async {
     for record in knownKeys(for: change.identity) { context.delete(record) }
     context.insert(KnownHostRecord(identity: change.identity, key: change.presented))

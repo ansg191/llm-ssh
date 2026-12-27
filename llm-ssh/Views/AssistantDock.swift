@@ -1,7 +1,10 @@
+import Foundation
 import SwiftUI
 
-/// The bar docked under the terminal: describe a command, and Tern types it at the prompt
-/// for you to check and run. Questions and analysis live in the ✦ assistant instead.
+/// The bar docked under the terminal: describe a command, and Tern types it at the prompt for you
+/// to check and run.
+///
+/// Questions and analysis live in the ✦ assistant instead.
 struct CommandDock: View {
   @Bindable var assistant: AssistantSession
   var focused: FocusState<Bool>.Binding
@@ -17,11 +20,14 @@ struct CommandDock: View {
           Image(systemName: "exclamationmark.circle")
           Text(error).fixedSize(horizontal: false, vertical: true)
           Spacer(minLength: 4)
-          Button {
-            assistant.clearGenerationError()
-          } label: {
-            Image(systemName: "xmark").font(.system(size: 10, weight: .bold))
-          }
+          Button(
+            action: {
+              assistant.clearGenerationError()
+            },
+            label: {
+              Image(systemName: "xmark").font(.system(size: 10, weight: .bold))
+            }
+          )
           .buttonStyle(.plain)
           .accessibilityLabel("Dismiss")
         }
@@ -76,16 +82,19 @@ struct CommandDock: View {
         .shadow(color: Theme.accent.opacity(focused.wrappedValue ? 0.3 : 0), radius: 10)
 
         if assistant.isGenerating {
-          Button {
-            assistant.cancelGeneration()
-          } label: {
-            ProgressView()
-              .tint(Theme.accent)
-              .frame(width: 44, height: 44)
-              .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.surfaceRaised)
-              )
-          }
+          Button(
+            action: {
+              assistant.cancelGeneration()
+            },
+            label: {
+              ProgressView()
+                .tint(Theme.accent)
+                .frame(width: 44, height: 44)
+                .background(
+                  RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.surfaceRaised)
+                )
+            }
+          )
           .buttonStyle(.plain)
           .accessibilityLabel("Cancel")
         } else {
@@ -126,26 +135,29 @@ struct ModelMenu: View {
 
   var body: some View {
     if assistant.canChooseModel {
-      Menu {
-        Picker("Model", selection: $assistant.claudeModel) {
-          ForEach(ClaudeModelChoice.allCases) { choice in
-            Text(choice.displayName).tag(choice)
+      Menu(
+        content: {
+          Picker("Model", selection: $assistant.claudeModel) {
+            ForEach(ClaudeModelChoice.allCases) { choice in
+              Text(choice.displayName).tag(choice)
+            }
           }
+        },
+        label: {
+          HStack(spacing: 3) {
+            Text(
+              short
+                ? assistant.claudeModel.shortName
+                : assistant.plannedModelName ?? assistant.claudeModel.displayName
+            )
+            .lineLimit(1)
+            Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold))
+          }
+          .font(.system(size: 11.5))
+          .foregroundStyle(Theme.textSecondary)
+          .contentShape(Rectangle())
         }
-      } label: {
-        HStack(spacing: 3) {
-          Text(
-            short
-              ? assistant.claudeModel.shortName
-              : assistant.plannedModelName ?? assistant.claudeModel.displayName
-          )
-          .lineLimit(1)
-          Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold))
-        }
-        .font(.system(size: 11.5))
-        .foregroundStyle(Theme.textSecondary)
-        .contentShape(Rectangle())
-      }
+      )
       .menuStyle(.button)
       .buttonStyle(.plain)
       .accessibilityLabel("Model: \(assistant.claudeModel.displayName)")

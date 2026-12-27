@@ -5,6 +5,23 @@ import FoundationModels
 /// Builds language models from the user's AI settings, plus the pieces every feature that runs
 /// commands shares: time limits, the safety check and the report the model reads.
 enum AIBackend {
+  /// Why there is no model to use.
+  enum Failure: LocalizedError {
+    case notConfigured
+    case badEndpoint
+
+    var errorDescription: String? {
+      switch self {
+      case .notConfigured:
+        """
+        No model is set up. Add an Anthropic API key in Keys → AI provider, or turn on the \
+        on-device fallback.
+        """
+      case .badEndpoint: "The custom endpoint must be an https:// URL."
+      }
+    }
+  }
+
   /// Whether a Claude provider is set up.
   static func hasClaude(_ settings: AppSettings) -> Bool {
     switch settings.provider {
@@ -33,7 +50,7 @@ enum AIBackend {
       let endpoint = settings.customEndpoint.trimmingCharacters(in: .whitespaces)
       guard !endpoint.isEmpty else { return nil }
       guard let url = URL(string: endpoint), url.scheme == "https", url.host() != nil else {
-        throw AssistantError.badEndpoint
+        throw Failure.badEndpoint
       }
       let headers = key.map { $0.isEmpty ? [:] : ["x-api-key": $0] } ?? [:]
       return ClaudeLanguageModel(name: choice.model, auth: .proxied(headers: headers), baseURL: url)
@@ -51,11 +68,11 @@ enum AIBackend {
     if settings.offlineFallback == .onDevice, SystemLanguageModel.default.isAvailable {
       return (SystemLanguageModel.default, true)
     }
-    throw AssistantError.notConfigured
+    throw Failure.notConfigured
   }
 
   static func describe(_ error: Error) -> String {
-    if let error = error as? AssistantError { return error.localizedDescription }
+    if let error = error as? Failure { return error.localizedDescription }
     if case ClaudeError.missingCredential = error {
       return "Claude needs an API key. Add one in Keys → AI provider."
     }
@@ -67,7 +84,10 @@ enum AIBackend {
       case .refusal: return "The model declined to help with that."
       case .guardrailViolation:
         return
-          "The on-device model's safety rules blocked this. An Anthropic API key gives better results."
+          """
+          The on-device model's safety rules blocked this. An Anthropic API key gives better \
+          results.
+          """
       case .timeout: return "The model took too long to answer. Try again."
       default: return error.localizedDescription
       }
@@ -93,7 +113,9 @@ enum AIBackend {
       ? 0 : min(max(requested, timeLimitRange.lowerBound), timeLimitRange.upperBound)
   }
 
-  /// Commands the safety-check model may judge. Very long ones always go to the user.
+  /// Commands the safety-check model may judge.
+  ///
+  /// Very long ones always go to the user.
   nonisolated static func mayAskSafetyModel(_ command: String) -> Bool {
     command.count <= 2_000
   }
@@ -128,8 +150,10 @@ enum AIBackend {
 }
 
 /// Asks the safety-check model whether a command can run without the user, given what the user
-/// asked for, like Claude Code's auto mode. Claude only: the on-device model isn't reliable
-/// enough to approve commands. Answers are cached, so repeats don't ask again.
+/// asked for, like Claude Code's auto mode.
+///
+/// Claude only: the on-device model isn't reliable enough to approve commands. Answers are cached,
+/// so repeats don't ask again.
 final class SafetyChecker {
   struct Request {
     /// The OS of the server, or of each server for a task.
@@ -137,7 +161,8 @@ final class SafetyChecker {
     var isProd: Bool
     /// The user's own messages, oldest first.
     var userMessages: [String]
-    /// Earlier commands and what became of them (no output, which could carry injected instructions).
+    /// Earlier commands and what became of them (no output, which could carry injected
+    /// instructions).
     var earlierCommands: [String]
     /// The assistant's stated purpose: its claim, not the user's request.
     var purpose: String

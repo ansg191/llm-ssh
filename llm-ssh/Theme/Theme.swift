@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 
 /// Colors and type from the Tern mockup (dark UI with an amber accent).
@@ -263,7 +264,9 @@ extension AttributedString {
     var string =
       (try? AttributedString(
         markdown: markdown,
-        options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        options: AttributedString.MarkdownParsingOptions(
+          interpretedSyntax: .inlineOnlyPreservingWhitespace
+        )
       )) ?? AttributedString(markdown)
     for run in string.runs where run.inlinePresentationIntent?.contains(.code) == true {
       string[run.range].foregroundColor = Theme.accent

@@ -1,32 +1,33 @@
 import Foundation
 
-nonisolated struct SSHConfigEntry: Identifiable, Hashable {
-  var id: String { alias }
-  var alias: String
-  var hostname: String?
-  var user: String?
-  var port: Int?
-  var identityFile: String?
-  var proxyJump: String?
-}
-
-nonisolated struct SSHConfigParseResult {
-  var entries: [SSHConfigEntry]
-  var warnings: [String]
-}
-
 /// Reads Host blocks from an OpenSSH client config.
 ///
 /// Follows ssh's rule that the first value found for a keyword wins, walking every block
 /// whose patterns match the alias (so "Host *" defaults at the end fill gaps).
 /// Match blocks and Include are skipped and reported as warnings.
 nonisolated enum SSHConfigParser {
+  struct Entry: Identifiable, Hashable {
+    var id: String { alias }
+
+    var alias: String
+    var hostname: String?
+    var user: String?
+    var port: Int?
+    var identityFile: String?
+    var proxyJump: String?
+  }
+
+  struct Result {
+    var entries: [Entry]
+    var warnings: [String]
+  }
+
   private struct Block {
     var patterns: [String]
     var options: [(key: String, value: String)] = []
   }
 
-  static func parse(_ text: String) -> SSHConfigParseResult {
+  static func parse(_ text: String) -> Result {
     // Options before the first Host line apply to every host.
     var blocks = [Block(patterns: ["*"])]
     var warnings: [String] = []
@@ -62,7 +63,7 @@ nonisolated enum SSHConfigParser {
       }
     }
 
-    let entries = aliases.map { alias -> SSHConfigEntry in
+    let entries = aliases.map { alias -> Entry in
       var values: [String: String] = [:]
       for block in blocks where matches(alias, patterns: block.patterns) {
         for option in block.options where values[option.key] == nil {
@@ -75,7 +76,7 @@ nonisolated enum SSHConfigParser {
         )
       }
       let proxyJump = values["proxyjump"].flatMap { $0.lowercased() == "none" ? nil : $0 }
-      return SSHConfigEntry(
+      return Entry(
         alias: alias,
         hostname: values["hostname"].map { $0.replacingOccurrences(of: "%h", with: alias) },
         user: values["user"],
@@ -84,7 +85,7 @@ nonisolated enum SSHConfigParser {
         proxyJump: proxyJump
       )
     }
-    return SSHConfigParseResult(entries: entries, warnings: warnings)
+    return Result(entries: entries, warnings: warnings)
   }
 
   /// "Key value", "Key=value" or "Key = value"; keywords are case-insensitive.

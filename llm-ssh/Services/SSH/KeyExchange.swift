@@ -1,7 +1,7 @@
-import Foundation
-
-/// The key exchange that a connection negotiated. Rust picks it (rust/src/algorithms.rs): a
-/// post-quantum hybrid if the server has one, else ECDH P-384 or P-521, and nothing weaker.
+/// The key exchange that a connection negotiated.
+///
+/// Rust picks it (rust/src/algorithms.rs): a post-quantum hybrid if the server has one, else ECDH
+/// P-384 or P-521, and nothing weaker.
 nonisolated struct KeyExchange: Equatable, Sendable {
   /// Its SSH name, such as "ecdh-sha2-nistp384".
   let algorithm: String
@@ -16,6 +16,7 @@ nonisolated struct KeyExchange: Equatable, Sendable {
     }
   }
 
-  /// Whether someone who records the session today and gets a quantum computer later still can't read it.
+  /// Whether someone who records the session today and gets a quantum computer later still can't
+  /// read it.
   var isPostQuantum: Bool { algorithm.hasPrefix("mlkem") }
 }

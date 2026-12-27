@@ -146,7 +146,9 @@ final class HostGroupRecord {
   }
 }
 
-/// Key types Tern stores. 256-bit curves (P-256, Ed25519) are not allowed; see KeyPolicy.
+/// Key types Tern stores.
+///
+/// 256-bit curves (P-256, Ed25519) are not allowed; see KeyPolicy.
 nonisolated enum KeyKind: String, CaseIterable, Codable, Identifiable, Sendable {
   /// Post-quantum ML-DSA keys held in the Secure Enclave.
   case secureEnclaveMLDSA65
@@ -234,12 +236,22 @@ nonisolated enum KeySpec: String, CaseIterable, Identifiable, Sendable {
   var note: String {
     switch self {
     case .secureEnclaveMLDSA65, .secureEnclaveMLDSA87:
-      "Post-quantum and hardware-backed: the private key is created inside the Secure Enclave and can never leave this device. Servers must support the \(kind.algorithm) key type (IETF draft); stock OpenSSH doesn't accept it yet, so keep a classical key for other servers."
+      """
+      Post-quantum and hardware-backed: the private key is created inside the Secure Enclave and \
+      can never leave this device. Servers must support the \(kind.algorithm) key type (IETF \
+      draft); stock OpenSSH doesn't accept it yet, so keep a classical key for other servers.
+      """
     case .ecdsaP384: "Small, fast, and accepted by any recent OpenSSH server."
     case .ecdsaP521:
-      "Stronger curve, slightly larger signatures. Some older servers and network gear don't support it."
+      """
+      Stronger curve, slightly larger signatures. Some older servers and network gear don't \
+      support it.
+      """
     case .rsa4096, .rsa3072:
-      "Works with almost every server, including old ones. Slower and much larger keys. Creating one can take a few seconds."
+      """
+      Works with almost every server, including old ones. Slower and much larger keys. Creating \
+      one can take a few seconds.
+      """
     }
   }
 }
@@ -281,10 +293,14 @@ final class IdentityRecord {
 
   /// nil for key types that are no longer allowed (e.g. keys made before the policy existed).
   var kind: KeyKind? { KeyKind(rawValue: kindRaw) }
+
   var algorithm: String { SSHKeyFormat.algorithm(of: publicKeyBlob) ?? "unknown" }
+
   /// Why this key breaks the key policy, or nil if it's allowed.
   var policyViolation: String? { KeyPolicy.violation(forPublicBlob: publicKeyBlob) }
+
   var isAllowed: Bool { policyViolation == nil }
+
   var storageName: String {
     kind?.isSecureEnclave == true
       ? "Secure Enclave (this device only)" : "Keychain (this device only)"
@@ -300,12 +316,13 @@ final class IdentityRecord {
     case nil: algorithm
     }
   }
+
   var publicKeyLine: String { SSHKeyFormat.publicKeyLine(publicKeyBlob, comment: name) }
+
   var fingerprint: String { SSHKeyFormat.fingerprint(publicKeyBlob) }
+
   var shortFingerprint: String { String(fingerprint.prefix(11)) + "…" }
 }
-
-// MARK: - Sample and preview data
 
 /// A server host key the user has trusted (trust on first use), like a known_hosts line.
 @Model
@@ -323,11 +340,16 @@ final class KnownHostRecord {
   }
 
   var presentedKey: PresentedHostKey { PresentedHostKey(keyType: keyType, blob: keyBlob) }
+
   var fingerprint: String { presentedKey.fingerprint }
 }
 
+// MARK: - Sample and preview data
+
 enum SampleData {
-  /// Adds a few demo groups and hosts. Offered from the empty Hosts screen.
+  /// Adds a few demo groups and hosts.
+  ///
+  /// Offered from the empty Hosts screen.
   static func insert(into context: ModelContext) {
     let web = HostGroupRecord(name: "web")
     let k8s = HostGroupRecord(name: "k8s", isProd: true)
@@ -404,12 +426,18 @@ enum SampleData {
 enum PreviewContainer {
   static let shared: ModelContainer = {
     let schema = Schema(AppSchema.models)
-    let container = try! ModelContainer(
-      for: schema,
-      configurations: ModelConfiguration(isStoredInMemoryOnly: true)
-    )
+    let container: ModelContainer
+    let key: SigningKey
+    do {
+      container = try ModelContainer(
+        for: schema,
+        configurations: ModelConfiguration(isStoredInMemoryOnly: true)
+      )
+      key = try SigningKey.generate(.ecdsaP384, bits: 384)
+    } catch {
+      fatalError("Couldn't set up the preview data: \(error)")
+    }
     SampleData.insert(into: container.mainContext)
-    let key = try! SigningKey.generate(.ecdsaP384, bits: 384)
     let identity = IdentityRecord(
       name: "preview p384",
       kind: .ecdsaP384,
@@ -424,4 +452,11 @@ enum PreviewContainer {
     try? container.mainContext.save()
     return container
   }()
+
+  /// The sample key, for previews that show one.
+  static var identity: IdentityRecord {
+    let identities = try? shared.mainContext.fetch(FetchDescriptor<IdentityRecord>())
+    guard let identity = identities?.first else { fatalError("The preview data has no key") }
+    return identity
+  }
 }

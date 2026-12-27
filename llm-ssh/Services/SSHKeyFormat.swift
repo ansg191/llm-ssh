@@ -2,7 +2,8 @@ import CryptoKit
 import Foundation
 import TernSSH
 
-/// OpenSSH key encodings: public key blobs, authorized_keys lines, fingerprints and private key files.
+/// OpenSSH key encodings: public key blobs, authorized_keys lines, fingerprints and private key
+/// files.
 nonisolated enum SSHKeyFormat {
   /// draft-sfluhrer-ssh-mldsa: string "ssh-mldsa-65", string raw FIPS 204 public key.
   static func mldsaPublicBlob(level: MLDSALevel, raw: Data) -> Data {
@@ -31,8 +32,10 @@ nonisolated enum SSHKeyFormat {
     return "SHA256:" + digest.trimmingCharacters(in: CharacterSet(charactersIn: "="))
   }
 
-  /// Reads an OpenSSH, PKCS#8, SEC1 or PKCS#1 private key without a passphrase, and applies the
-  /// key policy. Throws `KeyImportError`.
+  /// Reads an OpenSSH, PKCS#8, SEC1 or PKCS#1 private key without a passphrase, and applies the key
+  /// policy.
+  ///
+  /// Throws `KeyImportError`.
   static func parsePrivateKey(_ text: String) throws -> ParsedPrivateKey {
     let (key, comment) = try SigningKey.parse(text)
     return ParsedPrivateKey(key: key, comment: comment)
@@ -47,7 +50,9 @@ nonisolated enum MLDSALevel: String, CaseIterable {
   var algorithm: String { rawValue }
 }
 
-/// Which SSH keys people can sign in with: post-quantum ML-DSA, ECDSA P-384/P-521, or RSA >= 3072 bits.
+/// Which SSH keys people can sign in with: post-quantum ML-DSA, ECDSA P-384/P-521, or RSA >= 3072
+/// bits.
+///
 /// No 256-bit curves. Rust enforces it whenever a key is made, imported or used (rust/src/keys.rs).
 nonisolated enum KeyPolicy {
   static let summary = "Allowed: ML-DSA, ECDSA P-384 or P-521, or RSA with at least 3072 bits."
@@ -138,7 +143,7 @@ nonisolated struct SSHReader {
 
   mutating func readUInt32() throws -> UInt32 {
     guard offset + 4 <= bytes.count else { throw KeyImportError.corrupt }
-    let value = bytes[offset..<offset + 4].reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
+    let value = bytes[offset..<offset + 4].reduce(0 as UInt32) { $0 << 8 | UInt32($1) }
     offset += 4
     return value
   }

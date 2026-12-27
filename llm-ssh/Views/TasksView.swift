@@ -1,10 +1,13 @@
+import Foundation
 import SwiftData
 import SwiftUI
 
 /// The Tasks tab: start a task, and see running and earlier ones.
 struct TasksView: View {
-  @Environment(AppModel.self) private var model
-  @Query(sort: \TaskRecord.createdAt, order: .reverse) private var records: [TaskRecord]
+  @Environment(AppModel.self)
+  private var model
+  @Query(sort: \TaskRecord.createdAt, order: .reverse)
+  private var records: [TaskRecord]
   @State private var draft = ""
   @FocusState private var fieldFocused: Bool
 
@@ -22,7 +25,10 @@ struct TasksView: View {
             .padding(.bottom, 6)
           newTaskField
           Text(
-            "Describe what to do. Tern picks the hosts, plans the steps and asks before it changes anything."
+            """
+            Describe what to do. Tern picks the hosts, plans the steps and asks before it changes \
+            anything.
+            """
           )
           .font(.system(size: 13))
           .foregroundStyle(Theme.textMuted)
@@ -62,7 +68,7 @@ struct TasksView: View {
       TextField(
         "",
         text: $draft,
-        prompt: Text("\u{201C}free up space on the web boxes\u{201D}").foregroundStyle(
+        prompt: Text("“free up space on the web boxes”").foregroundStyle(
           Theme.textMuted
         ),
         axis: .vertical
@@ -102,7 +108,10 @@ struct TasksView: View {
         .font(.system(size: 16, weight: .semibold))
         .foregroundStyle(Theme.text)
       Text(
-        "Try \u{201C}check disk space on all hosts\u{201D} or \u{201C}restart nginx on web-01 and show its status\u{201D}."
+        """
+        Try “check disk space on all hosts” or “restart nginx on web-01 and \
+        show its status”.
+        """
       )
       .font(.system(size: 14))
       .foregroundStyle(Theme.textSecondary)
@@ -122,38 +131,42 @@ struct TasksView: View {
 }
 
 private struct TaskRow: View {
-  @Environment(AppModel.self) private var model
+  @Environment(AppModel.self)
+  private var model
   let record: TaskRecord
 
   var body: some View {
-    Button {
-      model.taskPath.append(record.taskID)
-    } label: {
-      VStack(alignment: .leading, spacing: 8) {
-        Text(record.title)
-          .font(.system(size: 15, weight: .semibold))
-          .foregroundStyle(Theme.text)
-          .lineLimit(2)
-          .multilineTextAlignment(.leading)
-        HStack(spacing: 8) {
-          TaskStatusPill(status: record.status)
-          if !record.hostNames.isEmpty {
-            Text(hostSummary)
-              .font(.mono(11.5))
+    Button(
+      action: {
+        model.taskPath.append(record.taskID)
+      },
+      label: {
+        VStack(alignment: .leading, spacing: 8) {
+          Text(record.title)
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(Theme.text)
+            .lineLimit(2)
+            .multilineTextAlignment(.leading)
+          HStack(spacing: 8) {
+            TaskStatusPill(status: record.status)
+            if !record.hostNames.isEmpty {
+              Text(hostSummary)
+                .font(.mono(11.5))
+                .foregroundStyle(Theme.textMuted)
+                .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            Text(record.createdAt, format: .relative(presentation: .named))
+              .font(.system(size: 12))
               .foregroundStyle(Theme.textMuted)
-              .lineLimit(1)
           }
-          Spacer(minLength: 0)
-          Text(record.createdAt, format: .relative(presentation: .named))
-            .font(.system(size: 12))
-            .foregroundStyle(Theme.textMuted)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .card()
+        .contentShape(Rectangle())
       }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .padding(14)
-      .card()
-      .contentShape(Rectangle())
-    }
+    )
     .buttonStyle(.plain)
     .contextMenu {
       Button(

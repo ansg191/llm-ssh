@@ -2,12 +2,15 @@ import Foundation
 import Synchronization
 import TernSSH
 
-/// A private key to sign in with. Rust holds software keys and signs with them; for a Secure Enclave
-/// key it calls back here.
+/// A private key to sign in with.
+///
+/// Rust holds software keys and signs with them; for a Secure Enclave key it calls back here.
 nonisolated final class SigningKey: Sendable {
   let handle: RustHandle
   let kind: KeyKind
-  /// The size of the curve or the RSA modulus. 0 for ML-DSA.
+  /// The size of the curve or the RSA modulus.
+  ///
+  /// 0 for ML-DSA.
   let bits: Int
   /// The public key in OpenSSH wire format.
   let publicBlob: Data
@@ -22,12 +25,15 @@ nonisolated final class SigningKey: Sendable {
     self.signer = signer
   }
 
-  /// Makes a new software key. RSA can take seconds, so call this off the main actor.
+  /// Makes a new software key.
+  ///
+  /// RSA can take seconds, so call this off the main actor.
   static func generate(_ kind: KeyKind, bits: Int) throws -> SigningKey {
     try unsafe SigningKey(raw: object { unsafe tern_key_generate(kind.ternKind, UInt32(bits), $0) })
   }
 
-  /// Loads a software key from what `secret` returned: the raw scalar for ECDSA, PKCS#1 DER for RSA.
+  /// Loads a software key from what `secret` returned: the raw scalar for ECDSA, PKCS#1 DER for
+  /// RSA.
   static func load(_ kind: KeyKind, secret: Data) throws -> SigningKey {
     try unsafe SigningKey(
       raw: object { error in
@@ -36,7 +42,9 @@ nonisolated final class SigningKey: Sendable {
     )
   }
 
-  /// Reads a private key file and applies Tern's key policy. Throws `KeyImportError`.
+  /// Reads a private key file and applies Tern's key policy.
+  ///
+  /// Throws `KeyImportError`.
   static func parse(_ text: String) throws -> (key: SigningKey, comment: String) {
     var comment = unsafe TernBuffer()
     let raw = try unsafe object { error in
@@ -47,8 +55,10 @@ nonisolated final class SigningKey: Sendable {
     )
   }
 
-  /// A key whose private half stays elsewhere. `sign` gets the message and returns the raw
-  /// signature; it runs on a thread that it may block for as long as Face ID takes.
+  /// A key whose private half stays elsewhere.
+  ///
+  /// `sign` gets the message and returns the raw signature; it runs on a thread that it may block
+  /// for as long as Face ID takes.
   static func external(
     publicBlob: Data,
     sign: @escaping @Sendable (Data) throws -> Data
@@ -103,10 +113,7 @@ nonisolated private final class ExternalSigner: Sendable {
   private static let vtable = unsafe VTable(
     TernSignerVTable(
       sign: { ctx, message, reply in
-        unsafe Unmanaged<ExternalSigner>.fromOpaque(ctx!).takeUnretainedValue().answer(
-          reply,
-          to: message.copy
-        )
+        unsafe TernObject.borrowed(ctx, as: ExternalSigner.self).answer(reply, to: message.copy)
       },
       release: { unsafe TernObject.release($0) }
     )

@@ -2,8 +2,10 @@ import SwiftData
 import SwiftUI
 
 struct KeysView: View {
-  @Environment(AppSettings.self) private var settings
-  @Query(sort: \IdentityRecord.createdAt) private var identities: [IdentityRecord]
+  @Environment(AppSettings.self)
+  private var settings
+  @Query(sort: \IdentityRecord.createdAt)
+  private var identities: [IdentityRecord]
 
   @State private var showNewKey = false
   @State private var showImport = false
@@ -21,11 +23,14 @@ struct KeysView: View {
           } else {
             GroupedCard {
               ForEach(identities) { identity in
-                NavigationLink {
-                  IdentityDetailView(identity: identity)
-                } label: {
-                  IdentityRow(identity: identity)
-                }
+                NavigationLink(
+                  destination: {
+                    IdentityDetailView(identity: identity)
+                  },
+                  label: {
+                    IdentityRow(identity: identity)
+                  }
+                )
                 .buttonStyle(.plain)
               }
             }
@@ -33,23 +38,26 @@ struct KeysView: View {
 
           SectionLabel("Model").padding(.top, 10)
           GroupedCard {
-            NavigationLink {
-              ProviderSettingsView()
-            } label: {
-              HStack {
-                Text("Provider").font(.system(size: 15)).foregroundStyle(Theme.text)
-                Spacer()
-                if !settings.hasAPIKey(for: settings.provider) {
-                  Text("no key").font(.system(size: 12)).foregroundStyle(Theme.accent)
+            NavigationLink(
+              destination: {
+                ProviderSettingsView()
+              },
+              label: {
+                HStack {
+                  Text("Provider").font(.system(size: 15)).foregroundStyle(Theme.text)
+                  Spacer()
+                  if !settings.hasAPIKey(for: settings.provider) {
+                    Text("no key").font(.system(size: 12)).foregroundStyle(Theme.accent)
+                  }
+                  Text("\(settings.provider.displayName) ›")
+                    .font(.system(size: 14))
+                    .foregroundStyle(Theme.textSecondary)
                 }
-                Text("\(settings.provider.displayName) ›")
-                  .font(.system(size: 14))
-                  .foregroundStyle(Theme.textSecondary)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .contentShape(Rectangle())
               }
-              .padding(.horizontal, 14)
-              .padding(.vertical, 12)
-              .contentShape(Rectangle())
-            }
+            )
             .buttonStyle(.plain)
             MenuRow(title: "Fallback when offline", selection: $settings.offlineFallback)
           }
@@ -105,17 +113,20 @@ struct KeysView: View {
         .tracking(-0.64)
         .foregroundStyle(Theme.text)
       Spacer()
-      Menu {
-        Button("New key…", systemImage: "key") { startNewKey() }
-        Button("Import private key…", systemImage: "square.and.arrow.down") { showImport = true }
-      } label: {
-        Image(systemName: "plus")
-          .font(.system(size: 18, weight: .semibold))
-          .foregroundStyle(Theme.accent)
-          .frame(width: 44, height: 44)
-          .background(Circle().fill(Theme.surface))
-          .overlay(Circle().strokeBorder(Theme.border))
-      }
+      Menu(
+        content: {
+          Button("New key…", systemImage: "key") { startNewKey() }
+          Button("Import private key…", systemImage: "square.and.arrow.down") { showImport = true }
+        },
+        label: {
+          Image(systemName: "plus")
+            .font(.system(size: 18, weight: .semibold))
+            .foregroundStyle(Theme.accent)
+            .frame(width: 44, height: 44)
+            .background(Circle().fill(Theme.surface))
+            .overlay(Circle().strokeBorder(Theme.border))
+        }
+      )
       .buttonStyle(.plain)
       .accessibilityLabel("Add key")
     }
@@ -187,15 +198,18 @@ where Option.AllCases: RandomAccessCollection, Option.RawValue == String {
     HStack {
       Text(title).font(.system(size: 15)).foregroundStyle(Theme.text)
       Spacer()
-      Menu {
-        Picker(title, selection: $selection) {
-          ForEach(Option.allCases) { Text(label($0)).tag($0) }
+      Menu(
+        content: {
+          Picker(title, selection: $selection) {
+            ForEach(Option.allCases) { Text(label($0)).tag($0) }
+          }
+        },
+        label: {
+          Text("\(label(selection)) ›")
+            .font(.system(size: 14))
+            .foregroundStyle(Theme.textSecondary)
         }
-      } label: {
-        Text("\(label(selection)) ›")
-          .font(.system(size: 14))
-          .foregroundStyle(Theme.textSecondary)
-      }
+      )
       .buttonStyle(.plain)
     }
     .padding(.horizontal, 14)
@@ -205,7 +219,7 @@ where Option.AllCases: RandomAccessCollection, Option.RawValue == String {
 
 extension MenuRow where Option == OfflineFallback {
   init(title: String, selection: Binding<OfflineFallback>) {
-    self.init(title: title, selection: selection, label: { $0.displayName })
+    self.init(title: title, selection: selection) { $0.displayName }
   }
 }
 

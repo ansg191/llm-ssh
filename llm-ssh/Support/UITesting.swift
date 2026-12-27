@@ -2,8 +2,10 @@
   import Foundation
   import SwiftData
 
-  /// Launch options for the UI tests (debug builds only). With -ui-testing the app starts with an
-  /// empty in-memory database and fresh settings, so every test sees the same app.
+  /// Launch options for the UI tests (debug builds only).
+  ///
+  /// With -ui-testing the app starts with an empty in-memory database and fresh settings, so every
+  /// test sees the same app.
   enum UITesting {
     static let isActive = ProcessInfo.processInfo.arguments.contains("-ui-testing")
 
@@ -15,8 +17,10 @@
       return defaults
     }
 
-    /// -sample-data loads the sample hosts. TERN_TEST_SSH_KEY (a base64 private key) becomes the
-    /// default key, for tests that sign in to the test server.
+    /// -sample-data loads the sample hosts.
+    ///
+    /// TERN_TEST_SSH_KEY (a base64 private key) becomes the default key, for tests that sign in to
+    /// the test server.
     @MainActor static func prepare(_ context: ModelContext) {
       if ProcessInfo.processInfo.arguments.contains("-sample-data") {
         SampleData.insert(into: context)

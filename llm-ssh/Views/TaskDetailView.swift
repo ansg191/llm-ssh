@@ -1,10 +1,12 @@
+import Foundation
 import SwiftData
 import SwiftUI
 
 /// One task: live while it runs in this launch, otherwise as it was stored.
 struct TaskDetailView: View {
   let taskID: UUID
-  @Environment(AppModel.self) private var model
+  @Environment(AppModel.self)
+  private var model
   @Query private var records: [TaskRecord]
 
   init(taskID: UUID) {
@@ -28,7 +30,8 @@ private struct TaskScreen: View {
   let snapshot: TaskSnapshot
   let runner: TaskRunner?
   let record: TaskRecord?
-  @Environment(AppModel.self) private var model
+  @Environment(AppModel.self)
+  private var model
   @State private var confirmStop = false
 
   var body: some View {
@@ -42,9 +45,10 @@ private struct TaskScreen: View {
           if let summary = snapshot.summary, !summary.isEmpty {
             summaryCard(summary)
           }
-        }.padding(.horizontal, 20)
-          .padding(.top, 16)
-          .padding(.bottom, 24)
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 16)
+        .padding(.bottom, 24)
       }
     }
     .background(Theme.background)
@@ -57,17 +61,20 @@ private struct TaskScreen: View {
     .toolbar {
       if let record {
         ToolbarItem(placement: .primaryAction) {
-          Menu {
-            Button(
-              snapshot.isActive ? "Stop and delete" : "Delete task",
-              systemImage: "trash",
-              role: .destructive
-            ) {
-              model.deleteTask(record)
+          Menu(
+            content: {
+              Button(
+                snapshot.isActive ? "Stop and delete" : "Delete task",
+                systemImage: "trash",
+                role: .destructive
+              ) {
+                model.deleteTask(record)
+              }
+            },
+            label: {
+              Image(systemName: "ellipsis")
             }
-          } label: {
-            Image(systemName: "ellipsis")
-          }
+          )
         }
       }
     }
@@ -75,17 +82,24 @@ private struct TaskScreen: View {
       item: hostKeyPrompt,
       onDismiss: {
         runner?.connectingShell?.answerHostKeyPrompt(trust: false)
+      },
+      content: { prompt in
+        HostKeyPromptView(prompt: prompt) { trust in
+          runner?.connectingShell?.answerHostKeyPrompt(trust: trust)
+        }
       }
-    ) { prompt in
-      HostKeyPromptView(prompt: prompt) { trust in
-        runner?.connectingShell?.answerHostKeyPrompt(trust: trust)
+    )
+    .confirmationDialog(
+      "Stop this task?",
+      isPresented: $confirmStop,
+      titleVisibility: .visible,
+      actions: {
+        Button("Stop task", role: .destructive) { runner?.stop() }
+      },
+      message: {
+        Text("Commands that already ran stay done. Nothing else will run.")
       }
-    }
-    .confirmationDialog("Stop this task?", isPresented: $confirmStop, titleVisibility: .visible) {
-      Button("Stop task", role: .destructive) { runner?.stop() }
-    } message: {
-      Text("Commands that already ran stay done. Nothing else will run.")
-    }
+    )
   }
 
   private var hostKeyPrompt: Binding<HostKeyPrompt?> {
@@ -334,31 +348,34 @@ private struct HostConfirmPanel: View {
       .fixedSize(horizontal: false, vertical: true)
       VStack(spacing: 0) {
         ForEach(runner.eligibleHosts) { host in
-          Button {
-            if selected.contains(host.name) {
-              selected.remove(host.name)
-            } else {
-              selected.insert(host.name)
-            }
-          } label: {
-            HStack(spacing: 10) {
-              Image(systemName: selected.contains(host.name) ? "checkmark.circle.fill" : "circle")
-                .foregroundStyle(selected.contains(host.name) ? Theme.accent : Theme.textMuted)
-              VStack(alignment: .leading, spacing: 2) {
-                Text(host.name).font(.mono(13.5, weight: .medium)).foregroundStyle(Theme.text)
-                Text(
-                  [host.os, host.group, host.isProd ? "prod" : nil].compactMap { $0 }.joined(
-                    separator: " · "
-                  )
-                )
-                .font(.system(size: 12))
-                .foregroundStyle(Theme.textMuted)
+          Button(
+            action: {
+              if selected.contains(host.name) {
+                selected.remove(host.name)
+              } else {
+                selected.insert(host.name)
               }
-              Spacer()
+            },
+            label: {
+              HStack(spacing: 10) {
+                Image(systemName: selected.contains(host.name) ? "checkmark.circle.fill" : "circle")
+                  .foregroundStyle(selected.contains(host.name) ? Theme.accent : Theme.textMuted)
+                VStack(alignment: .leading, spacing: 2) {
+                  Text(host.name).font(.mono(13.5, weight: .medium)).foregroundStyle(Theme.text)
+                  Text(
+                    [host.os, host.group, host.isProd ? "prod" : nil].compactMap { $0 }.joined(
+                      separator: " · "
+                    )
+                  )
+                  .font(.system(size: 12))
+                  .foregroundStyle(Theme.textMuted)
+                }
+                Spacer()
+              }
+              .padding(.vertical, 8)
+              .contentShape(Rectangle())
             }
-            .padding(.vertical, 8)
-            .contentShape(Rectangle())
-          }
+          )
           .buttonStyle(.plain)
         }
       }
@@ -584,22 +601,25 @@ private struct HostResultRow: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
-      Button {
-        expanded = !isExpanded
-      } label: {
-        HStack(spacing: 8) {
-          statusIcon.frame(width: 16)
-          Text(result.host).font(.mono(12.5, weight: .medium)).foregroundStyle(Theme.text)
-          Spacer()
-          Text(statusText).font(.system(size: 12)).foregroundStyle(statusColor)
-          if hasOutput {
-            Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-              .font(.system(size: 10, weight: .semibold))
-              .foregroundStyle(Theme.textMuted)
+      Button(
+        action: {
+          expanded = !isExpanded
+        },
+        label: {
+          HStack(spacing: 8) {
+            statusIcon.frame(width: 16)
+            Text(result.host).font(.mono(12.5, weight: .medium)).foregroundStyle(Theme.text)
+            Spacer()
+            Text(statusText).font(.system(size: 12)).foregroundStyle(statusColor)
+            if hasOutput {
+              Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(Theme.textMuted)
+            }
           }
+          .contentShape(Rectangle())
         }
-        .contentShape(Rectangle())
-      }
+      )
       .buttonStyle(.plain)
       .disabled(!hasOutput)
       if isExpanded, hasOutput {

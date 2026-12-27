@@ -1,8 +1,10 @@
 import Foundation
 import SwiftData
 
-/// A task's whole state. The runner updates it live; it's stored as JSON in the task's record,
-/// so finished tasks show the same way.
+/// A task's whole state.
+///
+/// The runner updates it live; it's stored as JSON in the task's record, so finished tasks show the
+/// same way.
 nonisolated struct TaskSnapshot: Codable, Equatable, Sendable {
   enum Phase: Codable, Equatable, Sendable {
     /// The model is picking the hosts.
@@ -63,6 +65,7 @@ nonisolated struct TaskHost: Codable, Equatable, Identifiable, Sendable {
   }
 
   var id: String { name }
+
   var name: String
   var address: String
   var os: String
@@ -132,6 +135,7 @@ nonisolated struct TaskCommand: Codable, Equatable, Identifiable, Sendable {
 
 nonisolated struct TaskHostResult: Codable, Equatable, Identifiable, Sendable {
   var id: String { host }
+
   var host: String
   var isRunning = true
   var exitStatus: Int?

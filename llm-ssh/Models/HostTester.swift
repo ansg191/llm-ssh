@@ -26,7 +26,9 @@ final class HostTester {
   var hostKeyPrompt: HostKeyPrompt?
 
   @ObservationIgnored private var task: Task<Void, Never>?
-  /// Counts the tests. The host key check runs outside `task`, so it can outlive a cancelled test.
+  /// Counts the tests.
+  ///
+  /// The host key check runs outside `task`, so it can outlive a cancelled test.
   @ObservationIgnored private var attempt = 0
   @ObservationIgnored private var context: ModelContext?
 
@@ -90,7 +92,7 @@ final class HostTester {
         )
       }
       let snapshot = identity.loaderSnapshot
-      state = .testing("Unlocking \u{201C}\(snapshot.name)\u{201D}…")
+      state = .testing("Unlocking “\(snapshot.name)”…")
       let key = try await Task.detached(priority: .userInitiated) {
         try SSHIdentityLoader.signingKey(for: snapshot, host: name)
       }.value
@@ -137,7 +139,10 @@ final class HostTester {
       answerHostKeyPrompt(trust: false)
       if case HostKeyError.mismatch? = error as? HostKeyError {
         state = .failed(
-          "The server's key doesn't match the one Tern saved for \(address). Connect from the host screen to review it."
+          """
+          The server's key doesn't match the one Tern saved for \(address). Connect from the host \
+          screen to review it.
+          """
         )
       } else if case HostKeyError.rejected? = error as? HostKeyError {
         state = .failed("You didn't trust the server's key, so Tern didn't sign in.")

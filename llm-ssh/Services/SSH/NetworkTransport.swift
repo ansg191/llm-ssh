@@ -3,7 +3,9 @@ import Network
 import Synchronization
 import TernSSH
 
-/// The TCP connection under SSH. All of Tern's SSH traffic goes through here.
+/// The TCP connection under SSH.
+///
+/// All of Tern's SSH traffic goes through here.
 ///
 /// It uses Network.framework, so it follows the phone's settings: VPN and private relay rules, the
 /// local network permission, the cellular data switch, and racing IPv6 against IPv4. Rust only asks
@@ -75,7 +77,9 @@ nonisolated final class NetworkTransport: Sendable {
 
   // MARK: Connecting
 
-  /// Connects, or throws a `Failure`. Cancelling the task closes the connection.
+  /// Connects, or throws a `Failure`.
+  ///
+  /// Cancelling the task closes the connection.
   @concurrent
   static func connect(
     host: String,
@@ -83,16 +87,19 @@ nonisolated final class NetworkTransport: Sendable {
     timeout: DispatchTimeInterval = .seconds(15)
   ) async throws -> NetworkTransport {
     let transport = NetworkTransport(host: host, port: port)
-    try await withTaskCancellationHandler {
-      try await withCheckedThrowingContinuation {
-        (continuation: CheckedContinuation<Void, any Error>) in
-        transport.start(timeout: timeout) { failure in
-          if let failure { continuation.resume(throwing: failure) } else { continuation.resume() }
+    try await withTaskCancellationHandler(
+      operation: {
+        try await withCheckedThrowingContinuation {
+          (continuation: CheckedContinuation<Void, any Error>) in
+          transport.start(timeout: timeout) { failure in
+            if let failure { continuation.resume(throwing: failure) } else { continuation.resume() }
+          }
         }
+      },
+      onCancel: {
+        transport.close()
       }
-    } onCancel: {
-      transport.close()
-    }
+    )
     return transport
   }
 
@@ -146,7 +153,9 @@ nonisolated final class NetworkTransport: Sendable {
     }
   }
 
-  /// Finishes connecting. Does nothing once that's done.
+  /// Finishes connecting.
+  ///
+  /// Does nothing once that's done.
   private func settle(_ outcome: Failure?) {
     let settled = state.withLock {
       state -> (completion: @Sendable (Failure?) -> Void, failure: Failure?)? in
@@ -162,8 +171,9 @@ nonisolated final class NetworkTransport: Sendable {
 
   // MARK: Changing networks
 
-  /// Runs when the network is usable again after a gap: a lift, a tunnel, a Wi-Fi hiccup. The
-  /// connection may or may not have survived it.
+  /// Runs when the network is usable again after a gap: a lift, a tunnel, a Wi-Fi hiccup.
+  ///
+  /// The connection may or may not have survived it.
   func onRestored(_ action: @escaping @Sendable () -> Void) {
     state.withLock { $0.onRestored = action }
   }
@@ -203,7 +213,9 @@ nonisolated final class NetworkTransport: Sendable {
 
   // MARK: Traffic
 
-  /// Receives 1 to `maximumLength` bytes. One at a time.
+  /// Receives 1 to `maximumLength` bytes.
+  ///
+  /// One at a time.
   func receive(
     maximumLength: Int,
     completion: @escaping @Sendable (Result<Received, Failure>) -> Void
@@ -251,10 +263,14 @@ nonisolated final class NetworkTransport: Sendable {
   /// What ended the connection, or nil if it's fine or the server closed it.
   var failure: Failure? { state.withLock { $0.failure } }
 
-  /// Closes the connection. Bytes whose send completed still go out.
+  /// Closes the connection.
+  ///
+  /// Bytes whose send completed still go out.
   func close() { fail(.closed) }
 
-  /// Gives the connection up for this reason. The first reason stays.
+  /// Gives the connection up for this reason.
+  ///
+  /// The first reason stays.
   func fail(_ failure: Failure) {
     state.withLock { $0.failure = $0.failure ?? failure }
     connection.cancel()
@@ -263,7 +279,9 @@ nonisolated final class NetworkTransport: Sendable {
 
   // MARK: Rust's side
 
-  /// What Rust gets. It owns a reference to this transport, until Rust gives it back.
+  /// What Rust gets.
+  ///
+  /// It owns a reference to this transport, until Rust gives it back.
   func makeTernTransport() -> TernTransport {
     unsafe TernTransport(object: TernObject(retaining: self), vtable: Self.vtable.pointer)
   }
@@ -294,7 +312,7 @@ nonisolated final class NetworkTransport: Sendable {
   )
 
   private static func from(_ ctx: UnsafeMutableRawPointer?) -> NetworkTransport {
-    unsafe Unmanaged.fromOpaque(ctx!).takeUnretainedValue()
+    unsafe TernObject.borrowed(ctx, as: NetworkTransport.self)
   }
 }
 
@@ -304,7 +322,10 @@ nonisolated extension NetworkTransport.Failure: LocalizedError {
     switch self {
     case .connectTimedOut, .network(.posix(.ETIMEDOUT)): "The server didn't answer in time."
     case .localNetworkDenied:
-      "iOS doesn't let Tern reach your local network. Allow it in Settings > Privacy & Security > Local Network."
+      """
+      iOS doesn't let Tern reach your local network. Allow it in Settings > Privacy & Security > \
+      Local Network.
+      """
     case .closed: "The connection was closed."
     case .networkChanged: "The connection was lost when the network changed."
     case .unresponsive: "The connection was lost: the server stopped answering."
@@ -313,7 +334,10 @@ nonisolated extension NetworkTransport.Failure: LocalizedError {
       "The server can't be reached from this network."
     case .network(.posix(.ENETDOWN)): "There is no network connection."
     case .network(.posix(.ECONNABORTED)):
-      "iOS ended the connection. That can happen while Tern is in the background, or when the network changes."
+      """
+      iOS ended the connection. That can happen while Tern is in the background, or when the \
+      network changes.
+      """
     case .network(.posix(.ECONNRESET)): "The server cut the connection off."
     case .network(.dns): "The host name couldn't be found."
     case .network(let error): error.localizedDescription

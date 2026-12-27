@@ -1,3 +1,4 @@
+import Foundation
 import SwiftData
 import SwiftUI
 
@@ -5,13 +6,16 @@ import SwiftUI
 struct SSHConfigImportView: View {
   let payload: SSHConfigImportPayload
 
-  @Environment(\.modelContext) private var context
-  @Environment(\.dismiss) private var dismiss
+  @Environment(\.modelContext)
+  private var context
+  @Environment(\.dismiss)
+  private var dismiss
   @Query private var hosts: [HostRecord]
-  @Query(sort: \HostGroupRecord.name) private var groups: [HostGroupRecord]
+  @Query(sort: \HostGroupRecord.name)
+  private var groups: [HostGroupRecord]
   @Query private var identities: [IdentityRecord]
 
-  @State private var result: SSHConfigParseResult
+  @State private var result: SSHConfigParser.Result
   @State private var selected: Set<String>
   @State private var group: HostGroupRecord?
 
@@ -26,7 +30,7 @@ struct SSHConfigImportView: View {
     Set(hosts.map { $0.name.lowercased() })
   }
 
-  private var importable: [SSHConfigEntry] {
+  private var importable: [SSHConfigParser.Entry] {
     result.entries.filter {
       selected.contains($0.alias) && !existingNames.contains($0.alias.lowercased())
     }
@@ -38,45 +42,57 @@ struct SSHConfigImportView: View {
         if result.entries.isEmpty {
           Section {
             Text(
-              "No hosts found in \(payload.fileName). Only Host blocks with plain names are imported; wildcard blocks like Host * just supply defaults."
+              """
+              No hosts found in \(payload.fileName). Only Host blocks with plain names are \
+              imported; wildcard blocks like Host * just supply defaults.
+              """
             )
             .foregroundStyle(Theme.textSecondary)
           }
         } else {
-          Section {
-            ForEach(result.entries) { entry in
-              let exists = existingNames.contains(entry.alias.lowercased())
-              Toggle(isOn: binding(for: entry.alias)) {
-                VStack(alignment: .leading, spacing: 3) {
-                  Text(entry.alias).foregroundStyle(Theme.text)
-                  Text(summary(entry))
-                    .font(.mono(11.5))
-                    .foregroundStyle(Theme.textMuted)
-                  if exists {
-                    Text("Already in Tern, will be skipped")
-                      .font(.system(size: 12))
-                      .foregroundStyle(Theme.accent)
+          Section(
+            content: {
+              ForEach(result.entries) { entry in
+                let exists = existingNames.contains(entry.alias.lowercased())
+                Toggle(isOn: binding(for: entry.alias)) {
+                  VStack(alignment: .leading, spacing: 3) {
+                    Text(entry.alias).foregroundStyle(Theme.text)
+                    Text(summary(entry))
+                      .font(.mono(11.5))
+                      .foregroundStyle(Theme.textMuted)
+                    if exists {
+                      Text("Already in Tern, will be skipped")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.accent)
+                    }
                   }
                 }
+                .disabled(exists)
               }
-              .disabled(exists)
+            },
+            header: {
+              Text("\(result.entries.count) hosts in \(payload.fileName)")
             }
-          } header: {
-            Text("\(result.entries.count) hosts in \(payload.fileName)")
-          }
+          )
 
-          Section {
-            Picker("Add to group", selection: $group) {
-              Text("None").tag(HostGroupRecord?.none)
-              ForEach(groups) { group in
-                Text(group.name).tag(Optional(group))
+          Section(
+            content: {
+              Picker("Add to group", selection: $group) {
+                Text("None").tag(HostGroupRecord?.none)
+                ForEach(groups) { group in
+                  Text(group.name).tag(Optional(group))
+                }
               }
+            },
+            footer: {
+              Text(
+                """
+                Keys aren't copied. Hosts whose IdentityFile matches the name of a key you've \
+                imported get that key.
+                """
+              )
             }
-          } footer: {
-            Text(
-              "Keys aren't copied. Hosts whose IdentityFile matches the name of a key you've imported get that key."
-            )
-          }
+          )
         }
 
         if !result.warnings.isEmpty {
@@ -112,7 +128,7 @@ struct SSHConfigImportView: View {
     )
   }
 
-  private func summary(_ entry: SSHConfigEntry) -> String {
+  private func summary(_ entry: SSHConfigParser.Entry) -> String {
     var text = entry.hostname ?? entry.alias
     if let user = entry.user { text = "\(user)@\(text)" }
     if let port = entry.port, port != 22 { text += ":\(port)" }

@@ -2,18 +2,23 @@ import Foundation
 import Testing
 import XCUIAutomation
 
-/// Drives the app through its main screens. Each launch starts with an empty in-memory database
-/// and fresh settings (see UITesting.swift in the app).
+/// Drives the app through its main screens.
+///
+/// Each launch starts with an empty in-memory database and fresh settings (see UITesting.swift in
+/// the app).
 @MainActor
 @Suite(.serialized)
 struct TernUITests {
   private nonisolated static let environment = ProcessInfo.processInfo.environment
+
   nonisolated static var serverAvailable: Bool {
     environment["TERN_TEST_SSH_PORT"] != nil && environment["TERN_TEST_SSH_KEY"] != nil
   }
 
-  /// How long to wait for the UI to change. Hosted CI simulators can take 20 s over a single
-  /// XCUITest step; a passing wait returns as soon as the element shows up.
+  /// How long to wait for the UI to change.
+  ///
+  /// Hosted CI simulators can take 20 s over a single XCUITest step; a passing wait returns as soon
+  /// as the element shows up.
   private nonisolated static let patience: TimeInterval = 30
 
   private func launch(_ arguments: [String] = [], withTestKey: Bool = false) -> XCUIApplication {
@@ -48,8 +53,10 @@ struct TernUITests {
       .firstMatch
   }
 
-  /// Quits the app so the next test's launch doesn't have to. On slow CI simulators XCUITest
-  /// sometimes fails to terminate an app that already passed its checks; that isn't Tern's fault.
+  /// Quits the app so the next test's launch doesn't have to.
+  ///
+  /// On slow CI simulators XCUITest sometimes fails to terminate an app that already passed its
+  /// checks; that isn't Tern's fault.
   private func close(_ app: XCUIApplication) {
     withKnownIssue(
       "XCUITest can fail to terminate the app on slow simulators",

@@ -145,7 +145,13 @@ struct SecretRedactorTests {
 
   @Test func privateKeyBlocks() {
     let text =
-      "before\n-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH PRIVATE KEY-----\nafter"
+      """
+      before
+      -----BEGIN OPENSSH PRIVATE KEY-----
+      b3BlbnNzaC1rZXktdjEAAAAA
+      -----END OPENSSH PRIVATE KEY-----
+      after
+      """
     #expect(SecretRedactor.redact(text) == "before\n[private key removed]\nafter")
     // A key cut off mid-way (a truncated screen) is removed to the end.
     #expect(

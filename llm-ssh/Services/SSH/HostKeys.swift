@@ -35,9 +35,11 @@ nonisolated enum HostKeyTrust: Equatable {
     return port == 22 ? host : "[\(host)]:\(port)"
   }
 
-  /// Only a server without any stored key is unknown. A different type of key counts as a change:
-  /// Tern always asks for the types in the same order, so a server shows the same one every time,
-  /// and someone in the middle could offer another type to pass for a first connection.
+  /// Only a server without any stored key is unknown.
+  ///
+  /// A different type of key counts as a change: Tern always asks for the types in the same order,
+  /// so a server shows the same one every time, and someone in the middle could offer another type
+  /// to pass for a first connection.
   static func evaluate(presented: PresentedHostKey, stored: [PresentedHostKey]) -> HostKeyTrust {
     if stored.contains(presented) { return .trusted }
     guard let old = stored.first(where: { $0.keyType == presented.keyType }) ?? stored.first else {

@@ -1,10 +1,13 @@
 #if os(iOS)
+  import Foundation
   import SwiftTerm
   import SwiftUI
   import UIKit
 
-  /// Keys a phone keyboard lacks, shown under the terminal. It sits on top of the software
-  /// keyboard when that's up, and above the home indicator when it isn't.
+  /// Keys a phone keyboard lacks, shown under the terminal.
+  ///
+  /// It sits on top of the software keyboard when that's up, and above the home indicator when it
+  /// isn't.
   struct TerminalKeyBar: View {
     let tab: ShellTab
     /// Switches from typing in the shell to the command bar.
@@ -94,11 +97,10 @@
     }
 
     /// Cursor keys, in the form the running program asked for (application or normal mode).
-    private func arrow(_ final: Character) {
+    private func arrow(_ final: Unicode.Scalar) {
       let application = tab.terminalView.getTerminal().applicationCursor
       send([
-        0x1B, application ? UInt8(ascii: "O") : UInt8(ascii: "["),
-        UInt8(ascii: final.unicodeScalars.first!),
+        0x1B, application ? UInt8(ascii: "O") : UInt8(ascii: "["), UInt8(ascii: final),
       ])
     }
   }

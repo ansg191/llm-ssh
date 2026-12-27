@@ -24,7 +24,10 @@ nonisolated enum MockData {
         AICard(
           title: "Explained",
           markdown:
-            "I read the journal: `/etc/nginx/conf.d/api.conf:14` has an unknown directive `proxy_passs`, a typo. The old config is still serving traffic.",
+            """
+            I read the journal: `/etc/nginx/conf.d/api.conf:14` has an unknown directive \
+            `proxy_passs`, a typo. The old config is still serving traffic.
+            """,
           actions: [
             AIAction(title: "Fix typo & retry", isPrimary: true, kind: .reviewFix),
             AIAction(title: "Show the line", isPrimary: false, kind: .showLine),
@@ -56,7 +59,9 @@ nonisolated enum MockData {
     .output("    }"),
   ]
 
-  /// A canned AI answer. Keyword matching stands in for a model call.
+  /// A canned AI answer.
+  ///
+  /// Keyword matching stands in for a model call.
   static func reply(to prompt: String, provider: String) -> [TerminalEntry] {
     let p = prompt.lowercased()
     if p.contains("/var") || p.contains("space") || p.contains("disk") || p.contains("filling") {
@@ -70,7 +75,10 @@ nonisolated enum MockData {
           AICard(
             title: "Answered",
             markdown:
-              "Most of it is logs: `/var/log/journal` (6.4 GB) and rotated nginx logs in `/var/log/nginx` (4.8 GB). I ran `du` on my own because it's read-only."
+              """
+              Most of it is logs: `/var/log/journal` (6.4 GB) and rotated nginx logs in \
+              `/var/log/nginx` (4.8 GB). I ran `du` on my own because it's read-only.
+              """
           )
         ),
       ]
@@ -88,7 +96,10 @@ nonisolated enum MockData {
           AICard(
             title: "Explained",
             markdown:
-              "The failed restart is the `proxy_passs` typo. Since then nginx has only logged upstream timeouts from the old config."
+              """
+              The failed restart is the `proxy_passs` typo. Since then nginx has only logged \
+              upstream timeouts from the old config.
+              """
           )
         ),
       ]
@@ -98,7 +109,10 @@ nonisolated enum MockData {
         AICard(
           title: "Mock reply",
           markdown:
-            "This is a UI mockup, so no model was called. In the real app Tern would send your question and recent terminal output to **\(provider)** and answer here."
+            """
+            This is a UI mockup, so no model was called. In the real app Tern would send your \
+            question and recent terminal output to **\(provider)** and answer here.
+            """
         )
       )
     ]

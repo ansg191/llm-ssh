@@ -1,15 +1,22 @@
+import Foundation
 import SwiftData
 import SwiftUI
 
 struct HostEditorView: View {
   let target: HostEditorTarget
 
-  @Environment(AppModel.self) private var model
-  @Environment(\.modelContext) private var context
-  @Environment(\.dismiss) private var dismiss
-  @Query(sort: \HostGroupRecord.name) private var groups: [HostGroupRecord]
-  @Query(sort: \IdentityRecord.createdAt) private var identities: [IdentityRecord]
-  @Query(sort: \HostRecord.name) private var allHosts: [HostRecord]
+  @Environment(AppModel.self)
+  private var model
+  @Environment(\.modelContext)
+  private var context
+  @Environment(\.dismiss)
+  private var dismiss
+  @Query(sort: \HostGroupRecord.name)
+  private var groups: [HostGroupRecord]
+  @Query(sort: \IdentityRecord.createdAt)
+  private var identities: [IdentityRecord]
+  @Query(sort: \HostRecord.name)
+  private var allHosts: [HostRecord]
 
   @State private var name: String
   @State private var hostname: String
@@ -58,6 +65,7 @@ struct HostEditorView: View {
   }
 
   private var trimmedName: String { name.trimmingCharacters(in: .whitespaces) }
+
   private var trimmedHostname: String { hostname.trimmingCharacters(in: .whitespaces) }
 
   private var nameTaken: Bool {
@@ -82,108 +90,129 @@ struct HostEditorView: View {
   }
 
   private var defaultIdentityName: String {
-    identities.first(where: { $0.isDefault && $0.isAllowed }).map { "Default (\($0.name))" }
+    identities.first { $0.isDefault && $0.isAllowed }.map { "Default (\($0.name))" }
       ?? "Default"
   }
 
   var body: some View {
     NavigationStack {
       Form {
-        Section {
-          LabeledTextField(label: "Name", text: $name, prompt: "web-05")
-          LabeledTextField(label: "Host", text: $hostname, prompt: "10.0.0.5 or host.lan")
-          LabeledTextField(label: "User", text: $user, prompt: "root")
-          LabeledContent("Port") {
-            TextField("Port", value: $port, format: .number.grouping(.never))
-              .multilineTextAlignment(.trailing)
-              .numberKeyboard()
+        Section(
+          content: {
+            LabeledTextField(label: "Name", text: $name, prompt: "web-05")
+            LabeledTextField(label: "Host", text: $hostname, prompt: "10.0.0.5 or host.lan")
+            LabeledTextField(label: "User", text: $user, prompt: "root")
+            LabeledContent("Port") {
+              TextField("Port", value: $port, format: .number.grouping(.never))
+                .multilineTextAlignment(.trailing)
+                .numberKeyboard()
+            }
+          },
+          header: {
+            Text("Connection")
+          },
+          footer: {
+            if let problem {
+              Text(problem).foregroundStyle(Theme.danger)
+            }
           }
-        } header: {
-          Text("Connection")
-        } footer: {
-          if let problem {
-            Text(problem).foregroundStyle(Theme.danger)
-          }
-        }
+        )
 
-        Section {
-          LabeledTextField(label: "Jump host", text: $proxyJump, prompt: "bastion")
-          if !jumpCandidates.isEmpty {
-            Menu("Use a saved host") {
-              ForEach(jumpCandidates) { host in
-                Button(host.name) { proxyJump = host.name }
+        Section(
+          content: {
+            LabeledTextField(label: "Jump host", text: $proxyJump, prompt: "bastion")
+            if !jumpCandidates.isEmpty {
+              Menu("Use a saved host") {
+                ForEach(jumpCandidates) { host in
+                  Button(host.name) { proxyJump = host.name }
+                }
               }
             }
-          }
-        } header: {
-          Text("Route")
-        } footer: {
-          Text(
-            "Works like ProxyJump in ssh_config: a saved host's name or user@host:port. Leave it empty to connect directly."
-          )
-        }
-
-        Section {
-          Button(action: runTest) {
-            HStack {
-              Text("Test connection")
-              Spacer()
-              switch tester.state {
-              case .testing: ProgressView().controlSize(.small)
-              case .succeeded:
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.success)
-              case .failed: Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.danger)
-              case .idle: EmptyView()
-              }
-            }
-          }
-          .disabled(trimmedHostname.isEmpty || tester.isTesting)
-        } footer: {
-          switch tester.state {
-          case .idle: Text("Signs in with these settings and fills in the OS and version.")
-          case .testing(let step): Text(step)
-          case .succeeded(let message): Text(message).foregroundStyle(Theme.success)
-          case .failed(let message): Text(message).foregroundStyle(Theme.danger)
-          }
-        }
-
-        Section {
-          Picker("OS", selection: $osFamily) {
-            ForEach(OSFamily.allCases) { family in
-              Text(family.displayName).tag(family)
-            }
-          }
-          LabeledTextField(label: "Version", text: $osVersion, prompt: "24.04")
-          Picker("Group", selection: $group) {
-            Text("None").tag(HostGroupRecord?.none)
-            ForEach(groups) { group in
-              Text(group.name).tag(Optional(group))
-            }
-          }
-          Picker("Key", selection: $identity) {
-            Text(defaultIdentityName).tag(IdentityRecord?.none)
-            ForEach(identities.filter { $0.isAllowed || $0 == identity }) { identity in
-              Text(identity.name).tag(Optional(identity))
-            }
-          }
-          Toggle("Production host", isOn: $isProd)
-        } header: {
-          Text("Details")
-        } footer: {
-          VStack(alignment: .leading, spacing: 6) {
-            if group?.isProd == true, !isProd {
-              Text("Treated as production because the \(group?.name ?? "") group is.")
-            }
+          },
+          header: {
+            Text("Route")
+          },
+          footer: {
             Text(
-              "The agent leaves production hosts alone unless you allow it under Keys → Safety rules."
+              """
+              Works like ProxyJump in ssh_config: a saved host's name or user@host:port. Leave it \
+              empty to connect directly.
+              """
             )
-            if let hint = existing?.identityFileHint, !hint.isEmpty {
-              Text(
-                "Your ssh config used \(hint). Import that key on the Keys screen to use it here."
-              )
+          }
+        )
+
+        Section(
+          content: {
+            Button(action: runTest) {
+              HStack {
+                Text("Test connection")
+                Spacer()
+                switch tester.state {
+                case .testing: ProgressView().controlSize(.small)
+                case .succeeded:
+                  Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.success)
+                case .failed: Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.danger)
+                case .idle: EmptyView()
+                }
+              }
+            }
+            .disabled(trimmedHostname.isEmpty || tester.isTesting)
+          },
+          footer: {
+            switch tester.state {
+            case .idle: Text("Signs in with these settings and fills in the OS and version.")
+            case .testing(let step): Text(step)
+            case .succeeded(let message): Text(message).foregroundStyle(Theme.success)
+            case .failed(let message): Text(message).foregroundStyle(Theme.danger)
             }
           }
-        }
+        )
+
+        Section(
+          content: {
+            Picker("OS", selection: $osFamily) {
+              ForEach(OSFamily.allCases) { family in
+                Text(family.displayName).tag(family)
+              }
+            }
+            LabeledTextField(label: "Version", text: $osVersion, prompt: "24.04")
+            Picker("Group", selection: $group) {
+              Text("None").tag(HostGroupRecord?.none)
+              ForEach(groups) { group in
+                Text(group.name).tag(Optional(group))
+              }
+            }
+            Picker("Key", selection: $identity) {
+              Text(defaultIdentityName).tag(IdentityRecord?.none)
+              ForEach(identities.filter { $0.isAllowed || $0 == identity }) { identity in
+                Text(identity.name).tag(Optional(identity))
+              }
+            }
+            Toggle("Production host", isOn: $isProd)
+          },
+          header: {
+            Text("Details")
+          },
+          footer: {
+            VStack(alignment: .leading, spacing: 6) {
+              if group?.isProd == true, !isProd {
+                Text("Treated as production because the \(group?.name ?? "") group is.")
+              }
+              Text(
+                """
+                The agent leaves production hosts alone unless you allow it under Keys → Safety \
+                rules.
+                """
+              )
+              if let hint = existing?.identityFileHint, !hint.isEmpty {
+                Text(
+                  "Your ssh config used \(hint). Import that key on the Keys screen to use it here."
+                )
+              }
+            }
+          }
+        )
 
         if existing != nil {
           Section {
@@ -204,26 +233,29 @@ struct HostEditorView: View {
         item: $tester.hostKeyPrompt,
         onDismiss: {
           tester.answerHostKeyPrompt(trust: false)
+        },
+        content: { prompt in
+          HostKeyPromptView(prompt: prompt) { trust in
+            tester.answerHostKeyPrompt(trust: trust)
+          }
         }
-      ) { prompt in
-        HostKeyPromptView(prompt: prompt) { trust in
-          tester.answerHostKeyPrompt(trust: trust)
-        }
-      }
+      )
       .confirmationDialog(
         "Delete \(existing?.name ?? "host")?",
         isPresented: $confirmDelete,
-        titleVisibility: .visible
-      ) {
-        Button("Delete host", role: .destructive) {
-          if let existing {
-            dismiss()
-            model.delete(existing, in: context)
+        titleVisibility: .visible,
+        actions: {
+          Button("Delete host", role: .destructive) {
+            if let existing {
+              dismiss()
+              model.delete(existing, in: context)
+            }
           }
+        },
+        message: {
+          Text("This only removes it from Tern. Nothing changes on the server.")
         }
-      } message: {
-        Text("This only removes it from Tern. Nothing changes on the server.")
-      }
+      )
     }
     .editorSheetStyle()
   }

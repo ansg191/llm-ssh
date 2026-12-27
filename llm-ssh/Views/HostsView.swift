@@ -1,3 +1,4 @@
+import Foundation
 import SwiftData
 import SwiftUI
 import UniformTypeIdentifiers
@@ -9,11 +10,16 @@ struct SSHConfigImportPayload: Identifiable {
 }
 
 struct HostsView: View {
-  @Environment(AppModel.self) private var model
-  @Environment(AppSettings.self) private var settings
-  @Environment(\.modelContext) private var context
-  @Query(sort: \HostRecord.name) private var hosts: [HostRecord]
-  @Query(sort: \HostGroupRecord.name) private var groups: [HostGroupRecord]
+  @Environment(AppModel.self)
+  private var model
+  @Environment(AppSettings.self)
+  private var settings
+  @Environment(\.modelContext)
+  private var context
+  @Query(sort: \HostRecord.name)
+  private var hosts: [HostRecord]
+  @Query(sort: \HostGroupRecord.name)
+  private var groups: [HostGroupRecord]
 
   @State private var query = ""
   @State private var showNewGroup = false
@@ -107,12 +113,14 @@ struct HostsView: View {
       isPresented: Binding(
         get: { importError != nil },
         set: { if !$0 { importError = nil } }
-      )
-    ) {
-      Button("OK", role: .cancel) {}
-    } message: {
-      Text(importError ?? "")
-    }
+      ),
+      actions: {
+        Button("OK", role: .cancel) {}
+      },
+      message: {
+        Text(importError ?? "")
+      }
+    )
     .confirmationDialog(
       "Delete \(model.hostPendingDeletion?.name ?? "host")?",
       isPresented: Binding(
@@ -120,12 +128,14 @@ struct HostsView: View {
         set: { if !$0 { model.hostPendingDeletion = nil } }
       ),
       titleVisibility: .visible,
-      presenting: model.hostPendingDeletion
-    ) { host in
-      Button("Delete host", role: .destructive) { model.delete(host, in: context) }
-    } message: { _ in
-      Text("This only removes it from Tern. Nothing changes on the server.")
-    }
+      presenting: model.hostPendingDeletion,
+      actions: { host in
+        Button("Delete host", role: .destructive) { model.delete(host, in: context) }
+      },
+      message: { _ in
+        Text("This only removes it from Tern. Nothing changes on the server.")
+      }
+    )
   }
 
   private var header: some View {
@@ -134,20 +144,23 @@ struct HostsView: View {
         .font(.system(size: 32, weight: .bold))
         .tracking(-0.64)
       Spacer()
-      Menu {
-        Button("Add host", systemImage: "plus") { model.hostEditor = .new(group: nil) }
-        Button("New group", systemImage: "folder.badge.plus") { showNewGroup = true }
-        Button("Import ssh config…", systemImage: "square.and.arrow.down") {
-          showConfigPicker = true
+      Menu(
+        content: {
+          Button("Add host", systemImage: "plus") { model.hostEditor = .new(group: nil) }
+          Button("New group", systemImage: "folder.badge.plus") { showNewGroup = true }
+          Button("Import ssh config…", systemImage: "square.and.arrow.down") {
+            showConfigPicker = true
+          }
+        },
+        label: {
+          Image(systemName: "plus")
+            .font(.system(size: 18, weight: .semibold))
+            .foregroundStyle(Theme.accent)
+            .frame(width: 44, height: 44)
+            .background(Circle().fill(Theme.surface))
+            .overlay(Circle().strokeBorder(Theme.border))
         }
-      } label: {
-        Image(systemName: "plus")
-          .font(.system(size: 18, weight: .semibold))
-          .foregroundStyle(Theme.accent)
-          .frame(width: 44, height: 44)
-          .background(Circle().fill(Theme.surface))
-          .overlay(Circle().strokeBorder(Theme.border))
-      }
+      )
       .buttonStyle(.plain)
       .accessibilityLabel("Add")
     }
@@ -188,7 +201,10 @@ struct HostsView: View {
         .font(.system(size: 17, weight: .semibold))
         .foregroundStyle(Theme.text)
       Text(
-        "Add a server by hand, import the hosts from an ssh config file, or load a few sample hosts to look around."
+        """
+        Add a server by hand, import the hosts from an ssh config file, or load a few sample hosts \
+        to look around.
+        """
       )
       .font(.system(size: 13.5))
       .foregroundStyle(Theme.textSecondary)
@@ -224,49 +240,55 @@ struct HostsView: View {
   }
 
   private var allHostsLink: some View {
-    Button {
-      model.hostPath.append(.allHosts)
-    } label: {
-      HStack {
-        Text("All hosts").foregroundStyle(Theme.text)
-        Spacer()
-        Text("\(hosts.count)").foregroundStyle(Theme.textMuted)
-        Image(systemName: "chevron.right")
-          .font(.system(size: 12, weight: .semibold))
-          .foregroundStyle(Theme.textMuted)
+    Button(
+      action: {
+        model.hostPath.append(.allHosts)
+      },
+      label: {
+        HStack {
+          Text("All hosts").foregroundStyle(Theme.text)
+          Spacer()
+          Text("\(hosts.count)").foregroundStyle(Theme.textMuted)
+          Image(systemName: "chevron.right")
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(Theme.textMuted)
+        }
+        .font(.system(size: 15))
+        .padding(14)
+        .card()
+        .contentShape(Rectangle())
       }
-      .font(.system(size: 15))
-      .padding(14)
-      .card()
-      .contentShape(Rectangle())
-    }
+    )
     .buttonStyle(.plain)
   }
 
   private var groupsGrid: some View {
     LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible())], spacing: 10) {
       ForEach(groups) { group in
-        Button {
-          model.hostPath.append(.group(group))
-        } label: {
-          VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-              Text(group.name)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(Theme.text)
-                .lineLimit(1)
-              if group.isProd { TagPill(text: "prod") }
+        Button(
+          action: {
+            model.hostPath.append(.group(group))
+          },
+          label: {
+            VStack(alignment: .leading, spacing: 6) {
+              HStack(spacing: 6) {
+                Text(group.name)
+                  .font(.system(size: 15, weight: .semibold))
+                  .foregroundStyle(Theme.text)
+                  .lineLimit(1)
+                if group.isProd { TagPill(text: "prod") }
+              }
+              let count = group.hosts?.count ?? 0
+              Text(count == 1 ? "1 host" : "\(count) hosts")
+                .font(.system(size: 13))
+                .foregroundStyle(Theme.textMuted)
             }
-            let count = group.hosts?.count ?? 0
-            Text(count == 1 ? "1 host" : "\(count) hosts")
-              .font(.system(size: 13))
-              .foregroundStyle(Theme.textMuted)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .card()
+            .contentShape(Rectangle())
           }
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(14)
-          .card()
-          .contentShape(Rectangle())
-        }
+        )
         .buttonStyle(.plain)
       }
       dashedCard(title: "New group", subtitle: "Organize hosts") { showNewGroup = true }
@@ -328,14 +350,18 @@ struct HostsView: View {
 struct HostListRow: View {
   let host: HostRecord
   let groups: [HostGroupRecord]
-  @Environment(AppModel.self) private var model
+  @Environment(AppModel.self)
+  private var model
 
   var body: some View {
-    Button {
-      model.open(host)
-    } label: {
-      HostRow(host: host, isLive: model.isLive(host), tabs: model.tabCount(for: host))
-    }
+    Button(
+      action: {
+        model.open(host)
+      },
+      label: {
+        HostRow(host: host, isLive: model.isLive(host), tabs: model.tabCount(for: host))
+      }
+    )
     .buttonStyle(.plain)
     .contextMenu {
       Button("Connect", systemImage: "terminal") { model.open(host) }
@@ -405,9 +431,12 @@ struct HostRow: View {
 }
 
 struct AllHostsView: View {
-  @Environment(AppModel.self) private var model
-  @Query(sort: \HostRecord.name) private var hosts: [HostRecord]
-  @Query(sort: \HostGroupRecord.name) private var groups: [HostGroupRecord]
+  @Environment(AppModel.self)
+  private var model
+  @Query(sort: \HostRecord.name)
+  private var hosts: [HostRecord]
+  @Query(sort: \HostGroupRecord.name)
+  private var groups: [HostGroupRecord]
   @State private var search = ""
 
   private var filtered: [HostRecord] {
@@ -441,11 +470,14 @@ struct AllHostsView: View {
     .searchable(text: $search, prompt: "Name, address, OS or group")
     .toolbar {
       ToolbarItem(placement: .primaryAction) {
-        Button {
-          model.hostEditor = .new(group: nil)
-        } label: {
-          Image(systemName: "plus")
-        }
+        Button(
+          action: {
+            model.hostEditor = .new(group: nil)
+          },
+          label: {
+            Image(systemName: "plus")
+          }
+        )
         .accessibilityLabel("Add host")
       }
     }

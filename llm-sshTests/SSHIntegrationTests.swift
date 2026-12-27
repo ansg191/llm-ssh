@@ -8,11 +8,14 @@ import Testing
 @testable import llm_ssh
 
 /// The throwaway SSH server that scripts/test.sh starts (Docker locally, the Mac's own sshd in CI).
+///
 /// Without it these tests skip.
 nonisolated enum TestServer {
   static let host = "127.0.0.1"
   private static let environment = ProcessInfo.processInfo.environment
+
   static var user: String { environment["TERN_TEST_SSH_USER"] ?? "tern" }
+
   /// The OS the server runs, as Tern names it ("Alpine" for the container, "macOS" in CI).
   static var osName: String { environment["TERN_TEST_SSH_OS"] ?? "Alpine" }
 
@@ -60,7 +63,9 @@ nonisolated enum TestServer {
 /// Collects values handed to a @Sendable closure.
 nonisolated private final class Box<Value: Sendable>: Sendable {
   private let stored = Mutex<[Value]>([])
+
   func append(_ value: Value) { stored.withLock { $0.append(value) } }
+
   var values: [Value] { stored.withLock { $0 } }
 }
 
@@ -81,7 +86,10 @@ struct SSHIntegrationTests {
     #expect(result.output.contains("hello"))
     #expect(
       result.exitStatus == 3,
-      "exit status \(String(describing: result.exitStatus)), output \(result.output.debugDescription)"
+      """
+      exit status \(String(describing: result.exitStatus)), output \
+      \(result.output.debugDescription)
+      """
     )
     #expect(!result.timedOut)
     for code in [0, 1, 42] {
@@ -104,7 +112,10 @@ struct SSHIntegrationTests {
       #expect(result.output.contains("early"), "output \(result.output.debugDescription)")
       #expect(
         result.exitStatus == 5,
-        "status \(String(describing: result.exitStatus)), timed out \(result.timedOut), output \(result.output.debugDescription)"
+        """
+        status \(String(describing: result.exitStatus)), timed out \(result.timedOut), output \
+        \(result.output.debugDescription)
+        """
       )
     }
   }
@@ -338,7 +349,8 @@ struct ConnectingTests {
   }
 
   /// The user taps Cancel while a server says nothing.
-  @Test(.timeLimit(.minutes(1))) func stopsWhenCancelled() async throws {
+  @Test(.timeLimit(.minutes(1)))
+  func stopsWhenCancelled() async throws {
     let silent = try await FakeServer(says: "")
     let attempt = Task { try await connect(to: silent) }
     // Any earlier, and the server might never hear of this client.
@@ -357,11 +369,12 @@ nonisolated private final class FakeServer: Sendable {
   private let listener: NWListener
   private let (spoke, speaking) = AsyncStream.makeStream(of: Void.self)
   private let (left, leaving) = AsyncStream.makeStream(of: Void.self)
+
   var port: UInt16 { listener.port?.rawValue ?? 0 }
 
   init(says greeting: String, thenCloses closes: Bool = false) async throws {
-    // Only on 127.0.0.1. A listener on every address can get a port that another program already has on
-    // 127.0.0.1, and then the client reaches that program.
+    // Only on 127.0.0.1. A listener on every address can get a port that another program already
+    // has on 127.0.0.1, and then the client reaches that program.
     let parameters = NWParameters.tcp
     parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
     listener = try NWListener(using: parameters)
@@ -377,11 +390,10 @@ nonisolated private final class FakeServer: Sendable {
         )
       }
       @Sendable func drain() {
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) {
-          data,
-          _,
-          isComplete,
-          error in
+        connection.receive(
+          minimumIncompleteLength: 1,
+          maximumLength: 65536
+        ) { data, _, isComplete, error in
           if data != nil { speaking.finish() }
           if isComplete || error != nil {
             leaving.finish()
@@ -402,6 +414,7 @@ nonisolated private final class FakeServer: Sendable {
   deinit { listener.cancel() }
 
   func waitUntilClientSpeaks() async { for await _ in spoke {} }
+
   func waitUntilClientLeaves() async { for await _ in left {} }
 }
 
@@ -430,7 +443,9 @@ struct HostTesterTests {
     )
   }
 
-  /// Imports the key that the server accepts. Returns its Keychain account.
+  /// Imports the key that the server accepts.
+  ///
+  /// Returns its Keychain account.
   private func addKey(to context: ModelContext) throws -> String {
     let stored = try KeyStore.importKey(try TestServer.parsedKey(), requireUserPresence: false)
     let identity = IdentityRecord(
@@ -535,7 +550,9 @@ struct HostTesterTests {
     #expect(prompts == 1)
   }
 
-  /// Testing again while the first test still asks about the host key. Only the second one counts.
+  /// Testing again while the first test still asks about the host key.
+  ///
+  /// Only the second one counts.
   @Test(.enabled(if: TestServer.isAvailable, "Run scripts/test.sh to start the test SSH server"))
   func aNewTestReplacesTheOneBefore() async throws {
     let context = try makeContext()

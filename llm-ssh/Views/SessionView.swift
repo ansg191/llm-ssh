@@ -1,12 +1,20 @@
+import Foundation
 import SwiftTerm
 import SwiftUI
+
+#if canImport(UIKit)
+  import UIKit
+#else
+  import AppKit
+#endif
 
 /// A live SSH session: terminal tabs, connection state, host key checks.
 struct SessionView: View {
   let host: HostRecord
   @Bindable var session: ShellSession
   let assistant: AssistantSession
-  @Environment(AppModel.self) private var model
+  @Environment(AppModel.self)
+  private var model
   @State private var showAssistant = false
   @State private var keyboardVisible = false
   /// The command bar's natural height, so the key bar can take exactly its place.
@@ -71,11 +79,14 @@ struct SessionView: View {
       }
       ToolbarItemGroup(placement: .primaryAction) {
         newTabButton
-        Button {
-          showAssistant = true
-        } label: {
-          Image(systemName: "sparkle")
-        }
+        Button(
+          action: {
+            showAssistant = true
+          },
+          label: {
+            Image(systemName: "sparkle")
+          }
+        )
         .accessibilityLabel("Ask Tern")
         sessionMenu
       }
@@ -90,12 +101,13 @@ struct SessionView: View {
       item: $session.hostKeyPrompt,
       onDismiss: {
         session.answerHostKeyPrompt(trust: false)
+      },
+      content: { prompt in
+        HostKeyPromptView(prompt: prompt) { trust in
+          session.answerHostKeyPrompt(trust: trust)
+        }
       }
-    ) { prompt in
-      HostKeyPromptView(prompt: prompt) { trust in
-        session.answerHostKeyPrompt(trust: trust)
-      }
-    }
+    )
     .sheet(isPresented: $showAssistant) {
       AssistantView(assistant: assistant)
     }
@@ -126,16 +138,18 @@ struct SessionView: View {
   }
 
   #if os(iOS)
-    /// The key bar and the command bar. Both stay mounted and are only shown or hidden: removing
-    /// one changed the terminal's height, which resized it on the server, and focusing a command
-    /// bar that wasn't mounted yet waited a frame. While the keyboard is up the two swap in a slot
-    /// of the same height, so switching between the shell and the command bar never resizes the terminal.
+    /// The key bar and the command bar.
+    ///
+    /// Both stay mounted and are only shown or hidden: removing one changed the terminal's height,
+    /// which resized it on the server, and focusing a command bar that wasn't mounted yet waited a
+    /// frame. While the keyboard is up the two swap in a slot of the same height, so switching
+    /// between the shell and the command bar never resizes the terminal.
     @ViewBuilder
     private var bottomBars: some View {
       let typingInShell = keyboardVisible && !askFocused
       let showKeyBar = !askFocused
       if session.phase == .connected, let tab = session.selectedTab {
-        TerminalKeyBar(tab: tab, onAsk: { askFocused = true })
+        TerminalKeyBar(tab: tab) { askFocused = true }
           .id(tab.id)
           .frame(minHeight: typingInShell ? dockHeight : nil)
           .background(Theme.bar)
@@ -143,11 +157,15 @@ struct SessionView: View {
       }
       // While typing in the shell the command bar steps aside; the ✦ key brings it back.
       dock
-        .onGeometryChange(for: CGFloat.self) {
-          $0.size.height
-        } action: { height in
-          if height > 0 { dockHeight = height }
-        }
+        .onGeometryChange(
+          for: CGFloat.self,
+          of: {
+            $0.size.height
+          },
+          action: { height in
+            if height > 0 { dockHeight = height }
+          }
+        )
         .collapsed(typingInShell)
     }
   #endif
@@ -165,46 +183,55 @@ struct SessionView: View {
   }
 
   private var newTabButton: some View {
-    Button {
-      session.newTab()
-    } label: {
-      Image(systemName: "plus")
-    }
+    Button(
+      action: {
+        session.newTab()
+      },
+      label: {
+        Image(systemName: "plus")
+      }
+    )
     .disabled(session.phase != .connected)
     .accessibilityLabel("New tab")
   }
 
   private var sessionMenu: some View {
-    Menu {
-      Section("Connection") {
-        if let kex = session.keyExchange {
-          Label(
-            "Key exchange: \(kex.displayName), \(kex.isPostQuantum ? "post-quantum" : "not post-quantum")",
-            systemImage: "lock"
-          )
+    Menu(
+      content: {
+        Section("Connection") {
+          if let kex = session.keyExchange {
+            Label(
+              """
+              Key exchange: \(kex.displayName), \
+              \(kex.isPostQuantum ? "post-quantum" : "not post-quantum")
+              """,
+              systemImage: "lock"
+            )
+          }
+          if let fingerprint = session.hostKeyFingerprint {
+            Label("Host key \(fingerprint)", systemImage: "checkmark.shield")
+          }
+          if let banner = session.serverBanner, !banner.isEmpty {
+            Label(banner, systemImage: "server.rack")
+          }
         }
-        if let fingerprint = session.hostKeyFingerprint {
-          Label("Host key \(fingerprint)", systemImage: "checkmark.shield")
+        if let tab = session.selectedTab, session.tabs.count > 1 {
+          Button("Close tab", systemImage: "xmark") { session.close(tab) }
         }
-        if let banner = session.serverBanner, !banner.isEmpty {
-          Label(banner, systemImage: "server.rack")
+        if session.isLive {
+          Button("Disconnect", systemImage: "bolt.horizontal.circle", role: .destructive) {
+            session.disconnect()
+          }
+        } else {
+          Button("Reconnect", systemImage: "arrow.clockwise") {
+            Task { await session.connect() }
+          }
         }
+      },
+      label: {
+        Image(systemName: "ellipsis.circle")
       }
-      if let tab = session.selectedTab, session.tabs.count > 1 {
-        Button("Close tab", systemImage: "xmark") { session.close(tab) }
-      }
-      if session.isLive {
-        Button("Disconnect", systemImage: "bolt.horizontal.circle", role: .destructive) {
-          session.disconnect()
-        }
-      } else {
-        Button("Reconnect", systemImage: "arrow.clockwise") {
-          Task { await session.connect() }
-        }
-      }
-    } label: {
-      Image(systemName: "ellipsis.circle")
-    }
+    )
     .accessibilityLabel("Session")
   }
 }
@@ -225,13 +252,17 @@ extension View {
 #if canImport(UIKit)
   struct TerminalSurface: UIViewRepresentable {
     let tab: ShellTab
+
     func makeUIView(context: Context) -> SwiftTerm.TerminalView { tab.terminalView }
+
     func updateUIView(_ view: SwiftTerm.TerminalView, context: Context) {}
   }
 #else
   struct TerminalSurface: NSViewRepresentable {
     let tab: ShellTab
+
     func makeNSView(context: Context) -> SwiftTerm.TerminalView { tab.terminalView }
+
     func updateNSView(_ view: SwiftTerm.TerminalView, context: Context) {}
   }
 #endif
@@ -272,15 +303,18 @@ private struct TabStrip: View {
         .foregroundStyle(selected ? Theme.text : Theme.textSecondary)
         .lineLimit(1)
         .frame(maxWidth: 140)
-      Button {
-        session.close(tab)
-      } label: {
-        Image(systemName: "xmark")
-          .font(.system(size: 10, weight: .bold))
-          .foregroundStyle(Theme.textMuted)
-          .frame(width: 20, height: 20)
-          .contentShape(Rectangle())
-      }
+      Button(
+        action: {
+          session.close(tab)
+        },
+        label: {
+          Image(systemName: "xmark")
+            .font(.system(size: 10, weight: .bold))
+            .foregroundStyle(Theme.textMuted)
+            .frame(width: 20, height: 20)
+            .contentShape(Rectangle())
+        }
+      )
       .buttonStyle(.plain)
       .accessibilityLabel("Close tab \(index + 1)")
     }
@@ -406,7 +440,10 @@ struct HostKeyPromptView: View {
         .font(.system(size: 22, weight: .bold))
         .foregroundStyle(Theme.text)
       Text(
-        "Tern hasn't connected to \(prompt.address) before. Make sure this fingerprint matches the server's before you trust it."
+        """
+        Tern hasn't connected to \(prompt.address) before. Make sure this fingerprint matches the \
+        server's before you trust it.
+        """
       )
       .font(.system(size: 14.5))
       .foregroundStyle(Theme.textSecondary)
@@ -424,12 +461,15 @@ struct HostKeyPromptView: View {
       .padding(14)
       .frame(maxWidth: .infinity, alignment: .leading)
       .card(radius: 12)
-      Text(
-        "To check, run this on the server:\n\(Text("ssh-keygen -lf /etc/ssh/ssh_host_\(Self.fileStem(prompt.key.keyType))_key.pub").font(.mono(12)).foregroundStyle(Theme.accent))"
+      let command = Text(
+        "ssh-keygen -lf /etc/ssh/ssh_host_\(Self.fileStem(prompt.key.keyType))_key.pub"
       )
-      .font(.system(size: 13))
-      .foregroundStyle(Theme.textMuted)
-      .textSelection(.enabled)
+      .font(.mono(12))
+      .foregroundStyle(Theme.accent)
+      Text("To check, run this on the server:\n\(command)")
+        .font(.system(size: 13))
+        .foregroundStyle(Theme.textMuted)
+        .textSelection(.enabled)
       Spacer()
       Button("Trust and connect") { onAnswer(true) }
         .buttonStyle(.tern(.primary, height: 50))
@@ -466,7 +506,10 @@ struct HostKeyChangedView: View {
           .font(.system(size: 22, weight: .bold))
           .foregroundStyle(Theme.text)
         Text(
-          "\(change.address) presented a different key than the one you trusted. Someone may be intercepting this connection. Tern didn't sign in or send anything."
+          """
+          \(change.address) presented a different key than the one you trusted. Someone may be \
+          intercepting this connection. Tern didn't sign in or send anything.
+          """
         )
         .font(.system(size: 14.5))
         .foregroundStyle(Theme.textSecondary)
@@ -474,7 +517,10 @@ struct HostKeyChangedView: View {
         fingerprint("Trusted key", change.stored, color: Theme.textMuted)
         fingerprint("Key presented now", change.presented, color: Theme.danger)
         Text(
-          "Only trust the new key if you know the server was reinstalled or its keys were rotated, and you've checked the new fingerprint on the server."
+          """
+          Only trust the new key if you know the server was reinstalled or its keys were rotated, \
+          and you've checked the new fingerprint on the server.
+          """
         )
         .font(.system(size: 13))
         .foregroundStyle(Theme.textMuted)
@@ -491,12 +537,14 @@ struct HostKeyChangedView: View {
     .confirmationDialog(
       "Replace the trusted key for \(change.hostName)?",
       isPresented: $confirmReplace,
-      titleVisibility: .visible
-    ) {
-      Button("Replace and connect", role: .destructive, action: onReplace)
-    } message: {
-      Text("The old key is forgotten and \(change.presented.fingerprint) is trusted from now on.")
-    }
+      titleVisibility: .visible,
+      actions: {
+        Button("Replace and connect", role: .destructive, action: onReplace)
+      },
+      message: {
+        Text("The old key is forgotten and \(change.presented.fingerprint) is trusted from now on.")
+      }
+    )
   }
 
   private func fingerprint(

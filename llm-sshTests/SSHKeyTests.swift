@@ -69,7 +69,8 @@ private func rsaBlob(bits: Int) -> Data {
 }
 
 extension SSHWriter {
-  /// Positive multi-precision integer: minimal big-endian, with a zero in front if the top bit is set.
+  /// Positive multi-precision integer: minimal big-endian, with a zero in front if the top bit is
+  /// set.
   fileprivate mutating func mpint(_ magnitude: Data) {
     var value = Data(magnitude.drop { $0 == 0 })
     if let first = value.first, first & 0x80 != 0 { value.insert(0, at: 0) }

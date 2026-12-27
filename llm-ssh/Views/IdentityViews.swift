@@ -1,3 +1,4 @@
+import Foundation
 import SwiftData
 import SwiftUI
 import UniformTypeIdentifiers
@@ -5,9 +6,12 @@ import UniformTypeIdentifiers
 struct IdentityDetailView: View {
   @Bindable var identity: IdentityRecord
 
-  @Environment(\.modelContext) private var context
-  @Environment(\.dismiss) private var dismiss
-  @Query(sort: \IdentityRecord.createdAt) private var identities: [IdentityRecord]
+  @Environment(\.modelContext)
+  private var context
+  @Environment(\.dismiss)
+  private var dismiss
+  @Query(sort: \IdentityRecord.createdAt)
+  private var identities: [IdentityRecord]
   @State private var confirmDelete = false
   @State private var copied = false
 
@@ -15,13 +19,19 @@ struct IdentityDetailView: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 10) {
         if let violation = identity.policyViolation {
-          Label {
-            Text(
-              "\(violation) Tern won't use this key. Delete it and create or import an allowed one."
-            )
-          } icon: {
-            Image(systemName: "exclamationmark.triangle.fill")
-          }
+          Label(
+            title: {
+              Text(
+                """
+                \(violation) Tern won't use this key. Delete it and create or import an allowed \
+                one.
+                """
+              )
+            },
+            icon: {
+              Image(systemName: "exclamationmark.triangle.fill")
+            }
+          )
           .font(.system(size: 13.5))
           .foregroundStyle(Theme.danger)
           .padding(12)
@@ -47,16 +57,19 @@ struct IdentityDetailView: View {
           .padding(14)
           .card(fill: Theme.bar)
         HStack(spacing: 10) {
-          Button {
-            Clipboard.copy(identity.publicKeyLine)
-            copied = true
-            Task {
-              try? await Task.sleep(for: .seconds(1.5))
-              copied = false
+          Button(
+            action: {
+              Clipboard.copy(identity.publicKeyLine)
+              copied = true
+              Task {
+                try? await Task.sleep(for: .seconds(1.5))
+                copied = false
+              }
+            },
+            label: {
+              Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
             }
-          } label: {
-            Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
-          }
+          )
           .buttonStyle(.tern(.primary))
           ShareLink(item: identity.publicKeyLine) {
             Label("Share", systemImage: "square.and.arrow.up")
@@ -108,14 +121,19 @@ struct IdentityDetailView: View {
     .confirmationDialog(
       "Delete \(identity.name)?",
       isPresented: $confirmDelete,
-      titleVisibility: .visible
-    ) {
-      Button("Delete key", role: .destructive, action: delete)
-    } message: {
-      Text(
-        "The private key is erased from this device and can't be recovered. Hosts that use it switch to the default key."
-      )
-    }
+      titleVisibility: .visible,
+      actions: {
+        Button("Delete key", role: .destructive, action: delete)
+      },
+      message: {
+        Text(
+          """
+          The private key is erased from this device and can't be recovered. Hosts that use it \
+          switch to the default key.
+          """
+        )
+      }
+    )
   }
 
   private var usedBy: String {
@@ -149,8 +167,10 @@ struct IdentityDetailView: View {
 }
 
 struct NewIdentityView: View {
-  @Environment(\.modelContext) private var context
-  @Environment(\.dismiss) private var dismiss
+  @Environment(\.modelContext)
+  private var context
+  @Environment(\.dismiss)
+  private var dismiss
   @Query private var identities: [IdentityRecord]
 
   @State private var spec: KeySpec
@@ -168,24 +188,30 @@ struct NewIdentityView: View {
   var body: some View {
     NavigationStack {
       Form {
-        Section {
-          Picker("Type", selection: $spec) {
-            ForEach(KeySpec.available) { spec in
-              Text(spec.displayName).tag(spec)
+        Section(
+          content: {
+            Picker("Type", selection: $spec) {
+              ForEach(KeySpec.available) { spec in
+                Text(spec.displayName).tag(spec)
+              }
+            }
+            LabeledTextField(label: "Name", text: $name)
+            Toggle("Require Face ID or passcode", isOn: $requirePresence)
+          },
+          footer: {
+            VStack(alignment: .leading, spacing: 6) {
+              Text(spec.note)
+              if !spec.requiresSecureEnclave {
+                Text(
+                  """
+                  The private key is kept in this device's Keychain and isn't synced to other \
+                  devices. Tern can't export it.
+                  """
+                )
+              }
             }
           }
-          LabeledTextField(label: "Name", text: $name)
-          Toggle("Require Face ID or passcode", isOn: $requirePresence)
-        } footer: {
-          VStack(alignment: .leading, spacing: 6) {
-            Text(spec.note)
-            if !spec.requiresSecureEnclave {
-              Text(
-                "The private key is kept in this device's Keychain and isn't synced to other devices. Tern can't export it."
-              )
-            }
-          }
-        }
+        )
         if isCreating {
           Section {
             HStack(spacing: 10) {
@@ -251,8 +277,10 @@ struct NewIdentityView: View {
 }
 
 struct ImportKeyView: View {
-  @Environment(\.modelContext) private var context
-  @Environment(\.dismiss) private var dismiss
+  @Environment(\.modelContext)
+  private var context
+  @Environment(\.dismiss)
+  private var dismiss
   @Query private var identities: [IdentityRecord]
 
   @State private var parsed: ParsedPrivateKey?
@@ -264,16 +292,22 @@ struct ImportKeyView: View {
   var body: some View {
     NavigationStack {
       Form {
-        Section {
-          Button("Choose key file…") { showPicker = true }
-          PasteButton(payloadType: String.self) { strings in
-            load(strings.first ?? "", sourceName: nil)
+        Section(
+          content: {
+            Button("Choose key file…") { showPicker = true }
+            PasteButton(payloadType: String.self) { strings in
+              load(strings.first ?? "", sourceName: nil)
+            }
+          },
+          footer: {
+            Text(
+              """
+              OpenSSH, PEM or PKCS#8 private keys without a passphrase. \(KeyPolicy.summary) On a \
+              Mac, press ⌘⇧. in the file picker to show the hidden ~/.ssh folder.
+              """
+            )
           }
-        } footer: {
-          Text(
-            "OpenSSH, PEM or PKCS#8 private keys without a passphrase. \(KeyPolicy.summary) On a Mac, press ⌘⇧. in the file picker to show the hidden ~/.ssh folder."
-          )
-        }
+        )
 
         if let errorMessage {
           Section {
@@ -363,7 +397,8 @@ struct ImportKeyView: View {
 }
 
 struct ProviderSettingsView: View {
-  @Environment(AppSettings.self) private var settings
+  @Environment(AppSettings.self)
+  private var settings
   @State private var keyDraft = ""
   @State private var replacing = false
   @State private var errorMessage: String?
@@ -383,107 +418,129 @@ struct ProviderSettingsView: View {
   var body: some View {
     @Bindable var settings = settings
     Form {
-      Section {
-        Picker("Provider", selection: $settings.provider) {
-          ForEach(LLMProvider.allCases) { provider in
-            Text(provider.displayName).tag(provider)
+      Section(
+        content: {
+          Picker("Provider", selection: $settings.provider) {
+            ForEach(LLMProvider.allCases) { provider in
+              Text(provider.displayName).tag(provider)
+            }
+          }
+          if settings.provider == .custom {
+            LabeledTextField(
+              label: "Endpoint",
+              text: $settings.customEndpoint,
+              prompt: "https://llm.example.com/v1"
+            )
+          }
+        },
+        footer: {
+          if settings.provider == .custom, let endpointProblem {
+            Text(endpointProblem).foregroundStyle(Theme.accent)
           }
         }
-        if settings.provider == .custom {
-          LabeledTextField(
-            label: "Endpoint",
-            text: $settings.customEndpoint,
-            prompt: "https://llm.example.com/v1"
-          )
-        }
-      } footer: {
-        if settings.provider == .custom, let endpointProblem {
-          Text(endpointProblem).foregroundStyle(Theme.accent)
-        }
-      }
+      )
 
-      Section {
-        ForEach(AIFeature.allCases) { feature in
-          LabeledContent {
-            Menu {
-              Picker(
-                feature.displayName,
-                selection: Binding(
-                  get: { settings.model(for: feature) },
-                  set: { settings.setModel($0, for: feature) }
-                )
-              ) {
-                ForEach(ClaudeModelChoice.allCases) { choice in
-                  VStack(alignment: .leading) {
-                    Text(choice.displayName)
-                    Text(choice.summary)
+      Section(
+        content: {
+          ForEach(AIFeature.allCases) { feature in
+            LabeledContent(
+              content: {
+                Menu(
+                  content: {
+                    Picker(
+                      feature.displayName,
+                      selection: Binding(
+                        get: { settings.model(for: feature) },
+                        set: { settings.setModel($0, for: feature) }
+                      )
+                    ) {
+                      ForEach(ClaudeModelChoice.allCases) { choice in
+                        VStack(alignment: .leading) {
+                          Text(choice.displayName)
+                          Text(choice.summary)
+                        }
+                        .tag(choice)
+                      }
+                    }
+                  },
+                  label: {
+                    HStack(spacing: 4) {
+                      Text(settings.model(for: feature).shortName)
+                      Image(systemName: "chevron.up.chevron.down").font(
+                        .system(size: 11, weight: .semibold)
+                      )
+                    }
+                    .foregroundStyle(Theme.accent)
+                    .fixedSize()
                   }
-                  .tag(choice)
+                )
+                .accessibilityIdentifier("model.\(feature.rawValue)")
+              },
+              label: {
+                VStack(alignment: .leading, spacing: 2) {
+                  Text(feature.displayName)
+                  Text(feature.detail)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.textMuted)
                 }
               }
-            } label: {
-              HStack(spacing: 4) {
-                Text(settings.model(for: feature).shortName)
-                Image(systemName: "chevron.up.chevron.down").font(
-                  .system(size: 11, weight: .semibold)
-                )
-              }
-              .foregroundStyle(Theme.accent)
-              .fixedSize()
-            }
-            .accessibilityIdentifier("model.\(feature.rawValue)")
-          } label: {
-            VStack(alignment: .leading, spacing: 2) {
-              Text(feature.displayName)
-              Text(feature.detail)
-                .font(.system(size: 12))
-                .foregroundStyle(Theme.textMuted)
-            }
+            )
           }
+        },
+        header: {
+          Text("Models")
+        },
+        footer: {
+          Text(
+            """
+            Opus 5.5: $4 / $20 per million tokens · Sonnet 5.5: $2 / $10 · Haiku 5.5: $0.10 / \
+            $0.50 · Fable 5.2: $8 / $40. You can also switch the assistant's model from its \
+            header. If Claude declines a request, the API retries it on a model it picks for that \
+            kind of request (Haiku has no fallback).
+            """
+          )
         }
-      } header: {
-        Text("Models")
-      } footer: {
-        Text(
-          "Opus 5.5: $4 / $20 per million tokens · Sonnet 5.5: $2 / $10 · Haiku 5.5: $0.10 / $0.50 · Fable 5.2: $8 / $40. You can also switch the assistant's model from its header. If Claude declines a request, the API retries it on a model it picks for that kind of request (Haiku has no fallback)."
-        )
-      }
+      )
 
-      Section {
-        if settings.hasAPIKey(for: settings.provider), !replacing {
-          LabeledContent("API key") {
-            Text("Saved in Keychain").foregroundStyle(Theme.success)
-          }
-          Button("Replace key") { replacing = true }
-          Button("Delete key", role: .destructive) {
-            run { try settings.deleteAPIKey(for: settings.provider) }
-          }
-        } else {
-          SecureField("API key", text: $keyDraft, prompt: Text(settings.provider.keyPlaceholder))
-            .plainTextInput()
-          Button("Save key") {
-            run {
-              try settings.saveAPIKey(
-                keyDraft.trimmingCharacters(in: .whitespacesAndNewlines),
-                for: settings.provider
-              )
-              keyDraft = ""
-              replacing = false
+      Section(
+        content: {
+          if settings.hasAPIKey(for: settings.provider), !replacing {
+            LabeledContent("API key") {
+              Text("Saved in Keychain").foregroundStyle(Theme.success)
+            }
+            Button("Replace key") { replacing = true }
+            Button("Delete key", role: .destructive) {
+              run { try settings.deleteAPIKey(for: settings.provider) }
+            }
+          } else {
+            SecureField("API key", text: $keyDraft, prompt: Text(settings.provider.keyPlaceholder))
+              .plainTextInput()
+            Button("Save key") {
+              run {
+                try settings.saveAPIKey(
+                  keyDraft.trimmingCharacters(in: .whitespacesAndNewlines),
+                  for: settings.provider
+                )
+                keyDraft = ""
+                replacing = false
+              }
+            }
+            .disabled(keyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            if replacing {
+              Button("Cancel") {
+                keyDraft = ""
+                replacing = false
+              }
             }
           }
-          .disabled(keyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-          if replacing {
-            Button("Cancel") {
-              keyDraft = ""
-              replacing = false
-            }
-          }
+        },
+        header: {
+          Text("API key")
+        },
+        footer: {
+          Text("Kept only in this device's Keychain, never synced.")
         }
-      } header: {
-        Text("API key")
-      } footer: {
-        Text("Kept only in this device's Keychain, never synced.")
-      }
+      )
 
       if let errorMessage {
         Section {
@@ -519,9 +576,7 @@ struct ProviderSettingsView: View {
 
 #Preview("Identity") {
   NavigationStack {
-    IdentityDetailView(
-      identity: try! PreviewContainer.shared.mainContext.fetch(FetchDescriptor<IdentityRecord>())[0]
-    )
+    IdentityDetailView(identity: PreviewContainer.identity)
   }
   .previewEnvironment()
 }

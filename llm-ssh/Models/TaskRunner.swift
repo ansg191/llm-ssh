@@ -5,16 +5,20 @@ import LocalAuthentication
 import Observation
 import SwiftData
 
-/// Runs one task: Claude picks the hosts, Tern connects to them, then an agent works through a
-/// live plan, running commands on several hosts at once. Each command is approved once for all
-/// its hosts, under the same rules as the assistant (read-only auto-run, the safety check, Face
-/// ID for sudo and deletes, no production hosts unless allowed).
+/// Runs one task: Claude picks the hosts, Tern connects to them, then an agent works through a live
+/// plan, running commands on several hosts at once.
+///
+/// Each command is approved once for all its hosts, under the same rules as the assistant
+/// (read-only auto-run, the safety check, Face ID for sudo and deletes, no production hosts unless
+/// allowed).
 @Observable
 final class TaskRunner {
   let id: UUID
+
   private(set) var snapshot: TaskSnapshot {
     didSet { record.store(snapshot) }
   }
+
   /// Every host the task could use, for the confirm step.
   private(set) var eligibleHosts: [TaskHost] = []
   /// The session being connected, so the task screen can show its host key prompt.
@@ -152,6 +156,7 @@ final class TaskRunner {
   }
 
   /// Claude picks the hosts and a title; the user checks them first when the setting says so.
+  ///
   /// False when the task can't go on.
   private func chooseHosts(using model: ClaudeLanguageModel) async throws -> Bool {
     let records =
@@ -163,7 +168,10 @@ final class TaskRunner {
         .failed(
           records.isEmpty
             ? "Add a host first, then describe the task."
-            : "All your hosts are marked production, and the agent isn't allowed on them. You can allow it in Keys → AI."
+            : """
+            All your hosts are marked production, and the agent isn't allowed on them. You can \
+            allow it in Keys → AI.
+            """
         )
       )
       return false
@@ -227,8 +235,9 @@ final class TaskRunner {
     }
   }
 
-  /// Connects or reconnects one of the task's hosts and records how it went. Nil when connected,
-  /// else the reason it isn't.
+  /// Connects or reconnects one of the task's hosts and records how it went.
+  ///
+  /// Nil when connected, else the reason it isn't.
   private func connect(_ name: String) async -> String? {
     let records = (try? context.fetch(FetchDescriptor<HostRecord>())) ?? []
     guard let record = records.first(where: { $0.name == name }) else {
@@ -382,7 +391,7 @@ final class TaskRunner {
     snapshot.commands.append(
       TaskCommand(
         id: commandID,
-        planItemID: snapshot.plan.last(where: { $0.status == .inProgress })?.id,
+        planItemID: snapshot.plan.last { $0.status == .inProgress }?.id,
         command: command,
         purpose: purpose,
         hosts: targets.map(\.name),
@@ -449,11 +458,14 @@ final class TaskRunner {
     }
 
     if !autoRun {
-      let approved = await withTaskCancellationHandler {
-        await withCheckedContinuation { decisions[commandID] = $0 }
-      } onCancel: {
-        Task { @MainActor in self.decide(commandID, run: false) }
-      }
+      let approved = await withTaskCancellationHandler(
+        operation: {
+          await withCheckedContinuation { decisions[commandID] = $0 }
+        },
+        onCancel: {
+          Task { @MainActor in self.decide(commandID, run: false) }
+        }
+      )
       guard approved, snapshot.isActive else {
         update { $0.state = .rejected }
         return checkReason.map { Prompt.runCommandRejectedAfterCheck.text($0) }
@@ -467,7 +479,7 @@ final class TaskRunner {
       let ok =
         (try? await LAContext().evaluatePolicy(
           .deviceOwnerAuthentication,
-          localizedReason: "Run \u{201C}\(command)\u{201D} on \(hostList)"
+          localizedReason: "Run “\(command)” on \(hostList)"
         )) ?? false
       guard ok else {
         update { $0.state = .failed("Not run: Face ID didn't confirm.") }

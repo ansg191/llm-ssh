@@ -1,9 +1,11 @@
+import Foundation
 import SwiftUI
 
 /// The AI assistant for a session, shown as a sheet over the live terminal.
 struct AssistantView: View {
   @Bindable var assistant: AssistantSession
-  @Environment(\.dismiss) private var dismiss
+  @Environment(\.dismiss)
+  private var dismiss
   @FocusState private var inputFocused: Bool
   @State private var detent: PresentationDetent = .large
 
@@ -55,11 +57,14 @@ struct AssistantView: View {
           }
         }
         ToolbarItem(placement: .cancellationAction) {
-          Button {
-            assistant.reset()
-          } label: {
-            Image(systemName: "square.and.pencil")
-          }
+          Button(
+            action: {
+              assistant.reset()
+            },
+            label: {
+              Image(systemName: "square.and.pencil")
+            }
+          )
           .disabled(assistant.items.isEmpty)
           .accessibilityLabel("New conversation")
         }
@@ -92,14 +97,20 @@ struct AssistantView: View {
         .foregroundStyle(Theme.text)
       if assistant.plannedModelName == nil {
         Text(
-          "Add an Anthropic API key in Keys → AI provider to use Claude, or turn on the on-device fallback."
+          """
+          Add an Anthropic API key in Keys → AI provider to use Claude, or turn on the on-device \
+          fallback.
+          """
         )
         .font(.system(size: 14))
         .foregroundStyle(Theme.textSecondary)
         .fixedSize(horizontal: false, vertical: true)
       } else {
         Text(
-          "Tern can read your terminal and run commands on this server. You approve every command that could change something."
+          """
+          Tern can read your terminal and run commands on this server. You approve every command \
+          that could change something.
+          """
         )
         .font(.system(size: 14))
         .foregroundStyle(Theme.textSecondary)
@@ -149,29 +160,37 @@ struct AssistantView: View {
         .card(radius: 12, stroke: inputFocused ? Theme.accent : Theme.border)
 
         if assistant.isResponding {
-          Button {
-            assistant.stop()
-          } label: {
-            Image(systemName: "stop.fill")
-              .font(.system(size: 15, weight: .semibold))
-              .foregroundStyle(Theme.text)
-              .frame(width: 44, height: 44)
-              .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.surfaceRaised)
-              )
-          }
+          Button(
+            action: {
+              assistant.stop()
+            },
+            label: {
+              Image(systemName: "stop.fill")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Theme.text)
+                .frame(width: 44, height: 44)
+                .background(
+                  RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.surfaceRaised)
+                )
+            }
+          )
           .buttonStyle(.plain)
           .accessibilityLabel("Stop")
         } else {
-          Button {
-            assistant.send()
-          } label: {
-            Image(systemName: "arrow.up")
-              .font(.system(size: 17, weight: .semibold))
-              .foregroundStyle(Theme.onAccent)
-              .frame(width: 44, height: 44)
-              .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.accent))
-          }
+          Button(
+            action: {
+              assistant.send()
+            },
+            label: {
+              Image(systemName: "arrow.up")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(Theme.onAccent)
+                .frame(width: 44, height: 44)
+                .background(
+                  RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.accent)
+                )
+            }
+          )
           .buttonStyle(.plain)
           .disabled(assistant.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
           .accessibilityLabel("Send")
@@ -232,7 +251,8 @@ struct AssistantItemRow: View {
   }
 }
 
-/// A model reply: inline markdown for prose, and fenced code blocks shown as-is in a monospaced box.
+/// A model reply: inline markdown for prose, and fenced code blocks shown as-is in a monospaced
+/// box.
 struct ReplyText: View {
   let text: String
 
@@ -268,7 +288,9 @@ struct ReplyText: View {
     case code(String)
   }
 
-  /// Splits on fence lines. An unclosed fence (mid-stream) runs to the end as code.
+  /// Splits on fence lines.
+  ///
+  /// An unclosed fence (mid-stream) runs to the end as code.
   static func blocks(_ text: String) -> [Block] {
     var blocks: [Block] = []
     var current: [Substring] = []

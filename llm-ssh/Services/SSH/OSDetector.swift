@@ -3,9 +3,13 @@ import Foundation
 /// Works out a server's OS and version from a small, read-only command's output.
 nonisolated enum OSDetector {
   /// Prints the kernel, /etc/os-release and the macOS or FreeBSD version, whichever exist.
+  ///
   /// Parses the same in sh, bash, zsh and fish.
   static let command =
-    "uname -sr; cat /etc/os-release 2>/dev/null; sw_vers -productVersion 2>/dev/null; freebsd-version 2>/dev/null; true"
+    """
+    uname -sr; cat /etc/os-release 2>/dev/null; sw_vers -productVersion 2>/dev/null; \
+    freebsd-version 2>/dev/null; true
+    """
 
   struct Result: Equatable {
     var family: OSFamily
@@ -58,7 +62,8 @@ nonisolated enum OSDetector {
     if let family {
       return Result(family: family, version: version)
     }
-    // Anything else is "Other", with its full name as the version so the label still says what it is.
+    // Anything else is "Other", with its full name as the version so the label still says what it
+    // is.
     let name =
       release["PRETTY_NAME"]
       ?? [release["NAME"], release["VERSION"] ?? release["VERSION_ID"]].compactMap { $0 }.joined(

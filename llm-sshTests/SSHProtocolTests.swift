@@ -105,7 +105,13 @@ struct OutputCaptureTests {
 struct OSDetectorTests {
   @Test(arguments: [
     (
-      "Linux 6.8.0-45-generic\nPRETTY_NAME=\"Ubuntu 24.04.1 LTS\"\nVERSION_ID=\"24.04\"\nID=ubuntu\nID_LIKE=debian",
+      """
+      Linux 6.8.0-45-generic
+      PRETTY_NAME="Ubuntu 24.04.1 LTS"
+      VERSION_ID="24.04"
+      ID=ubuntu
+      ID_LIKE=debian
+      """,
       OSFamily.ubuntu, "24.04"
     ),
     ("Linux 6.12.0\nVERSION_ID=\"13\"\nID=debian", .debian, "13"),
@@ -114,7 +120,13 @@ struct OSDetectorTests {
     ("Linux 6.6\nID=alpine\nVERSION_ID=3.22.1", .alpine, "3.22.1"),
     ("Linux 6.11-arch1\nNAME=\"Arch Linux\"\nID=arch\nBUILD_ID=rolling", .arch, ""),
     (
-      "Linux 6.4\nNAME=\"openSUSE Leap\"\nVERSION=\"15.6\"\nID=\"opensuse-leap\"\nPRETTY_NAME=\"openSUSE Leap 15.6\"",
+      """
+      Linux 6.4
+      NAME="openSUSE Leap"
+      VERSION="15.6"
+      ID="opensuse-leap"
+      PRETTY_NAME="openSUSE Leap 15.6"
+      """,
       .other, "openSUSE Leap 15.6"
     ),
     ("Darwin 24.1.0\n15.1", .macOS, "15.1"),
@@ -122,7 +134,7 @@ struct OSDetectorTests {
     ("FreeBSD 14.1-RELEASE", .freeBSD, "14.1"),
   ])
   func detects(output: String, family: OSFamily, version: String) {
-    #expect(OSDetector.parse(output) == .init(family: family, version: version))
+    #expect(OSDetector.parse(output) == OSDetector.Result(family: family, version: version))
   }
 
   @Test func unknownOutput() {

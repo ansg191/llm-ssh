@@ -1,12 +1,16 @@
+import Foundation
 import SwiftData
 import SwiftUI
 
 struct GroupDetailView: View {
   let group: HostGroupRecord
 
-  @Environment(AppModel.self) private var model
-  @Environment(\.modelContext) private var context
-  @Query(sort: \HostGroupRecord.name) private var groups: [HostGroupRecord]
+  @Environment(AppModel.self)
+  private var model
+  @Environment(\.modelContext)
+  private var context
+  @Query(sort: \HostGroupRecord.name)
+  private var groups: [HostGroupRecord]
   @State private var showEditor = false
 
   var body: some View {
@@ -25,17 +29,20 @@ struct GroupDetailView: View {
           HostListRow(host: host, groups: groups)
         }
 
-        Button {
-          model.hostEditor = .new(group: group)
-        } label: {
-          Label("Add host to \(group.name)", systemImage: "plus")
-            .font(.system(size: 15, weight: .medium))
-            .foregroundStyle(Theme.textMuted)
-            .frame(maxWidth: .infinity)
-            .padding(14)
-            .card(dashed: true)
-            .contentShape(Rectangle())
-        }
+        Button(
+          action: {
+            model.hostEditor = .new(group: group)
+          },
+          label: {
+            Label("Add host to \(group.name)", systemImage: "plus")
+              .font(.system(size: 15, weight: .medium))
+              .foregroundStyle(Theme.textMuted)
+              .frame(maxWidth: .infinity)
+              .padding(14)
+              .card(dashed: true)
+              .contentShape(Rectangle())
+          }
+        )
         .buttonStyle(.plain)
       }
       .padding(.horizontal, 20)
@@ -66,8 +73,10 @@ struct GroupEditorView: View {
   let group: HostGroupRecord?
   var onDelete: (() -> Void)?
 
-  @Environment(\.modelContext) private var context
-  @Environment(\.dismiss) private var dismiss
+  @Environment(\.modelContext)
+  private var context
+  @Environment(\.dismiss)
+  private var dismiss
   @Query private var groups: [HostGroupRecord]
 
   @State private var name: String
@@ -93,22 +102,28 @@ struct GroupEditorView: View {
   var body: some View {
     NavigationStack {
       Form {
-        Section {
-          LabeledTextField(label: "Name", text: $name, prompt: "staging")
-          Toggle("Production", isOn: $isProd)
-        } footer: {
-          if nameTaken {
-            Text("A group called \(trimmedName) already exists.").foregroundStyle(Theme.danger)
-          } else {
-            Text("Every host in a production group counts as a production host.")
+        Section(
+          content: {
+            LabeledTextField(label: "Name", text: $name, prompt: "staging")
+            Toggle("Production", isOn: $isProd)
+          },
+          footer: {
+            if nameTaken {
+              Text("A group called \(trimmedName) already exists.").foregroundStyle(Theme.danger)
+            } else {
+              Text("Every host in a production group counts as a production host.")
+            }
           }
-        }
+        )
         if group != nil {
-          Section {
-            Button("Delete group", role: .destructive) { confirmDelete = true }
-          } footer: {
-            Text("Its hosts stay in Tern, without a group.")
-          }
+          Section(
+            content: {
+              Button("Delete group", role: .destructive) { confirmDelete = true }
+            },
+            footer: {
+              Text("Its hosts stay in Tern, without a group.")
+            }
+          )
         }
       }
       .navigationTitle(group == nil ? "New group" : "Edit group")

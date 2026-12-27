@@ -3,22 +3,24 @@ import Foundation
 import LocalAuthentication
 import Security
 
-nonisolated enum KeychainError: LocalizedError {
-  case status(OSStatus)
-  case accessControl
+/// Minimal generic-password wrapper.
+///
+/// Items stay on this device (no iCloud Keychain sync).
+nonisolated enum Keychain {
+  enum Failure: LocalizedError {
+    case status(OSStatus)
+    case accessControl
 
-  var errorDescription: String? {
-    switch self {
-    case .status(let status):
-      (SecCopyErrorMessageString(status, nil) as String?) ?? "Keychain error \(status)."
-    case .accessControl:
-      "Couldn't set up Keychain access control."
+    var errorDescription: String? {
+      switch self {
+      case .status(let status):
+        (SecCopyErrorMessageString(status, nil) as String?) ?? "Keychain error \(status)."
+      case .accessControl:
+        "Couldn't set up Keychain access control."
+      }
     }
   }
-}
 
-/// Minimal generic-password wrapper. Items stay on this device (no iCloud Keychain sync).
-nonisolated enum Keychain {
   static func set(
     _ data: Data,
     service: String,
@@ -34,10 +36,12 @@ nonisolated enum Keychain {
       query[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
     }
     let status = SecItemAdd(query as CFDictionary, nil)
-    guard status == errSecSuccess else { throw KeychainError.status(status) }
+    guard status == errSecSuccess else { throw Failure.status(status) }
   }
 
-  /// Reads an item. Items protected by user presence will prompt for Face ID or the passcode.
+  /// Reads an item.
+  ///
+  /// Items protected by user presence will prompt for Face ID or the passcode.
   static func get(service: String, account: String, reason: String? = nil) throws -> Data? {
     var query = baseQuery(service: service, account: account)
     query[kSecReturnData as String] = true
@@ -52,14 +56,14 @@ nonisolated enum Keychain {
     switch status {
     case errSecSuccess: return result as? Data
     case errSecItemNotFound: return nil
-    default: throw KeychainError.status(status)
+    default: throw Failure.status(status)
     }
   }
 
   static func delete(service: String, account: String) throws {
     let status = SecItemDelete(baseQuery(service: service, account: account) as CFDictionary)
     guard status == errSecSuccess || status == errSecItemNotFound else {
-      throw KeychainError.status(status)
+      throw Failure.status(status)
     }
   }
 
@@ -73,7 +77,9 @@ nonisolated enum Keychain {
   }
 }
 
-/// Creates, imports and deletes SSH private keys. Only public keys leave this type.
+/// Creates, imports and deletes SSH private keys.
+///
+/// Only public keys leave this type.
 ///
 /// Private keys sit in the Keychain as generic passwords, on this device only:
 /// raw scalars for ECDSA, PKCS#1 DER for RSA, and for Secure Enclave keys the
@@ -169,7 +175,7 @@ nonisolated enum KeyStore {
         nil
       )
     else {
-      throw KeychainError.accessControl
+      throw Keychain.Failure.accessControl
     }
     return control
   }

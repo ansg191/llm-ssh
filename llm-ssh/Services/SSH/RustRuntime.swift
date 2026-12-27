@@ -4,16 +4,17 @@ import TernSSH
 
 /// Runs Rust futures on Swift's concurrency runtime.
 ///
-/// The Rust side has no threads of its own for this: a Swift task polls the future on the cooperative
-/// pool, sleeps while it waits, and polls again when Rust's waker says so.
+/// The Rust side has no threads of its own for this: a Swift task polls the future on the
+/// cooperative pool, sleeps while it waits, and polls again when Rust's waker says so.
 nonisolated enum RustRuntime {
   private static let started: Void = unsafe tern_runtime_install { task in
     guard let task = unsafe task else { return }
     startInBackground(unsafe RustTask(task))
   }
 
-  /// Rust starts background tasks of its own (each connection's session loop). They come here.
-  /// Call this before connecting; only the first call does anything.
+  /// Rust starts background tasks of its own (each connection's session loop).
+  ///
+  /// They come here. Call this before connecting; only the first call does anything.
   static func start() { started }
 
   private static func startInBackground(_ task: consuming RustTask) {
@@ -24,8 +25,9 @@ nonisolated enum RustRuntime {
     }
   }
 
-  /// Runs a task that ends with an object or an error. Throws `CancellationError`, and drops the
-  /// future, if this Swift task is cancelled first.
+  /// Runs a task that ends with an object or an error.
+  ///
+  /// Throws `CancellationError`, and drops the future, if this Swift task is cancelled first.
   @concurrent
   static func object(
     _ start: (
@@ -44,8 +46,9 @@ nonisolated enum RustRuntime {
 
 /// Memory at a fixed address, for Rust to write a result to.
 ///
-/// Deliberately not `Sendable`: the Swift task that makes one also polls the Rust task that writes to
-/// it, so it reads the result after the write, never during it. Nobody else has any business here.
+/// Deliberately not `Sendable`: the Swift task that makes one also polls the Rust task that writes
+/// to it, so it reads the result after the write, never during it. Nobody else has any business
+/// here.
 @safe nonisolated final class Slot<Value> {
   let pointer = UnsafeMutablePointer<Value>.allocate(capacity: 1)
 
@@ -56,14 +59,17 @@ nonisolated enum RustRuntime {
     unsafe pointer.deallocate()
   }
 
-  /// Unsafe, because the compiler can't check it: read this only once the task that writes it is done.
+  /// Unsafe, because the compiler can't check it: read this only once the task that writes it is
+  /// done.
   @unsafe var value: Value { withExtendedLifetime(self) { unsafe pointer.pointee } }
 }
 
-/// Owns a Rust future. It can't be copied, so it is freed exactly once, whichever way it goes.
+/// Owns a Rust future.
 ///
-/// `Sendable` because Rust only makes tasks from futures that are `Send`, and because every method is
-/// `consuming`: whoever polls it owns it, so no other thread can poll it at the same time.
+/// It can't be copied, so it is freed exactly once, whichever way it goes.
+///
+/// `Sendable` because Rust only makes tasks from futures that are `Send`, and because every method
+/// is `consuming`: whoever polls it owns it, so no other thread can poll it at the same time.
 @safe nonisolated struct RustTask: ~Copyable, Sendable {
   nonisolated(unsafe) private let raw: OpaquePointer
 
@@ -74,7 +80,8 @@ nonisolated enum RustRuntime {
 
   /// Polls to the end, even if this Swift task is cancelled.
   ///
-  /// Without `@concurrent` this would run on the caller's actor, which for UI code is the main thread.
+  /// Without `@concurrent` this would run on the caller's actor, which for UI code is the main
+  /// thread.
   @concurrent
   consuming func finish() async {
     let signal = WakeSignal()
@@ -82,25 +89,31 @@ nonisolated enum RustRuntime {
     while unsafe !tern_task_poll(raw) { await signal.wait() }
   }
 
-  /// Polls to the end, or until this Swift task is cancelled. False if it was cancelled first.
+  /// Polls to the end, or until this Swift task is cancelled.
+  ///
+  /// False if it was cancelled first.
   @concurrent
   consuming func finishUnlessCancelled() async -> Bool {
     let signal = WakeSignal()
     unsafe tern_task_set_waker(raw, signal.makeWaker())
-    return await withTaskCancellationHandler {
-      while !Task.isCancelled {
-        if unsafe tern_task_poll(raw) { return true }
-        await signal.wait()
+    return await withTaskCancellationHandler(
+      operation: {
+        while !Task.isCancelled {
+          if unsafe tern_task_poll(raw) { return true }
+          await signal.wait()
+        }
+        return false
+      },
+      onCancel: {
+        signal.wake()
       }
-      return false
-    } onCancel: {
-      signal.wake()
-    }
+    )
   }
 }
 
-/// The link between a Rust waker and the Swift task that polls. Any number of wakes between two
-/// polls count as one.
+/// The link between a Rust waker and the Swift task that polls.
+///
+/// Any number of wakes between two polls count as one.
 nonisolated final class WakeSignal: Sendable {
   @safe private enum State {
     case idle
@@ -124,7 +137,9 @@ nonisolated final class WakeSignal: Sendable {
     unsafe waiter?.resume()
   }
 
-  /// Waits for a wake since the last `wait()`. Only one task may wait.
+  /// Waits for a wake since the last `wait()`.
+  ///
+  /// Only one task may wait.
   func wait() async {
     if takeWake() {
       // Woken during the poll. Let others run first, or a busy future would keep this thread.
@@ -159,7 +174,7 @@ nonisolated final class WakeSignal: Sendable {
 
   private static let vtable = unsafe VTable(
     TernWakerVTable(
-      wake: { unsafe Unmanaged<WakeSignal>.fromOpaque($0!).takeUnretainedValue().wake() },
+      wake: { unsafe TernObject.borrowed($0, as: WakeSignal.self).wake() },
       release: { unsafe TernObject.release($0) }
     )
   )
@@ -168,29 +183,51 @@ nonisolated final class WakeSignal: Sendable {
 // MARK: - Objects
 
 extension TernObject {
-  /// Lends Rust an object until Rust calls `release`, which has to be in the table that goes with it.
+  /// Lends Rust an object until Rust calls `release`, which has to be in the table that goes with
+  /// it.
+  ///
   /// Rust's callbacks get the object from any thread, also from several at once, so it has to be
   /// `Sendable`. Don't make a `TernObject` any other way: this is where the compiler checks that.
   nonisolated init<Object: AnyObject & Sendable>(retaining object: Object) {
     unsafe self.init(ctx: Unmanaged.passRetained(object).toOpaque())
   }
 
+  /// The object behind a callback's `ctx`, without taking Rust's reference to it.
+  ///
+  /// Unsafe, because the compiler can't check it: `type` must be the class of the object that was
+  /// lent.
+  @unsafe nonisolated static func borrowed<Object: AnyObject>(
+    _ ctx: UnsafeMutableRawPointer?,
+    as type: Object.Type
+  ) -> Object {
+    unsafe Unmanaged<Object>.fromOpaque(lent(ctx)).takeUnretainedValue()
+  }
+
   /// Takes the object back, whatever its class.
   nonisolated static func release(_ ctx: UnsafeMutableRawPointer?) {
-    unsafe Unmanaged<AnyObject>.fromOpaque(ctx!).release()
+    unsafe Unmanaged<AnyObject>.fromOpaque(lent(ctx)).release()
+  }
+
+  /// Rust hands back the pointer that `init(retaining:)` gave it, so it's never nil.
+  nonisolated private static func lent(_ ctx: UnsafeMutableRawPointer?) -> UnsafeMutableRawPointer {
+    guard let ctx = unsafe ctx else { preconditionFailure("Rust lost the object it was lent") }
+    return unsafe ctx
   }
 }
 
-/// A table of C functions for Rust, at an address that stays valid and unchanged for good. Keep it in a
-/// `static let`: every new one stays in memory.
+/// A table of C functions for Rust, at an address that stays valid and unchanged for good.
 ///
-/// `Sendable` because nothing can change the table any more, and functions that capture nothing may be
-/// called from any thread.
+/// Keep it in a `static let`: every new one stays in memory.
+///
+/// `Sendable` because nothing can change the table any more, and functions that capture nothing may
+/// be called from any thread.
 @safe nonisolated struct VTable<Functions: BitwiseCopyable>: Sendable {
   nonisolated(unsafe) let pointer: UnsafePointer<Functions>
 
-  /// Unsafe, because the compiler can't check it: `functions` must hold nothing but C functions, and
-  /// none may be missing. Swift would let a nil through, but Rust calls them without a check.
+  /// Unsafe, because the compiler can't check it: `functions` must hold nothing but C functions,
+  /// and none may be missing.
+  ///
+  /// Swift would let a nil through, but Rust calls them without a check.
   @unsafe init(_ functions: Functions) {
     let memory = UnsafeMutablePointer<Functions>.allocate(capacity: 1)
     unsafe memory.initialize(to: functions)
@@ -200,7 +237,9 @@ extension TernObject {
 
 // MARK: - Values
 
-/// Why something failed in Rust. The callers turn it into `SSHClientError` or `KeyImportError`.
+/// Why something failed in Rust.
+///
+/// The callers turn it into `SSHClientError` or `KeyImportError`.
 nonisolated struct RustError: Error, Equatable {
   let code: TernErrorCode
   let detail: String
@@ -221,14 +260,18 @@ nonisolated struct RustError: Error, Equatable {
   }
 }
 
-/// Owns an error from Rust. It can't be copied, so it is freed exactly once.
+/// Owns an error from Rust.
+///
+/// It can't be copied, so it is freed exactly once.
 @safe nonisolated struct OwnedError: ~Copyable {
   private let raw: OpaquePointer
 
-  /// Takes over what Rust wrote to an `error` pointer. Nil if Rust didn't write one.
+  /// Takes over what Rust wrote to an `error` pointer.
   ///
-  /// Unsafe, because the compiler can't check it: `raw` must be a `TernError` that nobody else frees
-  /// or uses again. Call this once, right where Rust hands the error over.
+  /// Nil if Rust didn't write one.
+  ///
+  /// Unsafe, because the compiler can't check it: `raw` must be a `TernError` that nobody else
+  /// frees or uses again. Call this once, right where Rust hands the error over.
   @unsafe init?(owning raw: OpaquePointer?) {
     guard let raw = unsafe raw else { return nil }
     unsafe self.raw = raw
@@ -237,19 +280,22 @@ nonisolated struct RustError: Error, Equatable {
   deinit { unsafe tern_error_free(raw) }
 
   var code: TernErrorCode { unsafe tern_error_code(raw) }
+
   var detail: String { unsafe tern_error_detail(raw).string }
 }
 
-/// Owns a connection, a channel or a key from Rust. It can't be copied, so it is freed exactly once.
+/// Owns a connection, a channel or a key from Rust.
 ///
-/// `Sendable` because any thread may use these three, also several at once. The end of rust/src/ffi.rs
-/// has Rust's compiler check that.
+/// It can't be copied, so it is freed exactly once.
+///
+/// `Sendable` because any thread may use these three, also several at once. The end of
+/// rust/src/ffi.rs has Rust's compiler check that.
 @safe nonisolated struct RustHandle: ~Copyable, Sendable {
   nonisolated(unsafe) private let raw: OpaquePointer
   private let free: @convention(c) (OpaquePointer?) -> Void
 
-  /// Unsafe, because the compiler can't check it: `raw` must be something that nobody else frees, and
-  /// `free` the function for its type.
+  /// Unsafe, because the compiler can't check it: `raw` must be something that nobody else frees,
+  /// and `free` the function for its type.
   @unsafe init(owning raw: OpaquePointer, freedBy free: @convention(c) (OpaquePointer?) -> Void) {
     unsafe self.raw = raw
     unsafe self.free = free
@@ -272,12 +318,15 @@ extension TernSlice {
   nonisolated var copy: Data {
     unsafe data.map { unsafe Data(bytes: $0, count: Int(len)) } ?? Data()
   }
+
   nonisolated var string: String { unsafe String(decoding: copy, as: UTF8.self) }
 }
 
 extension TernBuffer {
-  /// Copies the bytes out, then wipes and frees Rust's. Call this once: `consuming` doesn't stop anyone
-  /// from copying a C struct first. `copy` must not keep the bytes it gets.
+  /// Copies the bytes out, then wipes and frees Rust's.
+  ///
+  /// Call this once: `consuming` doesn't stop anyone from copying a C struct first. `copy` must not
+  /// keep the bytes it gets.
   nonisolated consuming func take<Copy>(_ copy: (UnsafeBufferPointer<UInt8>) -> Copy) -> Copy {
     defer { unsafe tern_buffer_free(self) }
     return unsafe copy(UnsafeBufferPointer(start: data, count: Int(len)))

@@ -29,8 +29,9 @@ nonisolated enum CommandSafety {
 
   // MARK: Parsing
 
-  /// Splits on unquoted pipes into word lists. Nil when the command uses any shell feature
-  /// beyond plain words, quotes and pipes.
+  /// Splits on unquoted pipes into word lists.
+  ///
+  /// Nil when the command uses any shell feature beyond plain words, quotes and pipes.
   static func pipeline(_ command: String) -> [[String]]? {
     var segments: [[String]] = []
     var words: [String] = []
