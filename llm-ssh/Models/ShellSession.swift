@@ -212,7 +212,9 @@ final class ShellSession {
 
   let hostID: PersistentIdentifier
   private(set) var hostName: String
-  private(set) var phase: Phase = .idle
+  private(set) var phase: Phase = .idle {
+    didSet { onPhaseChange?() }
+  }
   private(set) var tabs: [ShellTab] = []
   var selectedTabID: UUID?
   private(set) var keyExchange: KeyExchange?
@@ -221,6 +223,8 @@ final class ShellSession {
   var hostKeyPrompt: HostKeyPrompt?
   var hostKeyChange: HostKeyChange?
 
+  /// Runs after every change of `phase`, also in the background, where views don't update.
+  @ObservationIgnored var onPhaseChange: (() -> Void)?
   @ObservationIgnored private var connection: SSHConnection?
   /// Bumped on every connect or disconnect, so stale callbacks do nothing.
   @ObservationIgnored private var generation = 0

@@ -2,6 +2,9 @@ import SwiftData
 import SwiftUI
 
 @main struct MyApp: App {
+  /// Covers all windows: active while any of them is.
+  @Environment(\.scenePhase)
+  private var scenePhase
   @State private var settings: AppSettings
   @State private var model: AppModel
   private let container: ModelContainer
@@ -39,5 +42,6 @@ import SwiftUI
         .environment(settings)
     }
     .modelContainer(container)
+    .onChange(of: scenePhase) { model.scenePhaseChanged(to: scenePhase) }
   }
 }
