@@ -220,9 +220,9 @@ final class ShellSession {
     case idle
     case connecting(String)
     case connected
-    /// Over for a reason of its own, such as a shell that exited.
+    /// Over for a reason of its own, such as a shell that exited, with that reason for the user.
     case disconnected(String)
-    /// The connection went away under a live session.
+    /// The connection went away under a live session, with the reason for the user.
     case lost(String)
     case failed(String)
   }
@@ -360,7 +360,8 @@ final class ShellSession {
   func reconnectIfLost() async {
     guard case .lost = phase,
       let host = context.model(for: hostID) as? HostRecord,
-      let identity = signInIdentity(for: host), !identity.requiresUserPresence
+      let identity = signInIdentity(for: host),
+      !identity.requiresUserPresence
     else { return }
     // Only the tabs that are there: a task's session has none.
     await connect(openTerminal: false)
