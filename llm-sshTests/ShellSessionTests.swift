@@ -1,5 +1,6 @@
 import Foundation
 import SwiftData
+import SwiftUI
 import Testing
 
 @testable import llm_ssh
@@ -46,7 +47,11 @@ struct ShellSessionTests {
   }
 
   /// Runs the test, then hangs up and forgets the key.
-  private func run(_ test: () async throws -> Void) async throws {
+  private func run(
+    _ session: ShellSession? = nil,
+    _ test: () async throws -> Void
+  ) async throws {
+    let session = session ?? self.session
     defer {
       session.disconnect()
       KeyStore.deleteKey(account: account)
@@ -69,7 +74,8 @@ struct ShellSessionTests {
   }
 
   /// Connects, saying yes to the host key if asked.
-  private func connect() async throws {
+  private func connect(_ session: ShellSession? = nil) async throws {
+    let session = session ?? self.session
     var isDone = false
     Task {
       await session.connect()
@@ -176,6 +182,42 @@ struct ShellSessionTests {
       type("echo back-$((3+4))\r", in: tab)
       try await waitForScreen(tab, toShow: "back-7")
       #expect(try context.fetchCount(FetchDescriptor<KnownHostRecord>()) == 1)
+    }
+  }
+
+  /// The app may only hold off suspension while it's away and a session is live.
+  @Test func holdsBackgroundTimeForALiveSession() async throws {
+    let system = FakeBackgroundTime()
+    let model = AppModel(
+      settings: AppSettings(),
+      context: context,
+      backgroundHold: system.makeHold()
+    )
+    let host = try #require(try context.fetch(FetchDescriptor<HostRecord>()).first)
+    let session = model.shellSession(for: host)
+    try await run(session) {
+      model.scenePhaseChanged(to: .inactive)
+      #expect(!system.isHeld)
+      model.scenePhaseChanged(to: .active)
+
+      try await connect(session)
+      #expect(!system.isHeld)
+      model.scenePhaseChanged(to: .inactive)
+      #expect(system.isHeld)
+      model.scenePhaseChanged(to: .background)
+      #expect(system.begun == 1)
+      model.scenePhaseChanged(to: .inactive)
+      model.scenePhaseChanged(to: .active)
+      #expect(!system.isHeld)
+
+      // The session ends while the app is away.
+      model.scenePhaseChanged(to: .background)
+      #expect(system.isHeld)
+      let tab = try #require(session.selectedTab)
+      type("exit\r", in: tab)
+      try await wait(for: "the end") { !session.isLive }
+      #expect(!system.isHeld)
+      #expect(system.begun == 2)
     }
   }
 

@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import SwiftData
+import SwiftUI
 
 enum AppTab: Hashable { case hosts, tasks, keys }
 
@@ -47,10 +48,17 @@ final class AppModel {
   /// The AI assistant per host, kept so a conversation survives closing the sheet.
   @ObservationIgnored private var assistants: [PersistentIdentifier: AssistantSession] = [:]
   @ObservationIgnored let context: ModelContext
+  @ObservationIgnored private let backgroundHold: BackgroundHold
+  @ObservationIgnored private var scenePhase = ScenePhase.active
 
-  init(settings: AppSettings, context: ModelContext) {
+  init(
+    settings: AppSettings,
+    context: ModelContext,
+    backgroundHold: BackgroundHold = BackgroundHold()
+  ) {
     self.settings = settings
     self.context = context
+    self.backgroundHold = backgroundHold
     TaskRecord.markInterrupted(in: context)
   }
 
@@ -71,6 +79,7 @@ final class AppModel {
   func shellSession(for host: HostRecord) -> ShellSession {
     if let existing = sessions[host.persistentModelID] { return existing }
     let session = ShellSession(host: host, context: context)
+    session.onPhaseChange = { [weak self] in self?.updateBackgroundHold() }
     sessions[host.persistentModelID] = session
     return session
   }
@@ -94,11 +103,25 @@ final class AppModel {
     return session.tabs.count
   }
 
-  /// The app is back in the foreground: sockets may have died while iOS had it suspended.
-  func sceneBecameActive() {
+  /// The app came to the foreground or left it.
+  func scenePhaseChanged(to phase: ScenePhase) {
+    scenePhase = phase
+    if phase != .background { backgroundHold.renew() }
+    updateBackgroundHold()
+    guard phase == .active else { return }
+    // Sockets may have died while iOS had the app suspended.
     for session in sessions.values {
       Task { await session.checkAlive() }
     }
+  }
+
+  /// Holds off suspension while a session is live and the app isn't active.
+  ///
+  /// That starts at `.inactive`, before the app is in the background: Apple says to ask early.
+  private func updateBackgroundHold() {
+    backgroundHold.update(
+      isWanted: scenePhase != .active && sessions.values.contains(where: \.isLive)
+    )
   }
 
   func popRoute() {
