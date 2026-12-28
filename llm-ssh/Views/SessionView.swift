@@ -132,7 +132,7 @@ struct SessionView: View {
       Text("◌ connecting…").foregroundStyle(Theme.textMuted)
     case .idle:
       Text("○ not connected").foregroundStyle(Theme.textMuted)
-    case .disconnected, .failed:
+    case .disconnected, .lost, .failed:
       Text("● disconnected").foregroundStyle(Theme.danger)
     }
   }
@@ -388,7 +388,7 @@ struct ConnectionOverlay: View {
               .buttonStyle(.tern(.primary, height: 44))
           }
         }
-      case .disconnected(let reason):
+      case .disconnected(let reason), .lost(let reason):
         VStack {
           Spacer()
           HStack(spacing: 12) {

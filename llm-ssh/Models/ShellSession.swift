@@ -21,6 +21,8 @@ final class ShellTab: Identifiable {
   @ObservationIgnored let terminalView: SwiftTerm.TerminalView
   @ObservationIgnored fileprivate var shell: SSHChannel?
   /// Feeds the shell's output to the view, and ends after the last of it.
+  ///
+  /// Nil until the first shell.
   @ObservationIgnored fileprivate var reader: Task<Void, Never>?
   @ObservationIgnored fileprivate weak var session: ShellSession?
 
@@ -44,6 +46,7 @@ final class ShellTab: Identifiable {
   ///
   /// `onExit` runs after its last output, unless the connection went away.
   fileprivate func attach(_ shell: SSHChannel, onExit: @escaping (Int?) -> Void) {
+    if reader != nil { startOver() }
     self.shell = shell
     isRunning = true
     // One chunk at a time: the server only sends more once this much is on screen, so Ctrl-C
@@ -66,6 +69,17 @@ final class ShellTab: Identifiable {
   fileprivate func detach() {
     shell = nil
     isRunning = false
+  }
+
+  /// Shows where a new shell starts, below the output of the one before.
+  private func startOver() {
+    // A program that was cut off had no chance to clean up. Leave its full screen, or the new
+    // shell would start in there, and stop reporting touches, focus and pastes to it.
+    if terminalView.getTerminal().isCurrentBufferAlternate {
+      terminalView.feed(text: "\u{1B}[?1049l")
+    }
+    terminalView.feed(text: "\u{1B}[?1000;1004;2004l\u{1B}[!p")
+    note("new shell")
   }
 
   func receive(_ bytes: [UInt8]) {
@@ -206,7 +220,10 @@ final class ShellSession {
     case idle
     case connecting(String)
     case connected
+    /// Over for a reason of its own, such as a shell that exited, with that reason for the user.
     case disconnected(String)
+    /// The connection went away under a live session, with the reason for the user.
+    case lost(String)
     case failed(String)
   }
 
@@ -269,7 +286,7 @@ final class ShellSession {
       guard !host.user.isEmpty else {
         throw SSHClientError.connectFailed("Add a user name for \(host.name) in the host settings.")
       }
-      guard let identity = host.identity ?? defaultIdentity() else {
+      guard let identity = signInIdentity(for: host) else {
         throw SSHClientError.connectFailed(
           "No key to sign in with. Create or import a key in Keys, or pick one for this host."
         )
@@ -336,6 +353,20 @@ final class ShellSession {
     }
   }
 
+  /// Connects again if the connection was lost, unless that would ask for Face ID or a passcode.
+  ///
+  /// A prompt that nobody asked for would be a surprise, so that's left to the Reconnect button. A
+  /// failed attempt isn't a lost connection, so calling this again doesn't repeat it.
+  func reconnectIfLost() async {
+    guard case .lost = phase,
+      let host = context.model(for: hostID) as? HostRecord,
+      let identity = signInIdentity(for: host),
+      !identity.requiresUserPresence
+    else { return }
+    // Only the tabs that are there: a task's session has none.
+    await connect(openTerminal: false)
+  }
+
   func disconnect() {
     generation += 1
     connection?.close()
@@ -345,8 +376,8 @@ final class ShellSession {
     phase = .idle
   }
 
-  /// Marks the session disconnected when its connection ends, and checks on the connection when the
-  /// phone gets its network back.
+  /// Marks the session lost when its connection ends, and checks on the connection when the phone
+  /// gets its network back.
   private func watch(_ connection: SSHConnection, attempt: Int) {
     connection.onNetworkRestored { [weak self] in
       Task { @MainActor in await self?.checkAlive() }
@@ -363,7 +394,7 @@ final class ShellSession {
 
   /// Called when the app returns to the foreground: iOS may have killed the socket meanwhile.
   ///
-  /// Proves the link with a round trip; a dead one is closed and marked disconnected right away.
+  /// Proves the link with a round trip; a dead one is closed and marked lost right away.
   /// False when it was dead.
   @discardableResult
   func checkAlive() async -> Bool {
@@ -378,7 +409,7 @@ final class ShellSession {
   /// Whether the SSH connection's socket is still open.
   var connectionIsActive: Bool { connection?.isActive ?? false }
 
-  /// Marks a connection whose socket died as disconnected, so connect() can start over.
+  /// Marks a connection whose socket died as lost, so connect() can start over.
   func dropIfDead() {
     guard phase == .connected, !connectionIsActive else { return }
     connectionClosed(error: nil, attempt: generation)
@@ -581,7 +612,7 @@ final class ShellSession {
       tab.detach()
       tab.note("disconnected")
     }
-    phase = .disconnected(reason)
+    phase = .lost(reason)
   }
 
   // MARK: Host keys
@@ -645,7 +676,9 @@ final class ShellSession {
     return (try? context.fetch(descriptor)) ?? []
   }
 
-  private func defaultIdentity() -> IdentityRecord? {
+  /// The host's own key, else the default one.
+  private func signInIdentity(for host: HostRecord) -> IdentityRecord? {
+    if let identity = host.identity { return identity }
     let identities = (try? context.fetch(FetchDescriptor<IdentityRecord>())) ?? []
     return identities.first { $0.isDefault && $0.isAllowed }
   }
