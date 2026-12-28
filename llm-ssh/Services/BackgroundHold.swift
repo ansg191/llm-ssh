@@ -2,10 +2,10 @@
   import UIKit
 #endif
 
-/// Asks iOS to let Tern run on for a while after it leaves the screen, as long as a session is live.
+/// Asks iOS to let Tern run on for a while after it leaves the screen, while a session is live.
 ///
-/// A suspended app can lose its sockets, and its shells with them. iOS gives about 30 seconds, which
-/// covers a short switch to another app.
+/// A suspended app can lose its sockets, and its shells with them. iOS gives about 30 seconds,
+/// which covers a short switch to another app.
 final class BackgroundHold {
   /// Asks for the time, and returns what gives it back, or nil if there is none to have.
   ///
@@ -23,7 +23,9 @@ final class BackgroundHold {
 
   var isHeld: Bool { end != nil }
 
-  /// The app is on its way back to the foreground, or was never gone: iOS gives new time after that.
+  /// Allows a new hold after the time ran out.
+  ///
+  /// Call it when the app is on its way back to the foreground: iOS gives new time after that.
   func renew() {
     isUsedUp = false
   }
