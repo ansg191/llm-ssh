@@ -86,6 +86,7 @@
         "ENABLE_USER_SELECTED_FILES": "readonly",
         "GENERATE_INFOPLIST_FILE": "YES",
         "INFOPLIST_KEY_CFBundleDisplayName": "Tern",
+        "INFOPLIST_KEY_ITSAppUsesNonExemptEncryption": "NO",
         "INFOPLIST_KEY_LSApplicationCategoryType": "public.app-category.developer-tools",
         "INFOPLIST_KEY_NSFaceIDUsageDescription": "Tern uses Face ID to unlock your SSH keys and to approve risky commands.",
         "INFOPLIST_KEY_NSLocalNetworkUsageDescription": "Tern connects to SSH servers on your local network.",
