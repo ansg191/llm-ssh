@@ -253,15 +253,21 @@ final class AssistantSession {
     let terminal = shell.recentTerminalText(lines: onDevice ? 40 : 256)
     let session = LanguageModelSession(
       model: model,
-      instructions: Prompt.commandBarInstructions.text(host.name, host.address, host.os)
+      instructions: String(
+        prompt: Prompts.commandBarInstructionsV1,
+        host.name,
+        host.address,
+        host.os
+      )
     )
     var prompt = ""
     if let terminal, !terminal.isEmpty {
-      prompt += Prompt.commandBarTerminalContext.text(
+      prompt += String(
+        prompt: Prompts.commandBarTerminalContextV1,
         settings.redactSecrets ? SecretRedactor.redact(terminal) : terminal
       )
     }
-    prompt += Prompt.commandBarRequest.text(description)
+    prompt += String(prompt: Prompts.commandBarRequestV1, description)
     return try await session.respond(to: prompt, generating: GeneratedCommand.self).content.command
   }
 
@@ -411,11 +417,14 @@ final class AssistantSession {
   }
 
   private static func instructions(for host: AssistantHost) -> String {
-    Prompt.assistantInstructions.text(
+    String(
+      prompt: Prompts.assistantInstructionsV1,
       host.name,
       host.address,
       host.os,
-      (host.isProd ? Prompt.assistantProdNote : Prompt.assistantNotProdNote).text()
+      String(
+        localized: host.isProd ? .Prompts.assistantProdNoteV1 : .Prompts.assistantNotProdNoteV1
+      )
     )
   }
 
@@ -430,13 +439,13 @@ final class AssistantSession {
     let count = min(max(requested, 10), cap)
     closeReply()
     guard let shell, let text = shell.recentTerminalText(lines: count) else {
-      return Prompt.readTerminalNoTerminal.text()
+      return String(localized: .Prompts.readTerminalNoTerminalV1)
     }
     let lines =
       text.isEmpty ? 0 : text.split(separator: "\n", omittingEmptySubsequences: false).count
     items.append(.readTerminal(UUID(), lines: lines))
     let body = settings.redactSecrets ? SecretRedactor.redact(text) : text
-    return Prompt.readTerminalResult.text(String(lines), body)
+    return String(prompt: Prompts.readTerminalResultV1, String(lines), body)
   }
 
   /// Asks the safety-check model about a command, with the conversation as context.
@@ -474,7 +483,7 @@ final class AssistantSession {
   fileprivate func runCommand(_ raw: String, purpose: String, timeoutSeconds: Int?) async -> String
   {
     let command = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !command.isEmpty else { return Prompt.runCommandNoCommand.text() }
+    guard !command.isEmpty else { return String(localized: .Prompts.runCommandNoCommandV1) }
     let timeLimit = AIBackend.timeLimit(timeoutSeconds)
     closeReply()
     var autoRun = settings.autoRunReadOnly && CommandSafety.isReadOnly(command)
@@ -496,11 +505,11 @@ final class AssistantSession {
       proposal.state = .blocked(
         "Not run: Tern doesn't run commands on production hosts. You can allow it in Keys → AI."
       )
-      return Prompt.runCommandProdBlocked.text()
+      return String(localized: .Prompts.runCommandProdBlockedV1)
     }
     guard let shell, shell.phase == .connected else {
       proposal.state = .blocked("Not run: the session isn't connected.")
-      return Prompt.runCommandNotConnected.text()
+      return String(localized: .Prompts.runCommandNotConnectedV1)
     }
 
     // The fixed rules didn't recognize it: ask the safety-check model, which judges the command
@@ -535,12 +544,12 @@ final class AssistantSession {
       switch decision {
       case .reject:
         proposal.state = .rejected
-        return checkReason.map { Prompt.runCommandRejectedAfterCheck.text($0) }
-          ?? Prompt.runCommandRejected.text()
+        return checkReason.map { String(prompt: Prompts.runCommandRejectedAfterCheckV1, $0) }
+          ?? String(localized: .Prompts.runCommandRejectedV1)
       case .typeInTerminal:
         shell.typeInTerminal(command)
         proposal.state = .typedInTerminal
-        return Prompt.runCommandTypedInTerminal.text()
+        return String(localized: .Prompts.runCommandTypedInTerminalV1)
       case .run:
         break
       }
@@ -555,7 +564,7 @@ final class AssistantSession {
         )) ?? false
       guard ok else {
         proposal.state = .failed("Not run: Face ID didn't confirm.")
-        return Prompt.runCommandFaceIDDeclined.text()
+        return String(localized: .Prompts.runCommandFaceIDDeclinedV1)
       }
     }
 
@@ -569,7 +578,7 @@ final class AssistantSession {
     } catch {
       let message = error.localizedDescription
       proposal.state = .failed(message)
-      return Prompt.runCommandCouldNotRun.text(message)
+      return String(prompt: Prompts.runCommandCouldNotRunV1, message)
     }
   }
 }
@@ -614,7 +623,7 @@ nonisolated final class AssistantBridge: Sendable {
   }
 
   @MainActor func readTerminal(lines: Int) -> String {
-    assistant?.readTerminal(lines: lines) ?? Prompt.assistantClosed.text()
+    assistant?.readTerminal(lines: lines) ?? String(localized: .Prompts.assistantClosedV1)
   }
 
   @MainActor func runCommand(
@@ -622,7 +631,7 @@ nonisolated final class AssistantBridge: Sendable {
     purpose: String,
     timeoutSeconds: Int?
   ) async -> String {
-    guard let assistant else { return Prompt.assistantClosed.text() }
+    guard let assistant else { return String(localized: .Prompts.assistantClosedV1) }
     return await assistant.runCommand(command, purpose: purpose, timeoutSeconds: timeoutSeconds)
   }
 }
@@ -635,25 +644,25 @@ nonisolated struct SafetyVerdict {
     case deny
   }
 
-  @Guide(description: Prompt.guideSafetyVerdictVerdict.text())
+  @Guide(description: String(localized: .Prompts.guideSafetyVerdictVerdictV2))
   var verdict: Verdict
-  @Guide(description: Prompt.guideSafetyVerdictReason.text())
+  @Guide(description: String(localized: .Prompts.guideSafetyVerdictReasonV2))
   var reason: String
 }
 
 @Generable
 nonisolated struct GeneratedCommand {
-  @Guide(description: Prompt.guideGeneratedCommandCommand.text())
+  @Guide(description: String(localized: .Prompts.guideGeneratedCommandCommandV1))
   var command: String
 }
 
 nonisolated struct ReadTerminalTool: Tool {
   let name = "read_terminal"
-  let description = Prompt.toolReadTerminalDescription.text()
+  let description = String(localized: .Prompts.toolReadTerminalDescriptionV1)
 
   @Generable
   nonisolated struct Arguments {
-    @Guide(description: Prompt.guideReadTerminalLines.text())
+    @Guide(description: String(localized: .Prompts.guideReadTerminalLinesV1))
     var lines: Int
   }
 
@@ -666,15 +675,15 @@ nonisolated struct ReadTerminalTool: Tool {
 
 nonisolated struct RunCommandTool: Tool {
   let name = "run_command"
-  let description = Prompt.toolRunCommandDescription.text()
+  let description = String(localized: .Prompts.toolRunCommandDescriptionV1)
 
   @Generable
   nonisolated struct Arguments {
-    @Guide(description: Prompt.guideRunCommandCommand.text())
+    @Guide(description: String(localized: .Prompts.guideRunCommandCommandV1))
     var command: String
-    @Guide(description: Prompt.guideRunCommandPurpose.text())
+    @Guide(description: String(localized: .Prompts.guideRunCommandPurposeV1))
     var purpose: String
-    @Guide(description: Prompt.guideRunCommandTimeoutSeconds.text())
+    @Guide(description: String(localized: .Prompts.guideRunCommandTimeoutSecondsV1))
     var timeoutSeconds: Int?
   }
 
