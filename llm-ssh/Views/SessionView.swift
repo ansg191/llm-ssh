@@ -401,7 +401,7 @@ struct ConnectionOverlay: View {
               Text(reason)
                 .font(.system(size: 12.5))
                 .foregroundStyle(Theme.textMuted)
-                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
             Button("Reconnect") { Task { await session.connect() } }
