@@ -1,5 +1,6 @@
 import Foundation
 import SwiftData
+import SwiftTerm
 import SwiftUI
 import Testing
 
@@ -168,10 +169,7 @@ struct ShellSessionTests {
       // The shell's parent is this connection's sshd.
       type("kill -9 $PPID\r", in: tab)
       try await wait(for: "the loss") { !session.isLive }
-      guard case .disconnected = session.phase else {
-        Issue.record("\(session.phase)")
-        return
-      }
+      #expect(isLost(session))
       #expect(!tab.isRunning)
       #expect(tab.recentText(lines: 200).contains("[disconnected]"))
       #expect(await !session.checkAlive())
@@ -218,6 +216,137 @@ struct ShellSessionTests {
       try await wait(for: "the end") { !session.isLive }
       #expect(!system.isHeld)
       #expect(system.begun == 2)
+    }
+  }
+
+  /// The app's model and its session with the host.
+  private func modelAndSession() throws -> (AppModel, ShellSession) {
+    let model = AppModel(
+      settings: AppSettings(),
+      context: context,
+      backgroundHold: FakeBackgroundTime().makeHold()
+    )
+    let host = try #require(try context.fetch(FetchDescriptor<HostRecord>()).first)
+    return (model, model.shellSession(for: host))
+  }
+
+  private func isLost(_ session: ShellSession) -> Bool {
+    if case .lost = session.phase { true } else { false }
+  }
+
+  /// Drops the connection while the app is in the background, and waits until Tern has noticed.
+  private func lose(_ session: ShellSession, of model: AppModel) async throws {
+    model.scenePhaseChanged(to: .background)
+    // The shell's parent is this connection's sshd.
+    type("kill -9 $PPID\r", in: try #require(session.selectedTab))
+    try await wait(for: "the loss") { !session.isLive }
+    #expect(isLost(session))
+  }
+
+  /// Brings the app back, and gives a reconnect that mustn't happen the time to show.
+  private func returnExpectingNoReconnect(to session: ShellSession, of model: AppModel) async throws
+  {
+    let phase = session.phase
+    model.scenePhaseChanged(to: .active)
+    try await Task.sleep(for: .milliseconds(500))
+    #expect(session.phase == phase)
+  }
+
+  @Test func reconnectsOnReturnAfterALoss() async throws {
+    let (model, session) = try modelAndSession()
+    try await run(session) {
+      try await connect(session)
+      let tab = try #require(session.selectedTab)
+      type("echo before-$((1+1))\r", in: tab)
+      try await waitForScreen(tab, toShow: "before-2")
+      // Something has the whole screen, as vim would.
+      type("printf '\\033[?1049h'\r", in: tab)
+      try await wait(for: "the full screen") {
+        tab.terminalView.getTerminal().isCurrentBufferAlternate
+      }
+      try await lose(session, of: model)
+
+      model.scenePhaseChanged(to: .active)
+      try await wait(for: "the new connection") { session.phase == .connected }
+      #expect(session.tabs.map(\.id) == [tab.id])
+      type("echo after-$((2+2))\r", in: tab)
+      try await waitForScreen(tab, toShow: "after-4")
+      let lines = tab.recentText(lines: 200).components(separatedBy: "\n")
+      let old = try #require(lines.firstIndex { $0.hasPrefix("before-2") })
+      let mark = try #require(lines.firstIndex { $0.hasPrefix("[new shell]") })
+      let new = try #require(lines.firstIndex { $0.hasPrefix("after-4") })
+      #expect(old < mark && mark < new)
+    }
+  }
+
+  /// A dead connection can look alive until the app is back and asks the server.
+  @Test func reconnectsWhenTheLossShowsOnlyOnReturn() async throws {
+    let (model, session) = try modelAndSession()
+    try await run(session) {
+      try await connect(session)
+      let tab = try #require(session.selectedTab)
+      model.scenePhaseChanged(to: .background)
+      // This connection's sshd stops answering, and goes away for good later.
+      type("(sleep 20; kill -9 $PPID) & kill -STOP $PPID\r", in: tab)
+      try await Task.sleep(for: .seconds(1))
+      #expect(session.phase == .connected)
+
+      model.scenePhaseChanged(to: .active)
+      try await wait(for: "the loss", limit: .seconds(15)) { session.phase != .connected }
+      try await wait(for: "the new connection") { session.phase == .connected }
+      type("echo back-$((3+4))\r", in: tab)
+      try await waitForScreen(tab, toShow: "back-7")
+    }
+  }
+
+  /// Opening Tern mustn't bring up Face ID by itself.
+  @Test func leavesReconnectingToTheUserWhenTheKeyNeedsThem() async throws {
+    let (model, session) = try modelAndSession()
+    try await run(session) {
+      try await connect(session)
+      // The host has no key of its own, so this is about the default one.
+      let identity = try #require(try context.fetch(FetchDescriptor<IdentityRecord>()).first)
+      identity.requiresUserPresence = true
+      try await lose(session, of: model)
+      try await returnExpectingNoReconnect(to: session, of: model)
+      // The banner's button still works.
+      try await connect(session)
+    }
+  }
+
+  @Test func staysClosedOnReturnAfterItEnded() async throws {
+    let (model, session) = try modelAndSession()
+    try await run(session) {
+      try await connect(session)
+      model.scenePhaseChanged(to: .background)
+      type("exit 0\r", in: try #require(session.selectedTab))
+      try await wait(for: "the end") { !session.isLive }
+      #expect(session.phase == .disconnected("The shell exited with status 0."))
+      try await returnExpectingNoReconnect(to: session, of: model)
+
+      try await connect(session)
+      session.disconnect()
+      model.scenePhaseChanged(to: .background)
+      try await returnExpectingNoReconnect(to: session, of: model)
+    }
+  }
+
+  @Test func triesOnlyOnceOnReturn() async throws {
+    let (model, session) = try modelAndSession()
+    try await run(session) {
+      try await connect(session)
+      try await lose(session, of: model)
+      let host = try #require(try context.fetch(FetchDescriptor<HostRecord>()).first)
+      let user = host.user
+      host.user = ""
+      model.scenePhaseChanged(to: .active)
+      try await wait(for: "the failure") {
+        if case .failed = session.phase { true } else { false }
+      }
+      // It would work now, but it isn't tried again.
+      host.user = user
+      model.scenePhaseChanged(to: .background)
+      try await returnExpectingNoReconnect(to: session, of: model)
     }
   }
 

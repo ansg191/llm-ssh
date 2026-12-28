@@ -111,7 +111,12 @@ final class AppModel {
     guard phase == .active else { return }
     // Sockets may have died while iOS had the app suspended.
     for session in sessions.values {
-      Task { await session.checkAlive() }
+      Task {
+        await session.checkAlive()
+        // That can take a while. If the user has left again, the next return takes care of it.
+        guard scenePhase == .active else { return }
+        await session.reconnectIfLost()
+      }
     }
   }
 

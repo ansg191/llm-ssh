@@ -271,7 +271,7 @@ final class TaskRunner {
     let reason: String? =
       switch shell.phase {
       case .connected: nil
-      case .failed(let message), .disconnected(let message): message
+      case .failed(let message), .disconnected(let message), .lost(let message): message
       default: "Couldn't connect."
       }
     setStatus(of: [name], to: reason.map { Task.isCancelled ? .pending : .failed($0) } ?? .ready)
