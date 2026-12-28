@@ -7,6 +7,10 @@
 #
 # Signs with the Apple ID signed in to Xcode (Settings > Accounts). The build number defaults to
 # the UTC time, so every upload gets a new one; the version (1.0) comes from MARKETING_VERSION.
+#
+# Export compliance: the app sets ITSAppUsesNonExemptEncryption=NO in project.xcproj so TestFlight
+# uploads skip the encryption questionnaire. This holds only while Tern uses standard encryption
+# and is not distributed in France (which requires a French encryption declaration first).
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
