@@ -110,13 +110,17 @@ final class TaskRunner {
           UpdatePlanTool(bridge: bridge), RunTaskCommandTool(bridge: bridge),
           ConnectTool(bridge: bridge),
         ],
-        instructions: Prompt.tasksInstructions.text(
+        instructions: String(
+          prompt: Prompts.tasksInstructionsV1,
           snapshot.hosts.map(\.promptLine).joined(separator: "\n"),
           eligibleHosts.filter { host in !snapshot.hosts.contains { $0.name == host.name } }
-            .map(\.promptLine).joined(separator: "\n").nonEmpty ?? Prompt.connectNone.text()
+            .map(\.promptLine).joined(separator: "\n").nonEmpty
+            ?? String(localized: .Prompts.connectNoneV1)
         )
       )
-      let response = try await session.respond(to: Prompt.tasksRequest.text(snapshot.prompt))
+      let response = try await session.respond(
+        to: String(prompt: Prompts.tasksRequestV1, snapshot.prompt)
+      )
       guard snapshot.isActive else { return }
       snapshot.summary = response.content.trimmingCharacters(in: .whitespacesAndNewlines)
       finish(.finished)
@@ -180,10 +184,11 @@ final class TaskRunner {
 
     let session = LanguageModelSession(
       model: model,
-      instructions: Prompt.tasksSetupInstructions.text()
+      instructions: String(localized: .Prompts.tasksSetupInstructionsV1)
     )
     let setup = try await session.respond(
-      to: Prompt.tasksSetupRequest.text(
+      to: String(
+        prompt: Prompts.tasksSetupRequestV1,
         eligibleHosts.map(\.promptLine).joined(separator: "\n"),
         snapshot.prompt
       ),
@@ -292,12 +297,14 @@ final class TaskRunner {
         .map { remaining.remove(at: $0) }
       return TaskPlanItem(id: existing?.id ?? UUID(), title: title, status: step.status.planStatus)
     }
-    return Prompt.updatePlanResult.text()
+    return String(localized: .Prompts.updatePlanResultV1)
   }
 
   fileprivate func connectTool(_ requested: [String]) async -> String {
     await waitIfPaused()
-    guard snapshot.isActive, !Task.isCancelled else { return Prompt.runCommandRejected.text() }
+    guard snapshot.isActive, !Task.isCancelled else {
+      return String(localized: .Prompts.runCommandRejectedV1)
+    }
     let names = requested.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
     var lines: [String] = []
     var unknown: [String] = []
@@ -307,22 +314,22 @@ final class TaskRunner {
       }) {
         let reason = await connect(host.name)
         lines.append(
-          reason.map { Prompt.connectFailed.text(host.name, $0) }
-            ?? Prompt.connectConnected.text(host.name)
+          reason.map { String(prompt: Prompts.connectFailedV1, host.name, $0) }
+            ?? String(prompt: Prompts.connectConnectedV1, host.name)
         )
       } else if let host = eligibleHosts.first(where: {
         $0.name.caseInsensitiveCompare(name) == .orderedSame
       }) {
         // A host outside the task: the user checks hosts themselves when the setting says so.
         guard !settings.confirmTaskHosts else {
-          lines.append(Prompt.connectNeedsUser.text(host.name))
+          lines.append(String(prompt: Prompts.connectNeedsUserV1, host.name))
           continue
         }
         snapshot.hosts.append(host)
         let reason = await connect(host.name)
         lines.append(
-          reason.map { Prompt.connectFailed.text(host.name, $0) }
-            ?? Prompt.connectConnected.text(host.name)
+          reason.map { String(prompt: Prompts.connectFailedV1, host.name, $0) }
+            ?? String(prompt: Prompts.connectConnectedV1, host.name)
         )
       } else {
         unknown.append(name)
@@ -330,7 +337,8 @@ final class TaskRunner {
     }
     if !unknown.isEmpty {
       lines.append(
-        Prompt.connectUnknown.text(
+        String(
+          prompt: Prompts.connectUnknownV1,
           unknown.joined(separator: ", "),
           eligibleHosts.map(\.name).joined(separator: ", ")
         )
@@ -346,9 +354,11 @@ final class TaskRunner {
     timeoutSeconds: Int?
   ) async -> String {
     await waitIfPaused()
-    guard snapshot.isActive, !Task.isCancelled else { return Prompt.runCommandRejected.text() }
+    guard snapshot.isActive, !Task.isCancelled else {
+      return String(localized: .Prompts.runCommandRejectedV1)
+    }
     let command = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !command.isEmpty else { return Prompt.runCommandNoCommand.text() }
+    guard !command.isEmpty else { return String(localized: .Prompts.runCommandNoCommandV1) }
     let timeLimit = AIBackend.timeLimit(timeoutSeconds)
 
     // Which hosts: the ones asked for, else all of the task's hosts.
@@ -361,7 +371,8 @@ final class TaskRunner {
         !snapshot.hosts.contains { $0.name.caseInsensitiveCompare(name) == .orderedSame }
       }
       guard unknown.isEmpty else {
-        return Prompt.runTaskCommandUnknownHosts.text(
+        return String(
+          prompt: Prompts.runTaskCommandUnknownHostsV1,
           unknown.joined(separator: ", "),
           snapshot.hosts.map(\.name).joined(separator: ", ")
         )
@@ -380,7 +391,7 @@ final class TaskRunner {
     targets = targets.compactMap { target in snapshot.hosts.first { $0.name == target.name } }
     let unreachable = targets.filter { !$0.isReady }
     targets = targets.filter(\.isReady)
-    guard !targets.isEmpty else { return Prompt.runTaskCommandNoHosts.text() }
+    guard !targets.isEmpty else { return String(localized: .Prompts.runTaskCommandNoHostsV1) }
 
     var autoRun = settings.autoRunReadOnly && CommandSafety.isReadOnly(command)
     let biometrics = settings.biometricsForSudo && CommandSafety.needsBiometrics(command)
@@ -414,7 +425,10 @@ final class TaskRunner {
           "Not run: Tern doesn't run commands on production hosts. You can allow it in Keys → AI."
         )
       }
-      return Prompt.runTaskCommandProdBlocked.text(prodTargets.map(\.name).joined(separator: ", "))
+      return String(
+        prompt: Prompts.runTaskCommandProdBlockedV1,
+        prodTargets.map(\.name).joined(separator: ", ")
+      )
     }
 
     var checkReason: String?
@@ -438,7 +452,7 @@ final class TaskRunner {
           command: command
         )
       )
-      guard snapshot.isActive else { return Prompt.runCommandRejected.text() }
+      guard snapshot.isActive else { return String(localized: .Prompts.runCommandRejectedV1) }
       if let verdict {
         let name = settings.model(for: .safetyCheck).shortName
         switch verdict.verdict {
@@ -468,8 +482,8 @@ final class TaskRunner {
       )
       guard approved, snapshot.isActive else {
         update { $0.state = .rejected }
-        return checkReason.map { Prompt.runCommandRejectedAfterCheck.text($0) }
-          ?? Prompt.runCommandRejected.text()
+        return checkReason.map { String(prompt: Prompts.runCommandRejectedAfterCheckV1, $0) }
+          ?? String(localized: .Prompts.runCommandRejectedV1)
       }
       update { $0.approval = .user }
     }
@@ -483,7 +497,7 @@ final class TaskRunner {
         )) ?? false
       guard ok else {
         update { $0.state = .failed("Not run: Face ID didn't confirm.") }
-        return Prompt.runCommandFaceIDDeclined.text()
+        return String(localized: .Prompts.runCommandFaceIDDeclinedV1)
       }
     }
 
@@ -509,7 +523,7 @@ final class TaskRunner {
             {
               // The channel ended without a status because the connection went away.
               result.error = "The connection dropped while it ran."
-              report = Prompt.runTaskCommandConnectionLost.text("no exit status")
+              report = String(prompt: Prompts.runTaskCommandConnectionLostV1, "no exit status")
             } else {
               report = AIBackend.report(
                 exec,
@@ -523,14 +537,14 @@ final class TaskRunner {
             result.error = message
             if shell.phase != .connected || !shell.connectionIsActive {
               result.error = "The connection dropped: \(message)"
-              report = Prompt.runTaskCommandConnectionLost.text(message)
+              report = String(prompt: Prompts.runTaskCommandConnectionLostV1, message)
             } else {
-              report = Prompt.runCommandCouldNotRun.text(message)
+              report = String(prompt: Prompts.runCommandCouldNotRunV1, message)
             }
           }
         } else {
           result.error = "Not connected."
-          report = Prompt.runTaskCommandNotConnected.text("no session")
+          report = String(prompt: Prompts.runTaskCommandNotConnectedV1, "no session")
         }
         update { command in
           if let index = command.results.firstIndex(where: { $0.host == target.name }) {
@@ -540,7 +554,7 @@ final class TaskRunner {
         let alive =
           shells[target.name].map { $0.phase == .connected && $0.connectionIsActive } ?? false
         setStatus(of: [target.name], to: alive ? .ready : .failed("The connection dropped."))
-        return Prompt.runTaskCommandHostResult.text(target.name, report)
+        return String(prompt: Prompts.runTaskCommandHostResultV1, target.name, report)
       }
     }
     var reports: [String] = []
@@ -549,9 +563,10 @@ final class TaskRunner {
       let reason: String =
         if case .failed(let message) = host.status { message } else { "not connected" }
       reports.append(
-        Prompt.runTaskCommandHostResult.text(
+        String(
+          prompt: Prompts.runTaskCommandHostResultV1,
           host.name,
-          Prompt.runTaskCommandNotConnected.text(reason)
+          String(prompt: Prompts.runTaskCommandNotConnectedV1, reason)
         )
       )
     }
@@ -578,11 +593,11 @@ nonisolated final class TaskBridge: Sendable {
   }
 
   @MainActor func updatePlan(_ steps: [UpdatePlanTool.Step]) async -> String {
-    await runner?.updatePlan(steps) ?? Prompt.runCommandRejected.text()
+    await runner?.updatePlan(steps) ?? String(localized: .Prompts.runCommandRejectedV1)
   }
 
   @MainActor func connect(_ hosts: [String]) async -> String {
-    await runner?.connectTool(hosts) ?? Prompt.runCommandRejected.text()
+    await runner?.connectTool(hosts) ?? String(localized: .Prompts.runCommandRejectedV1)
   }
 
   @MainActor func runCommand(
@@ -596,21 +611,21 @@ nonisolated final class TaskBridge: Sendable {
       purpose: purpose,
       hosts: hosts,
       timeoutSeconds: timeoutSeconds
-    ) ?? Prompt.runCommandRejected.text()
+    ) ?? String(localized: .Prompts.runCommandRejectedV1)
   }
 }
 
 @Generable
 nonisolated struct TaskSetup {
-  @Guide(description: Prompt.guideTaskSetupTitle.text())
+  @Guide(description: String(localized: .Prompts.guideTaskSetupTitleV1))
   var title: String
-  @Guide(description: Prompt.guideTaskSetupHosts.text())
+  @Guide(description: String(localized: .Prompts.guideTaskSetupHostsV1))
   var hosts: [String]
 }
 
 nonisolated struct UpdatePlanTool: Tool {
   let name = "update_plan"
-  let description = Prompt.toolUpdatePlanDescription.text()
+  let description = String(localized: .Prompts.toolUpdatePlanDescriptionV1)
 
   @Generable
   nonisolated enum Status {
@@ -631,15 +646,15 @@ nonisolated struct UpdatePlanTool: Tool {
 
   @Generable
   nonisolated struct Step {
-    @Guide(description: Prompt.guidePlanStepTitle.text())
+    @Guide(description: String(localized: .Prompts.guidePlanStepTitleV1))
     var title: String
-    @Guide(description: Prompt.guidePlanStepStatus.text())
+    @Guide(description: String(localized: .Prompts.guidePlanStepStatusV1))
     var status: Status
   }
 
   @Generable
   nonisolated struct Arguments {
-    @Guide(description: Prompt.guideUpdatePlanSteps.text())
+    @Guide(description: String(localized: .Prompts.guideUpdatePlanStepsV1))
     var steps: [Step]
   }
 
@@ -652,11 +667,11 @@ nonisolated struct UpdatePlanTool: Tool {
 
 nonisolated struct ConnectTool: Tool {
   let name = "connect"
-  let description = Prompt.toolConnectDescription.text()
+  let description = String(localized: .Prompts.toolConnectDescriptionV1)
 
   @Generable
   nonisolated struct Arguments {
-    @Guide(description: Prompt.guideConnectHosts.text())
+    @Guide(description: String(localized: .Prompts.guideConnectHostsV1))
     var hosts: [String]
   }
 
@@ -669,17 +684,17 @@ nonisolated struct ConnectTool: Tool {
 
 nonisolated struct RunTaskCommandTool: Tool {
   let name = "run_command"
-  let description = Prompt.toolRunTaskCommandDescription.text()
+  let description = String(localized: .Prompts.toolRunTaskCommandDescriptionV1)
 
   @Generable
   nonisolated struct Arguments {
-    @Guide(description: Prompt.guideRunCommandCommand.text())
+    @Guide(description: String(localized: .Prompts.guideRunCommandCommandV1))
     var command: String
-    @Guide(description: Prompt.guideRunCommandPurpose.text())
+    @Guide(description: String(localized: .Prompts.guideRunCommandPurposeV1))
     var purpose: String
-    @Guide(description: Prompt.guideRunTaskCommandHosts.text())
+    @Guide(description: String(localized: .Prompts.guideRunTaskCommandHostsV1))
     var hosts: [String]?
-    @Guide(description: Prompt.guideRunCommandTimeoutSeconds.text())
+    @Guide(description: String(localized: .Prompts.guideRunCommandTimeoutSecondsV1))
     var timeoutSeconds: Int?
   }
 

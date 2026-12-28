@@ -132,20 +132,23 @@ enum AIBackend {
       let omitted = output.count - limit
       let head = limit / 6
       output =
-        String(output.prefix(head)) + Prompt.runCommandOutputOmitted.text(String(omitted))
+        String(output.prefix(head))
+        + String(prompt: Prompts.runCommandOutputOmittedV1, String(omitted))
         + String(output.suffix(limit - head))
     }
     let status: String
     if result.timedOut {
-      status = Prompt.runCommandTimedOut.text(String(timeLimit))
+      status = String(prompt: Prompts.runCommandTimedOutV1, String(timeLimit))
     } else if let code = result.exitStatus {
-      status = Prompt.runCommandExitStatus.text(String(code))
+      status = String(prompt: Prompts.runCommandExitStatusV1, String(code))
     } else {
-      status = Prompt.runCommandNoExitStatus.text()
+      status = String(localized: .Prompts.runCommandNoExitStatusV1)
     }
     let body =
-      output.isEmpty ? Prompt.runCommandNoOutput.text() : Prompt.runCommandOutput.text(output)
-    return Prompt.runCommandResult.text(status, body)
+      output.isEmpty
+      ? String(localized: .Prompts.runCommandNoOutputV1)
+      : String(prompt: Prompts.runCommandOutputV1, output)
+    return String(prompt: Prompts.runCommandResultV1, status, body)
   }
 }
 
@@ -178,10 +181,14 @@ final class SafetyChecker {
 
   /// Nil when no Claude provider is set up or the check fails, so the user decides.
   func verdict(for request: Request) async -> SafetyVerdict? {
-    let none = Prompt.safetyCheckNone.text()
-    let prompt = Prompt.safetyCheckRequest.text(
+    let none = String(localized: .Prompts.safetyCheckNoneV1)
+    let prompt = String(
+      prompt: Prompts.safetyCheckRequestV2,
       request.os,
-      (request.isProd ? Prompt.safetyCheckProdNote : Prompt.safetyCheckNotProdNote).text(),
+      String(
+        localized: request.isProd
+          ? .Prompts.safetyCheckProdNoteV1 : .Prompts.safetyCheckNotProdNoteV1
+      ),
       request.userMessages.suffix(8).map { "- " + String($0.prefix(1_000)) }.joined(separator: "\n")
         .nonEmpty ?? none,
       request.earlierCommands.suffix(10).map { "- " + $0 }.joined(separator: "\n").nonEmpty ?? none,
@@ -194,7 +201,7 @@ final class SafetyChecker {
     guard let model = try? AIBackend.claudeModel(choice, settings: settings) else { return nil }
     let session = LanguageModelSession(
       model: model,
-      instructions: Prompt.safetyCheckInstructions.text()
+      instructions: String(localized: .Prompts.safetyCheckInstructionsV2)
     )
     do {
       let verdict = try await session.respond(to: prompt, generating: SafetyVerdict.self).content
