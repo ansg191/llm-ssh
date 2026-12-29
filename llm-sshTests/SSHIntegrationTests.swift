@@ -256,6 +256,7 @@ struct SSHIntegrationTests {
     reading: while let event = await shell.read() {
       switch event {
       case .output(let bytes): output += bytes
+      case .screen, .cursorRow, .program: Issue.record("Only tmux says that: \(event)")
       case .closed(let exitStatus, let connectionLost):
         status = exitStatus
         #expect(!connectionLost)

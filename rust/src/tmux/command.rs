@@ -1,0 +1,409 @@
+//! The command lines that talk to tmux on a server, and what they print.
+//!
+//! Every command line parses the same in sh, bash, zsh and fish, whichever is the user's login
+//! shell. That takes scripts without `\\` and `\'`, the two escapes that fish knows in between
+//! single quotes.
+
+use crate::error;
+
+use super::{Program, Search, Server, Size};
+
+/// Comes on a line of its own before anything from tmux, followed by `attached` or `created`.
+///
+/// Whatever comes before it is from the user's shell startup files.
+pub const MARKER: &str = "__TERN_TMUX__";
+
+/// The option of a session that changes with every sign of life from Tern.
+pub const SIGN_OF_LIFE: &str = "@tern_alive";
+
+/// Looks for tmux without starting it. `$1` is a path to look at as well.
+///
+/// The PATH of a command over SSH is often shorter than the one in a terminal, so usual places
+/// come after it: Homebrew, MacPorts, pkgsrc, Nix, and what people build themselves.
+///
+/// The empty line, here and in the other scripts, ends one that the shell's startup files may have
+/// left open.
+const FIND: &str = r##"
+echo
+report() { echo "TERN_TMUX_$1=$2"; echo "TERN_TMUX_$1_VERSION=$("$2" -V 2>/dev/null)"; }
+t=$(command -v tmux 2>/dev/null)
+case $t in /*) ;; *) t= ;; esac
+for d in /usr/bin /usr/local/bin /opt/homebrew/bin /opt/local/bin \
+/home/linuxbrew/.linuxbrew/bin /usr/pkg/bin /run/current-system/sw/bin \
+"$HOME/.nix-profile/bin" "$HOME/.local/bin" "$HOME/bin"; do
+  [ -n "$t" ] && break
+  [ -f "$d/tmux" ] && [ -x "$d/tmux" ] && t=$d/tmux
+done
+[ -n "$t" ] && report FOUND "$t"
+c=$1
+case $c in "~/"*) c=$HOME/${c#"~/"} ;; esac
+[ -n "$c" ] && [ -f "$c" ] && [ -x "$c" ] && report CUSTOM "$c"
+echo TERN_TMUX_DONE=1
+"##;
+
+/// Attaches to the session `$3` in control mode, or makes it if it isn't there.
+///
+/// `$4` and `$5` are its size, `$6` runs in it, `$7` is the check interval in seconds, and `$8` the
+/// style of its windows.
+///
+/// A phone can vanish while output is on its way, and sshd may take hours to notice. Up to tmux 3.7
+/// the program can then hang until somebody reads that output, and it still does when sshd is gone.
+/// Killing tmux's client is the only thing that helps, and does the session no harm. So a loop next
+/// to the client does that when the signs of life stop, and so does whoever attaches next. The loop
+/// goes by its own parent, since tmux 3.7 doesn't list a client that is stuck on its way out, and
+/// the client's process ID may belong to something else once it's gone.
+///
+/// Up to tmux 3.6 the server crashes, and takes all sessions with it, if a session starts or ends,
+/// or a client goes away, just when a client in control mode connects. So an old client has to be
+/// gone before the new one starts, and clients start and sessions end one after the other.
+///
+/// The style is what tmux answers programs that ask for the terminal's colors. It isn't drawn.
+/// Without the limit on messages, tmux would keep a log of everything that was typed, passwords
+/// included.
+///
+/// The session gets its size only once it's there: before that, a fixed size as a setting for all
+/// windows crashes tmux 3.3 to 3.5. With a fixed size, attaching doesn't shrink it.
+const START: &str = r##"
+unset TMUX TMUX_PANE
+start=created
+if "$1" -L "$2" has-session -t "=$3" 2>/dev/null; then
+  start=attached
+  for p in $("$1" -L "$2" list-clients -t "=$3" \
+    -F "#{?client_control_mode,#{client_pid},}" 2>/dev/null); do
+    kill -9 "$p" 2>/dev/null
+  done
+  n=0
+  while [ $n -lt 40 ] && "$1" -L "$2" list-clients -t "=$3" \
+    -F "#{?client_control_mode,old,}" 2>/dev/null | grep -q old; do
+    n=$((n+1))
+    sleep 0.05 2>/dev/null || sleep 1
+  done
+fi
+(
+  me=$(exec sh -c "echo \$PPID")
+  last=none
+  while sleep "$7"; do
+    if [ -r "/proc/$me/stat" ]; then
+      p=$(cat "/proc/$me/stat")
+      p=${p##*) }
+      p=${p#* }
+      p=${p%% *}
+    else
+      p=$(ps -o ppid= -p "$me" | tr -d " ")
+    fi
+    [ "$p" = $$ ] || exit
+    now=$("$1" -L "$2" list-clients -t "=$3" \
+      -F "#{client_pid} #{@tern_alive}" 2>/dev/null | grep "^$$ ")
+    [ "$now" = "$last" ] && kill -9 $$
+    last=$now
+  done
+) </dev/null >/dev/null 2>&1 &
+echo; echo "__TERN_TMUX__ $start"
+if [ $start = attached ]; then
+  exec "$1" -L "$2" -N -u -C attach-session -t "=$3"
+fi
+exec "$1" -L "$2" -f /dev/null -u -C start-server \; \
+set-option -s message-limit 0 \; \
+set-option -g default-terminal xterm-256color \; \
+set-option -g window-style "$8" \; \
+new-session -s "$3" -x "$4" -y "$5" /bin/sh -c "$6" \; \
+resize-window -t "=$3:" -x "$4" -y "$5"
+"##;
+
+/// Runs in a new session: the user's login shell, without a sign that it is inside tmux.
+///
+/// So `tmux` typed in a tab means the user's own server, and programs don't wrap their escape
+/// sequences for a tmux that isn't drawing the screen. The sh of FreeBSD only knows `-l` since 13.5
+/// and 14.3.
+const SHELL: &str = r##"
+unset TMUX TMUX_PANE TERM_PROGRAM TERM_PROGRAM_VERSION
+export COLORTERM=truecolor
+s=${SHELL:-/bin/sh}
+case ${s##*/} in
+sh) "$s" -l -n -c : </dev/null >/dev/null 2>&1 && exec "$s" -l; exec "$s" ;;
+bash|dash|ash|zsh|fish|ksh|ksh93|mksh|nu|xonsh) exec "$s" -l ;;
+*) exec "$s" ;;
+esac
+"##;
+
+/// Prints the names of all sessions.
+///
+/// Fails if tmux doesn't say, but not if there's nothing to say because its server isn't running.
+const LIST: &str = r##"
+echo
+unset TMUX
+if a=$("$1" -L "$2" list-sessions -F "#{session_name}" 2>&1); then
+  echo "$a"
+else
+  case $a in "no server running"*|"error connecting"*) ;; *) exit 1 ;; esac
+fi
+"##;
+
+/// Ends the sessions from `$3` on, and prints the names of those that were there.
+///
+/// Fails if tmux itself can't run.
+const END: &str = r##"
+echo
+unset TMUX
+t=$1 l=$2
+"$t" -V >/dev/null 2>&1 || exit 1
+shift 2
+for s; do
+  "$t" -L "$l" kill-session -t "=$s" 2>/dev/null && echo "$s"
+done
+exit 0
+"##;
+
+/// Finds out which program has the terminal of the session `$3`.
+///
+/// Prints "idle" while that's the shell, else "busy" and the program's name on the next line. Fails
+/// if it can't tell. tmux itself only knows the name, and for a script that's the shell's.
+const OCCUPANT: &str = r##"
+echo
+unset TMUX
+p=$("$1" -L "$2" display-message -p -t "=$3:" "#{pane_pid}" 2>/dev/null)
+case $p in ""|*[!0-9]*) exit 1 ;; esac
+if [ -r "/proc/$p/stat" ]; then
+  g=$(cat "/proc/$p/stat")
+  set -- ${g##*) }
+  g=$6
+else
+  g=$(ps -o tpgid= -p "$p" | tr -d " ")
+fi
+case $g in ""|0|*[!0-9]*) exit 1 ;; esac
+if [ "$g" = "$p" ]; then echo idle; exit 0; fi
+echo busy
+if [ -r "/proc/$g/comm" ]; then
+  cat "/proc/$g/comm"
+else
+  c=$(ps -o comm= -p "$g")
+  echo "${c##*/}"
+fi
+"##;
+
+/// Single-quotes a string, for a shell or for tmux itself.
+pub fn quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+/// The command line that runs a script with `arguments` from `$1` on.
+fn script(script: &str, arguments: &[&str]) -> String {
+    let words = ["/bin/sh", "-c", &quote(script.trim_ascii()), "tern"].map(str::to_owned);
+    let arguments = arguments.iter().map(|argument| quote(argument));
+    words
+        .into_iter()
+        .chain(arguments)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The command line that looks for tmux, also at a path that the user gave.
+pub fn find(custom_path: &str) -> String {
+    script(FIND, &[custom_path]) + " </dev/null"
+}
+
+impl Server {
+    /// The command line of a client in control mode for a session.
+    pub fn start_command(&self, session: &str, size: Size) -> String {
+        let style = format!("fg=#{:06x},bg=#{:06x}", self.foreground, self.background);
+        self.script(
+            START,
+            &[
+                session,
+                &size.columns.to_string(),
+                &size.rows.to_string(),
+                SHELL.trim_ascii(),
+                &self.check_interval.as_secs().max(1).to_string(),
+                &style,
+            ],
+        )
+    }
+
+    /// The command line that lists the sessions, for [`names`] to read.
+    pub fn list_command(&self) -> String {
+        self.script(LIST, &[])
+    }
+
+    /// The command line that ends sessions and what runs in them, for [`names`] to read.
+    pub fn end_command(&self, sessions: &[String]) -> String {
+        let sessions: Vec<_> = sessions.iter().map(String::as_str).collect();
+        self.script(END, &sessions)
+    }
+
+    /// The command line that asks about the program in a session, for [`occupant`] to read.
+    pub fn occupant_command(&self, session: &str) -> String {
+        self.script(OCCUPANT, &[session])
+    }
+
+    fn script(&self, text: &str, arguments: &[&str]) -> String {
+        script(
+            text,
+            &[&[self.path.as_str(), &self.socket], arguments].concat(),
+        )
+    }
+}
+
+/// Reads what the search for tmux printed. `None` if it didn't get to its end.
+///
+/// Other lines are ignored.
+pub fn search_result(output: &str) -> Option<Search> {
+    let value = |name: &str| {
+        output.lines().rev().find_map(|line| {
+            line.strip_prefix("TERN_TMUX_")?
+                .strip_prefix(name)?
+                .strip_prefix('=')
+        })
+    };
+    let program = |path, version| {
+        Some(Program {
+            path: value(path)?.to_owned(),
+            version: error::printable(value(version)?.strip_prefix("tmux ")?),
+        })
+    };
+    value("DONE")?;
+    Some(Search {
+        is_conclusive: true,
+        found: program("FOUND", "FOUND_VERSION"),
+        custom: program("CUSTOM", "CUSTOM_VERSION"),
+    })
+}
+
+/// The names of sessions in what a command printed.
+pub fn names(output: &str) -> Vec<String> {
+    let lines = output.lines().filter(|line| !line.is_empty());
+    lines.map(str::to_owned).collect()
+}
+
+/// The program that has a terminal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Occupant {
+    /// The shell waits at its prompt.
+    Shell,
+    /// Something else, by its name. The name is empty if nobody knows it.
+    Program(String),
+}
+
+/// Reads who has a terminal. `None` if the output doesn't say.
+pub fn occupant(output: &str) -> Option<Occupant> {
+    let mut lines = output.lines().filter(|line| !line.is_empty());
+    // The name after "busy" can be anything, even "idle".
+    let is_busy = lines.clone().any(|line| line == "busy");
+    if is_busy {
+        let name = lines.skip_while(|&line| line != "busy").nth(1);
+        return Some(Occupant::Program(error::printable(
+            name.unwrap_or_default(),
+        )));
+    }
+    lines.any(|line| line == "idle").then_some(Occupant::Shell)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    fn program(path: &str, version: &str) -> Option<Program> {
+        Some(Program {
+            path: path.to_owned(),
+            version: version.to_owned(),
+        })
+    }
+
+    fn server() -> Server {
+        Server {
+            path: "/opt/it's here/tmux".to_owned(),
+            socket: "tern".to_owned(),
+            foreground: 0xe6_e8eb,
+            background: 0x0b_0d10,
+            check_interval: Duration::from_secs(30),
+        }
+    }
+
+    #[test]
+    fn quotes_for_every_shell() {
+        assert_eq!(quote("it's"), r"'it'\''s'");
+        assert_eq!(quote(""), "''");
+        let command = server().end_command(&["one".to_owned(), "two".to_owned()]);
+        assert!(command.starts_with("/bin/sh -c '"));
+        assert!(
+            command.ends_with(r"' tern '/opt/it'\''s here/tmux' 'tern' 'one' 'two'"),
+            "{command}"
+        );
+    }
+
+    /// In single quotes, fish changes these two, and the other shells don't.
+    #[test]
+    fn scripts_have_nothing_that_fish_reads_differently() {
+        for script in [FIND, START, SHELL, LIST, END, OCCUPANT] {
+            assert!(
+                !script.contains(r"\\") && !script.contains(r"\'"),
+                "{script}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_client_gets_all_it_needs() {
+        let size = Size {
+            columns: 80,
+            rows: 24,
+        };
+        let command = server().start_command("tern-1", size);
+        assert!(command.contains(&format!("echo \"{MARKER} $start\"")));
+        assert!(command.contains(&format!("#{{{SIGN_OF_LIFE}}}")));
+        assert!(command.contains("'tern' 'tern-1' '80' '24' 'unset TMUX"));
+        assert!(
+            command.ends_with("' '30' 'fg=#e6e8eb,bg=#0b0d10'"),
+            "{command}"
+        );
+    }
+
+    #[test]
+    fn reads_what_the_search_prints() {
+        let output = "Rocky Linux release 9\n\
+            TERN_TMUX_FOUND=/usr/bin/tmux\n\
+            TERN_TMUX_FOUND_VERSION=tmux 2.7\r\n\
+            TERN_TMUX_CUSTOM=/opt/a=b/tmux\n\
+            TERN_TMUX_CUSTOM_VERSION=tmux 3.5a\n\
+            TERN_TMUX_DONE=1\n";
+        let expected = Search {
+            is_conclusive: true,
+            found: program("/usr/bin/tmux", "2.7"),
+            custom: program("/opt/a=b/tmux", "3.5a"),
+        };
+        assert_eq!(search_result(output), Some(expected));
+        // Cut off before the end, so there may be more.
+        assert_eq!(search_result(&output[..output.len() - 18]), None);
+        assert_eq!(search_result(""), None);
+        // Something else with that name.
+        let other = "TERN_TMUX_FOUND=/bin/tmux\nTERN_TMUX_FOUND_VERSION=\nTERN_TMUX_DONE=1\n";
+        let nothing = Search {
+            is_conclusive: true,
+            found: None,
+            custom: None,
+        };
+        assert_eq!(search_result(other), Some(nothing));
+    }
+
+    #[test]
+    fn reads_names() {
+        assert_eq!(names("\ntern-1\r\ntern-2\n"), ["tern-1", "tern-2"]);
+        assert!(names("\n").is_empty());
+    }
+
+    #[test]
+    fn reads_which_program_has_a_terminal() {
+        let program = |name: &str| Some(Occupant::Program(name.to_owned()));
+        for (output, expected) in [
+            ("idle\n", Some(Occupant::Shell)),
+            ("busy\nrsync\n", program("rsync")),
+            ("motd\nbusy\nrsync\n", program("rsync")),
+            ("busy\nidle\n", program("idle")),
+            ("busy\n", program("")),
+            ("", None),
+        ] {
+            assert_eq!(occupant(output), expected, "from {output:?}");
+        }
+    }
+}

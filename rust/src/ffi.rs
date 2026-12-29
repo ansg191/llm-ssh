@@ -6,7 +6,7 @@
 //!   with the matching `..._free`. The free functions accept NULL.
 //! - A function that starts something slow returns a `TernTask`. Its result goes to the `out` and
 //!   `error` pointers while the task is polled, so they have to stay valid until it is freed.
-//!   Exactly one of the two is set when it finishes, and both start as NULL.
+//!   Exactly one of the two is set when it finishes. Pointers in there start as NULL.
 //! - A panic is a bug in this library. It ends the process and never unwinds into the caller.
 //! - What an output pointer pointed to before is overwritten, not freed.
 //! - A function borrows the keys, connections and channels it gets. A task keeps what it needs, so
@@ -49,7 +49,7 @@ use crate::keys::{self, ParsedKey, SigningKey, TernKeyKind};
 use crate::object::TernObject;
 use crate::ssh::{Channel, Connection, HostKey, Login, Output};
 use crate::task::{self, TernSpawn, TernTask, TernWaker};
-use crate::tmux::{self, Message};
+use crate::tmux::{Event, Occupant, Program, Search, Server, Shell, Size, Tmux};
 use crate::transport::{SwiftStream, TernIoStatus, TernReceiveReply, TernSendReply, TernTransport};
 
 // MARK: Bytes
@@ -83,6 +83,15 @@ impl TernSlice {
         }
         // SAFETY: the caller's promise.
         unsafe { slice::from_raw_parts(self.data, self.len) }
+    }
+
+    /// Copies UTF-8 text. What isn't UTF-8 in it becomes a replacement character.
+    ///
+    /// # Safety
+    /// `data` must point to `len` readable bytes that don't change during the call.
+    unsafe fn text(self) -> String {
+        // SAFETY: the caller's promise.
+        String::from_utf8_lossy(unsafe { self.bytes() }).into_owned()
     }
 }
 
@@ -253,22 +262,34 @@ fn give<T>(result: Result<T>, error: Out<Option<Box<TernError>>>) -> Option<NonN
 }
 
 /// Makes a task that hands its result over when it finishes.
-fn task<F, T>(
-    future: F,
-    out: Out<Option<Box<T>>>,
-    error: Out<Option<Box<TernError>>>,
-) -> NonNull<TernTask>
+fn task<F, T>(future: F, out: Out<T>, error: Out<Option<Box<TernError>>>) -> NonNull<TernTask>
 where
     F: Future<Output = Result<T>> + Send + 'static,
     T: Send + 'static,
 {
     TernTask::new(async move {
         match future.await {
-            Ok(value) => out.set(Some(Box::new(value))),
+            Ok(value) => out.set(value),
             Err(e) => error.set(Some(Box::new(TernError(e)))),
         }
     })
     .into_raw()
+}
+
+/// Makes a task that hands over an object, which `new` wraps, when it finishes.
+fn object_task<F, T, N, O>(
+    future: F,
+    new: N,
+    out: Out<Option<Box<O>>>,
+    error: Out<Option<Box<TernError>>>,
+) -> NonNull<TernTask>
+where
+    F: Future<Output = Result<T>> + Send + 'static,
+    N: FnOnce(T) -> O + Send + 'static,
+    O: Send + 'static,
+{
+    let object = async move { future.await.map(|value| Some(Box::new(new(value)))) };
+    task(object, out, error)
 }
 
 // MARK: Tasks
@@ -793,7 +814,20 @@ pub struct TernConnectOptions {
 
 /// An authenticated SSH connection.
 #[derive(Debug)]
-pub struct TernConnection(Connection);
+pub struct TernConnection {
+    ssh: Arc<Connection>,
+    tmux: Tmux,
+}
+
+impl TernConnection {
+    fn new(connection: Connection) -> Self {
+        let ssh = Arc::new(connection);
+        Self {
+            tmux: Tmux::new(ssh.clone()),
+            ssh,
+        }
+    }
+}
 
 /// Runs the SSH handshake over an open socket and signs in. Freeing the task early closes the
 /// socket.
@@ -828,12 +862,7 @@ pub unsafe extern "C" fn tern_connect(
     error: *mut Option<Box<TernError>>,
 ) -> NonNull<TernTask> {
     // SAFETY: what the options borrow is valid during this call.
-    let (username, key) = unsafe {
-        (
-            String::from_utf8_lossy(options.username.bytes()).into_owned(),
-            (*options.key).0.clone(),
-        )
-    };
+    let (username, key) = unsafe { (options.username.text(), (*options.key).0.clone()) };
     let stream = SwiftStream::new(options.transport);
     let closer = stream.closer();
     let check = options.host_key_check;
@@ -856,11 +885,7 @@ pub unsafe extern "C" fn tern_connect(
     let connecting = Connection::open(stream, move || closer.close(), login, ask);
     // SAFETY: both stay valid for as long as the task exists.
     let (out, error) = unsafe { (Out::new(out), Out::new(error)) };
-    task(
-        async move { connecting.await.map(TernConnection) },
-        out,
-        error,
-    )
+    object_task(connecting, TernConnection::new, out, error)
 }
 
 /// The key exchange that the two sides agreed on.
@@ -881,7 +906,7 @@ pub unsafe extern "C" fn tern_connection_key_exchange(
     connection: *const TernConnection,
 ) -> TernSlice {
     // SAFETY: the caller passes a live connection.
-    TernSlice::new(unsafe { &*connection }.0.key_exchange().as_bytes())
+    TernSlice::new(unsafe { &*connection }.ssh.key_exchange().as_bytes())
 }
 
 /// The line that the server introduced itself with, such as `SSH-2.0-OpenSSH_10.0`.
@@ -902,7 +927,7 @@ pub unsafe extern "C" fn tern_connection_server_banner(
     connection: *const TernConnection,
 ) -> TernSlice {
     // SAFETY: the caller passes a live connection.
-    TernSlice::new(unsafe { &*connection }.0.banner().as_bytes())
+    TernSlice::new(unsafe { &*connection }.ssh.banner().as_bytes())
 }
 
 /// Whether the connection can still be used.
@@ -919,7 +944,7 @@ pub unsafe extern "C" fn tern_connection_server_banner(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tern_connection_is_active(connection: *const TernConnection) -> bool {
     // SAFETY: the caller passes a live connection.
-    unsafe { &*connection }.0.is_active()
+    unsafe { &*connection }.ssh.is_active()
 }
 
 /// Waits for the connection to end.
@@ -949,7 +974,7 @@ pub unsafe extern "C" fn tern_connection_wait_closed(
     error: *mut Option<Box<TernError>>,
 ) -> NonNull<TernTask> {
     // SAFETY: the caller passes a live connection.
-    let ended = unsafe { &*connection }.0.ended();
+    let ended = unsafe { &*connection }.ssh.ended();
     // SAFETY: `error` stays valid for as long as the task exists.
     let error = unsafe { Out::new(error) };
     TernTask::new(async move {
@@ -984,7 +1009,7 @@ pub unsafe extern "C" fn tern_connection_ping(
 ) -> NonNull<TernTask> {
     // SAFETY: the caller passes a live connection.
     let ping = unsafe { &*connection }
-        .0
+        .ssh
         .ping(Duration::from_millis(u64::from(timeout_ms)));
     // SAFETY: `alive` stays valid for as long as the task exists.
     let alive = unsafe { Out::new(alive) };
@@ -1003,7 +1028,7 @@ pub unsafe extern "C" fn tern_connection_ping(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tern_connection_close(connection: *const TernConnection) {
     // SAFETY: the caller passes a live connection.
-    unsafe { &*connection }.0.close();
+    unsafe { &*connection }.ssh.close();
 }
 
 /// Closes the connection, if it's still open, and frees it. Its channels close too, but still have
@@ -1018,18 +1043,82 @@ pub unsafe extern "C" fn tern_connection_close(connection: *const TernConnection
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tern_connection_free(connection: Option<NonNull<TernConnection>>) {
     // SAFETY: the caller owns it.
-    unsafe { free(connection) };
+    unsafe {
+        if let Some(connection) = connection {
+            // What is still going on, such as a look for tmux, holds on to the inside of it.
+            connection.as_ref().ssh.close();
+        }
+        free(connection);
+    }
 }
 
 // MARK: Channels
 
 /// One shell or command.
 #[derive(Debug)]
-pub struct TernChannel(Arc<Channel>);
+pub struct TernChannel(AnyChannel);
 
-impl TernChannel {
-    fn new(channel: Channel) -> Self {
-        Self(Arc::new(channel))
+#[derive(Debug, Clone)]
+enum AnyChannel {
+    Plain(Arc<Channel>),
+    /// A shell in a tmux session.
+    Tmux(Arc<Shell>),
+}
+
+impl AnyChannel {
+    async fn read(&self) -> TernChannelEvent {
+        match self {
+            Self::Plain(channel) => channel.read().await.into(),
+            Self::Tmux(shell) => shell.read().await.into(),
+        }
+    }
+
+    fn write(&self, bytes: &[u8]) {
+        match self {
+            Self::Plain(channel) => channel.write(Bytes::copy_from_slice(bytes)),
+            Self::Tmux(shell) => shell.write(bytes),
+        }
+    }
+
+    fn resize(&self, columns: u32, rows: u32) {
+        match self {
+            Self::Plain(channel) => channel.resize(columns, rows),
+            Self::Tmux(shell) => shell.resize(size(columns, rows)),
+        }
+    }
+
+    fn is_active(&self) -> bool {
+        match self {
+            Self::Plain(channel) => channel.is_active(),
+            Self::Tmux(shell) => shell.is_active(),
+        }
+    }
+
+    fn close(&self) {
+        match self {
+            Self::Plain(channel) => channel.close(),
+            Self::Tmux(shell) => shell.close(),
+        }
+    }
+}
+
+impl From<Channel> for TernChannel {
+    fn from(channel: Channel) -> Self {
+        Self(AnyChannel::Plain(Arc::new(channel)))
+    }
+}
+
+impl From<Arc<Shell>> for TernChannel {
+    fn from(shell: Arc<Shell>) -> Self {
+        Self(AnyChannel::Tmux(shell))
+    }
+}
+
+/// The size of a terminal, as C passes it.
+fn size(columns: u32, rows: u32) -> Size {
+    Size {
+        columns: columns as usize,
+        rows: rows as usize,
     }
 }
 
@@ -1067,14 +1156,10 @@ pub unsafe extern "C" fn tern_connection_open_shell(
     error: *mut Option<Box<TernError>>,
 ) -> NonNull<TernTask> {
     // SAFETY: the caller passes a live connection.
-    let opening = unsafe { &*connection }.0.open_shell(columns, rows);
+    let opening = unsafe { &*connection }.ssh.open_shell(columns, rows);
     // SAFETY: both stay valid for as long as the task exists.
     let (out, error) = unsafe { (Out::new(out), Out::new(error)) };
-    task(
-        async move { opening.await.map(TernChannel::new) },
-        out,
-        error,
-    )
+    object_task(opening, TernChannel::from, out, error)
 }
 
 /// Runs a command with an empty stdin and no terminal. Freeing the task early closes its channel.
@@ -1109,89 +1194,120 @@ pub unsafe extern "C" fn tern_connection_exec(
     error: *mut Option<Box<TernError>>,
 ) -> NonNull<TernTask> {
     // SAFETY: the caller passes a live connection, and `command` is valid during this call.
-    let opening = unsafe { (*connection).0.exec(command.bytes().to_vec()) };
+    let opening = unsafe { (*connection).ssh.exec(command.bytes().to_vec()) };
     // SAFETY: both stay valid for as long as the task exists.
     let (out, error) = unsafe { (Out::new(out), Out::new(error)) };
-    task(
-        async move { opening.await.map(TernChannel::new) },
-        out,
-        error,
-    )
+    object_task(opening, TernChannel::from, out, error)
 }
 
-/// Runs a command without a terminal, and leaves its stdin open for `tern_channel_write`. Freeing
-/// the task early closes its channel.
-///
-/// It asks the server for the same `LANG` as a shell gets. Only closing the channel ends the
-/// command's stdin.
-///
-/// # Arguments
-/// - `connection`: the connection to run it on.
-/// - `command`: the command line, which the server hands to the user's shell. It is copied.
-/// - `out`: gets the channel, to free with `tern_channel_free`. Set only on success, which means
-///   that the command was started. NULL if nobody wants it, which closes the channel.
-/// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
-///   nobody wants it.
-///
-/// # Returns
-/// A task to poll with `tern_task_poll` and to free with `tern_task_free`. Never NULL.
-///
-/// # Errors
-/// - `ChannelRefused`: the server refused to open a channel. The detail says why.
-/// - `ExecRefused`: the server refused the command.
-/// - `ConnectionClosed`, or what `tern_connection_wait_closed` reports: the connection ended.
-/// - `Internal`: something in this library went wrong.
-///
-/// # Safety
-/// `connection` must point to a live connection. `command` must be readable, and not change, during
-/// the call. `out` and `error` must each be NULL or valid for writes from any thread until the task
-/// has finished or is freed.
-#[must_use]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tern_connection_exec_with_input(
-    connection: *const TernConnection,
-    command: TernSlice,
-    out: *mut Option<Box<TernChannel>>,
-    error: *mut Option<Box<TernError>>,
-) -> NonNull<TernTask> {
-    // SAFETY: the caller passes a live connection, and `command` is valid during this call.
-    let opening = unsafe { (*connection).0.exec_with_input(command.bytes().to_vec()) };
-    // SAFETY: both stay valid for as long as the task exists.
-    let (out, error) = unsafe { (Out::new(out), Out::new(error)) };
-    task(
-        async move { opening.await.map(TernChannel::new) },
-        out,
-        error,
-    )
-}
-
-/// What happened on a channel.
+/// What happened on a channel. A shell in tmux has more to tell than any other channel.
 #[repr(C)]
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TernChannelEventKind {
     /// The program wrote `output`. stdout and stderr come interleaved.
     Output = 1,
     /// The channel is closed. There is nothing more to read.
+    #[default]
     Closed = 2,
+    /// `output` replaces everything on screen and in the scrollback, and `unfinished` goes after
+    /// it. Only from tmux.
+    Screen = 3,
+    /// The terminal has become taller, and by now the cursor is on the row `cursor_row`. If the
+    /// terminal has it elsewhere, it shows something else than tmux: see `tern_channel_redraw`.
+    /// Only from tmux.
+    CursorRow = 4,
+    /// Another program has the terminal. `output` is its name as UTF-8, or empty if that's the
+    /// shell itself. Only from tmux.
+    Program = 5,
 }
 
 /// What reading a channel gives.
 #[repr(C)]
 #[non_exhaustive]
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct TernChannelEvent {
     /// What happened. It decides which of the other fields count.
     pub kind: TernChannelEventKind,
-    /// What the program wrote. Empty for `Closed`.
+    /// What the terminal has to print, or the name of a program.
     pub output: TernBuffer,
-    /// Whether `exit_status` counts. False if a signal ended the program, or the channel closed
-    /// first.
+    /// For a `Screen`: the start of an escape sequence that the program hasn't finished yet. Print
+    /// it last, after anything that the screen doesn't know about the terminal.
+    pub unfinished: TernBuffer,
+    /// For a `Screen`: whether the terminal has shown all of the output so far, and only needs it
+    /// laid out again. Then it should keep the modes that tmux doesn't know.
+    pub is_redraw: bool,
+    /// For a `CursorRow`: the row, from 0 at the top of the screen.
+    pub cursor_row: u32,
+    /// For `Closed`: whether `exit_status` counts. False if a signal ended the program, or the
+    /// channel closed first. Always false in tmux.
     pub has_exit_status: bool,
-    /// What the program exited with.
+    /// For `Closed`: what the program exited with.
     pub exit_status: u32,
-    /// The channel closed because the whole connection went away.
+    /// For `Closed`: whether the whole connection went away.
     pub connection_lost: bool,
+}
+
+impl TernChannelEvent {
+    fn output(kind: TernChannelEventKind, output: Vec<u8>) -> Self {
+        Self {
+            kind,
+            output: TernBuffer::new(output),
+            ..Self::default()
+        }
+    }
+
+    fn closed(exit_status: Option<u32>, connection_lost: bool) -> Self {
+        Self {
+            kind: TernChannelEventKind::Closed,
+            has_exit_status: exit_status.is_some(),
+            exit_status: exit_status.unwrap_or(0),
+            connection_lost,
+            ..Self::default()
+        }
+    }
+}
+
+impl From<Output> for TernChannelEvent {
+    fn from(output: Output) -> Self {
+        match output {
+            Output::Bytes(bytes) => Self::output(TernChannelEventKind::Output, bytes.into()),
+            Output::Closed {
+                exit_status,
+                connection_lost,
+            } => Self::closed(exit_status, connection_lost),
+        }
+    }
+}
+
+impl From<Event> for TernChannelEvent {
+    fn from(event: Event) -> Self {
+        match event {
+            Event::Output(bytes) => Self::output(TernChannelEventKind::Output, bytes),
+            Event::Screen {
+                output,
+                unfinished,
+                is_redraw,
+            } => Self {
+                unfinished: TernBuffer::new(unfinished),
+                is_redraw,
+                ..Self::output(TernChannelEventKind::Screen, output)
+            },
+            Event::CursorRow(cursor_row) => Self {
+                kind: TernChannelEventKind::CursorRow,
+                cursor_row,
+                ..Self::default()
+            },
+            Event::Program(name) => Self::output(
+                TernChannelEventKind::Program,
+                name.unwrap_or_default().into_bytes(),
+            ),
+            Event::Closed {
+                exit_status,
+                connection_lost,
+            } => Self::closed(exit_status, connection_lost),
+        }
+    }
 }
 
 /// Waits for the next event. The server is only allowed to send as much as gets read, so a slow
@@ -1199,8 +1315,9 @@ pub struct TernChannelEvent {
 ///
 /// # Arguments
 /// - `channel`: the channel to read. One read at a time. Closing or freeing it ends the read.
-/// - `event`: gets the event, whose `output` is to be freed with `tern_buffer_free`. After `Closed`
-///   there is nothing more to read. NULL if nobody wants it, which loses the output.
+/// - `event`: gets the event, whose `output` and `unfinished` are to be freed with
+///   `tern_buffer_free`. After `Closed` there is nothing more to read. NULL if nobody wants it,
+///   which loses the output.
 ///
 /// # Returns
 /// A task to poll with `tern_task_poll` and to free with `tern_task_free`. Never NULL.
@@ -1218,37 +1335,17 @@ pub unsafe extern "C" fn tern_channel_read(
     let channel = unsafe { &*channel }.0.clone();
     // SAFETY: `event` stays valid for as long as the task exists.
     let event = unsafe { Out::new(event) };
-    TernTask::new(async move {
-        let read = match channel.read().await {
-            Output::Bytes(bytes) => TernChannelEvent {
-                kind: TernChannelEventKind::Output,
-                output: TernBuffer::new(Vec::from(bytes)),
-                has_exit_status: false,
-                exit_status: 0,
-                connection_lost: false,
-            },
-            Output::Closed {
-                exit_status,
-                connection_lost,
-            } => TernChannelEvent {
-                kind: TernChannelEventKind::Closed,
-                output: TernBuffer::default(),
-                has_exit_status: exit_status.is_some(),
-                exit_status: exit_status.unwrap_or(0),
-                connection_lost,
-            },
-        };
-        event.set(read);
-    })
-    .into_raw()
+    TernTask::new(async move { event.set(channel.read().await) }).into_raw()
 }
 
 /// Queues bytes for the program's stdin. They leave in the order they were written. Once the
 /// channel is closed, they are dropped.
 ///
+/// If the program doesn't read them, they wait. When more than 64 MB would be waiting, the channel
+/// closes instead. In tmux, one byte counts as about three.
+///
 /// # Arguments
-/// - `channel`: the channel of a shell, or of a command from `tern_connection_exec_with_input`. The
-///   stdin of any other command has already ended.
+/// - `channel`: the channel of a shell. The stdin of a command has already ended.
 /// - `data`: the bytes to send. They are copied.
 ///
 /// # Safety
@@ -1257,9 +1354,7 @@ pub unsafe extern "C" fn tern_channel_read(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tern_channel_write(channel: *const TernChannel, data: TernSlice) {
     // SAFETY: the caller passes a live channel, and `data` is valid during this call.
-    unsafe {
-        (*channel).0.write(Bytes::copy_from_slice(data.bytes()));
-    }
+    unsafe { (*channel).0.write(data.bytes()) };
 }
 
 /// Tells the program that its terminal has a new size. Once the channel is closed, this does
@@ -1276,6 +1371,42 @@ pub unsafe extern "C" fn tern_channel_write(channel: *const TernChannel, data: T
 pub unsafe extern "C" fn tern_channel_resize(channel: *const TernChannel, columns: u32, rows: u32) {
     // SAFETY: the caller passes a live channel.
     unsafe { &*channel }.0.resize(columns, rows);
+}
+
+/// Asks for the whole screen, which comes as a `Screen`, for a terminal that shows something else
+/// than tmux. Does nothing unless the channel is from `tern_tmux_open`.
+///
+/// # Arguments
+/// - `channel`: the channel of a shell in tmux.
+///
+/// # Safety
+/// `channel` must point to a live channel.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tern_channel_redraw(channel: *const TernChannel) {
+    // SAFETY: the caller passes a live channel.
+    if let AnyChannel::Tmux(shell) = unsafe { &(*channel).0 } {
+        shell.redraw();
+    }
+}
+
+/// Whether the shell is one that was there before the channel.
+///
+/// # Arguments
+/// - `channel`: the channel to look at.
+///
+/// # Returns
+/// True if `tern_tmux_open` found the session. False for a new shell, and for any other channel.
+///
+/// # Safety
+/// `channel` must point to a live channel.
+#[must_use]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tern_channel_is_returning(channel: *const TernChannel) -> bool {
+    // SAFETY: the caller passes a live channel.
+    match unsafe { &(*channel).0 } {
+        AnyChannel::Plain(_) => false,
+        AnyChannel::Tmux(shell) => shell.is_returning(),
+    }
 }
 
 /// Whether the channel can still be used.
@@ -1296,7 +1427,7 @@ pub unsafe extern "C" fn tern_channel_is_active(channel: *const TernChannel) -> 
 }
 
 /// Closes the channel. A read that is waiting finishes at once; the server may take longer to stop
-/// the program.
+/// the program. A shell in tmux goes on without the channel.
 ///
 /// # Arguments
 /// - `channel`: the channel to close. It still has to be freed. If it's closed already, nothing
@@ -1331,188 +1462,370 @@ pub unsafe extern "C" fn tern_channel_free(channel: Option<NonNull<TernChannel>>
 
 // MARK: tmux
 
-/// Reads what tmux prints in control mode, for one client.
-#[derive(Debug, Default)]
-pub struct TernTmuxParser(tmux::Parser);
-
-/// What tmux said.
+/// Tern's own tmux server on a host. All text in it is UTF-8, and borrowed during the call.
 #[repr(C)]
-#[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TernTmuxMessageKind {
-    /// Nothing more until more bytes arrive.
-    None = 0,
-    /// The program in the pane `name` wrote `data`.
-    Output = 1,
-    /// A command printed `data`. Every line of it ends with a newline.
-    Reply = 2,
-    /// tmux holds back the output of the pane `name`, because it wasn't read for too long.
-    Paused = 3,
-    /// The client has its session now.
-    Attached = 4,
-    /// The format that the client subscribed to as `name` has the new value `data`.
-    Value = 5,
-    /// tmux ended the conversation. `data` is the reason, or empty if it gave none.
-    Exit = 6,
-    /// `data` is a line that isn't part of the protocol, such as why tmux can't start.
-    Text = 7,
-}
-
-/// One message from tmux. The bytes are as tmux sent them, so they may not be valid UTF-8.
-#[repr(C)]
-#[non_exhaustive]
 #[derive(Debug, Clone, Copy)]
-pub struct TernTmuxMessage {
-    /// What tmux said. It decides what the other fields mean, and which of them count.
-    pub kind: TernTmuxMessageKind,
-    /// The pane, such as `%0`, or the name of the value.
-    pub name: TernSlice,
-    /// What was written, printed or said.
-    pub data: TernSlice,
-    /// For a `Reply`: whether the command came from the client. False for those that tmux was
-    /// started with.
-    pub is_requested: bool,
-    /// For a `Reply`: whether the command succeeded.
-    pub succeeded: bool,
+pub struct TernTmuxServer {
+    /// Where tmux is on the host.
+    pub path: TernSlice,
+    /// The name of the server's socket, which keeps it apart from the user's own.
+    pub socket: TernSlice,
+    /// The color of text in the terminal as 0xRRGGBB, for programs that ask.
+    pub foreground: u32,
+    /// The color behind it.
+    pub background: u32,
+    /// How many seconds pass between two looks at whether Tern is still there. When it isn't, the
+    /// server lets go of the connection. The session goes on.
+    pub check_interval_s: u32,
 }
 
-impl TernTmuxMessage {
-    fn new(kind: TernTmuxMessageKind, name: &[u8], data: &[u8]) -> Self {
+impl TernTmuxServer {
+    /// Copies what it borrows.
+    ///
+    /// # Safety
+    /// The slices must point to readable bytes that don't change during the call.
+    unsafe fn server(self) -> Server {
+        // SAFETY: the caller's promise.
+        let (path, socket) = unsafe { (self.path.text(), self.socket.text()) };
+        Server {
+            path,
+            socket,
+            foreground: self.foreground,
+            background: self.background,
+            check_interval: Duration::from_secs(u64::from(self.check_interval_s)),
+        }
+    }
+}
+
+/// A tmux on a host. Both buffers are to be freed with `tern_buffer_free`.
+#[repr(C)]
+#[non_exhaustive]
+#[derive(Debug, Default)]
+pub struct TernTmuxProgram {
+    /// Where it is, as UTF-8. Empty if there is none.
+    pub path: TernBuffer,
+    /// What `tmux -V` prints after the name, such as `3.2a`, cleaned so that it's safe to show.
+    pub version: TernBuffer,
+}
+
+/// What a look for tmux found.
+#[repr(C)]
+#[non_exhaustive]
+#[derive(Debug, Default)]
+pub struct TernTmuxFindings {
+    /// Whether the server got to the end of the search. If not, nobody knows what is there: some
+    /// servers only offer a menu, say.
+    pub is_conclusive: bool,
+    /// The one on the PATH, or else in a usual place.
+    pub found: TernTmuxProgram,
+    /// What is at the custom path, if that's a tmux.
+    pub custom: TernTmuxProgram,
+}
+
+impl From<Option<Program>> for TernTmuxProgram {
+    fn from(program: Option<Program>) -> Self {
+        program.map_or_else(Self::default, |program| Self {
+            path: TernBuffer::new(program.path.into_bytes()),
+            version: TernBuffer::new(program.version.into_bytes()),
+        })
+    }
+}
+
+impl From<Search> for TernTmuxFindings {
+    fn from(search: Search) -> Self {
         Self {
-            kind,
-            name: TernSlice::new(name),
-            data: TernSlice::new(data),
-            is_requested: false,
-            succeeded: false,
+            is_conclusive: search.is_conclusive,
+            found: search.found.into(),
+            custom: search.custom.into(),
         }
     }
 }
 
-impl From<Option<Message<'_>>> for TernTmuxMessage {
-    fn from(message: Option<Message<'_>>) -> Self {
-        use TernTmuxMessageKind as Kind;
+/// Looks for tmux on the server, without starting it.
+///
+/// # Arguments
+/// - `connection`: the connection to look on.
+/// - `custom_path`: another path to look at, as UTF-8. It may start with `~/`. Empty if there is
+///   none. It is copied.
+/// - `timeout_ms`: how long the search may take, in milliseconds. After that it's inconclusive.
+/// - `out`: gets what it found, whose buffers are to be freed with `tern_buffer_free`. Set only on
+///   success. NULL if nobody wants it.
+/// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
+///   nobody wants it.
+///
+/// # Returns
+/// A task to poll with `tern_task_poll` and to free with `tern_task_free`. Never NULL.
+///
+/// # Errors
+/// - `ChannelRefused`: the server refused to open a channel. The detail says why.
+/// - `ExecRefused`: the server refused the command.
+/// - `ConnectionClosed`, or what `tern_connection_wait_closed` reports: the connection ended.
+/// - `Internal`: something in this library went wrong.
+///
+/// # Safety
+/// `connection` must point to a live connection. `custom_path` must be readable, and not change,
+/// during the call. `out` and `error` must each be NULL or valid for writes from any thread until
+/// the task has finished or is freed.
+#[must_use]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tern_tmux_find(
+    connection: *const TernConnection,
+    custom_path: TernSlice,
+    timeout_ms: u32,
+    out: *mut TernTmuxFindings,
+    error: *mut Option<Box<TernError>>,
+) -> NonNull<TernTask> {
+    let limit = Duration::from_millis(u64::from(timeout_ms));
+    // SAFETY: the caller passes a live connection, and `custom_path` is valid during this call.
+    let finding = unsafe { (*connection).tmux.find(&custom_path.text(), limit) };
+    // SAFETY: both stay valid for as long as the task exists.
+    let (out, error) = unsafe { (Out::new(out), Out::new(error)) };
+    task(
+        async move { finding.await.map(TernTmuxFindings::from) },
+        out,
+        error,
+    )
+}
 
-        match message {
-            None => Self::new(Kind::None, &[], &[]),
-            Some(Message::Output { pane, bytes }) => Self::new(Kind::Output, pane, bytes),
-            Some(Message::Reply {
-                is_requested,
-                succeeded,
-                lines,
-            }) => Self {
-                is_requested,
-                succeeded,
-                ..Self::new(Kind::Reply, &[], lines)
+/// Opens the shell in a tmux session, or makes the session if it isn't there. Freeing the task
+/// early lets go of it.
+///
+/// tmux may crash if two things start or end at the same time. So this waits for the ones before
+/// it on this connection, and for `tern_tmux_end`, in the order of the calls. If tmux didn't answer
+/// one of them, those that were waiting fail at once.
+///
+/// # Arguments
+/// - `connection`: the connection to open it on.
+/// - `server`: the tmux server that has the session.
+/// - `session`: the session's name, as UTF-8 without `:` or `.`, which tmux wouldn't keep. It is
+///   copied.
+/// - `columns`: the width of the terminal in characters.
+/// - `rows`: the height of the terminal in characters.
+/// - `out`: gets the channel, to free with `tern_channel_free`. Set only on success, which means
+///   that the session exists. NULL if nobody wants it, which closes the channel.
+/// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
+///   nobody wants it.
+///
+/// # Returns
+/// A task to poll with `tern_task_poll` and to free with `tern_task_free`. Never NULL.
+///
+/// # Errors
+/// - `TmuxFailed`: tmux couldn't start or gave up. The detail is its reason, if it gave one.
+/// - `TmuxSilent`: tmux didn't answer in time, this call or one that it was waiting for.
+/// - `ChannelRefused`: the server refused to open a channel. The detail says why.
+/// - `ExecRefused`: the server refused the command.
+/// - `ConnectionClosed`, or what `tern_connection_wait_closed` reports: the connection ended.
+/// - `Internal`: something in this library went wrong.
+///
+/// # Safety
+/// `connection` must point to a live connection. `session` and the text in `server` must be
+/// readable, and not change, during the call. `out` and `error` must each be NULL or valid for
+/// writes from any thread until the task has finished or is freed.
+#[must_use]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tern_tmux_open(
+    connection: *const TernConnection,
+    server: TernTmuxServer,
+    session: TernSlice,
+    columns: u32,
+    rows: u32,
+    out: *mut Option<Box<TernChannel>>,
+    error: *mut Option<Box<TernError>>,
+) -> NonNull<TernTask> {
+    // SAFETY: the caller passes a live connection, and the text is valid during this call.
+    let opening = unsafe {
+        let (server, session) = (server.server(), session.text());
+        (*connection)
+            .tmux
+            .open(&server, &session, size(columns, rows))
+    };
+    // SAFETY: both stay valid for as long as the task exists.
+    let (out, error) = unsafe { (Out::new(out), Out::new(error)) };
+    object_task(opening, TernChannel::from, out, error)
+}
+
+/// Lists the sessions on a tmux server, whoever made them.
+///
+/// # Arguments
+/// - `connection`: the connection to ask on.
+/// - `server`: the tmux server to ask. If it isn't running, it has no sessions.
+/// - `out`: gets the names as UTF-8, one per line, to free with `tern_buffer_free`. Set only on
+///   success. NULL if nobody wants it.
+/// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
+///   nobody wants it.
+///
+/// # Returns
+/// A task to poll with `tern_task_poll` and to free with `tern_task_free`. Never NULL.
+///
+/// # Errors
+/// - `TmuxFailed`: tmux didn't say.
+/// - `TmuxSilent`: tmux didn't answer in time.
+/// - `ChannelRefused`: the server refused to open a channel. The detail says why.
+/// - `ExecRefused`: the server refused the command.
+/// - `ConnectionClosed`, or what `tern_connection_wait_closed` reports: the connection ended.
+/// - `Internal`: something in this library went wrong.
+///
+/// # Safety
+/// `connection` must point to a live connection. The text in `server` must be readable, and not
+/// change, during the call. `out` and `error` must each be NULL or valid for writes from any thread
+/// until the task has finished or is freed.
+#[must_use]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tern_tmux_sessions(
+    connection: *const TernConnection,
+    server: TernTmuxServer,
+    out: *mut TernBuffer,
+    error: *mut Option<Box<TernError>>,
+) -> NonNull<TernTask> {
+    // SAFETY: the caller passes a live connection, and the text is valid during this call.
+    let listing = unsafe { (*connection).tmux.sessions(&server.server()) };
+    // SAFETY: both stay valid for as long as the task exists.
+    let (out, error) = unsafe { (Out::new(out), Out::new(error)) };
+    task(async move { listing.await.map(lines) }, out, error)
+}
+
+/// Ends tmux sessions and everything that runs in them. It waits for its turn like
+/// `tern_tmux_open`.
+///
+/// # Arguments
+/// - `connection`: the connection to use.
+/// - `server`: the tmux server that has the sessions.
+/// - `sessions`: their names as UTF-8, one per line. Those that aren't there are fine. Without any,
+///   this only closes `client`.
+/// - `client`: a channel from `tern_tmux_open` to close first, which has to wait for its turn as
+///   well. NULL if there is none. It still has to be freed, but only once the task has finished or
+///   is freed: freeing it closes it at once, without waiting for the turn.
+/// - `out`: gets the names of those that were there as UTF-8, one per line, to free with
+///   `tern_buffer_free`. Set only on success. NULL if nobody wants it.
+/// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
+///   nobody wants it.
+///
+/// # Returns
+/// A task to poll with `tern_task_poll` and to free with `tern_task_free`. Never NULL.
+///
+/// # Errors
+/// - `TmuxFailed`: tmux couldn't run.
+/// - `TmuxSilent`: tmux didn't answer in time, this call or one that it was waiting for.
+/// - `ChannelRefused`: the server refused to open a channel. The detail says why.
+/// - `ExecRefused`: the server refused the command.
+/// - `ConnectionClosed`, or what `tern_connection_wait_closed` reports: the connection ended.
+/// - `Internal`: something in this library went wrong.
+///
+/// # Safety
+/// `connection` must point to a live connection, and `client` must be NULL or point to a live
+/// channel. `sessions` and the text in `server` must be readable, and not change, during the call.
+/// `out` and `error` must each be NULL or valid for writes from any thread until the task has
+/// finished or is freed.
+#[must_use]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tern_tmux_end(
+    connection: *const TernConnection,
+    server: TernTmuxServer,
+    sessions: TernSlice,
+    client: *const TernChannel,
+    out: *mut TernBuffer,
+    error: *mut Option<Box<TernError>>,
+) -> NonNull<TernTask> {
+    // SAFETY: the caller passes NULL or a live channel.
+    let client = match unsafe { client.as_ref() } {
+        Some(TernChannel(AnyChannel::Tmux(shell))) => Some(shell.clone()),
+        Some(TernChannel(AnyChannel::Plain(channel))) => {
+            channel.close();
+            None
+        }
+        None => None,
+    };
+    // SAFETY: the caller passes a live connection, and the text is valid during this call.
+    let ending = unsafe {
+        let sessions: Vec<_> = sessions.text().lines().map(str::to_owned).collect();
+        (*connection).tmux.end(&server.server(), &sessions, client)
+    };
+    // SAFETY: both stay valid for as long as the task exists.
+    let (out, error) = unsafe { (Out::new(out), Out::new(error)) };
+    task(async move { ending.await.map(lines) }, out, error)
+}
+
+/// The way that names go to C.
+fn lines(names: Vec<String>) -> TernBuffer {
+    TernBuffer::new(names.join("\n").into_bytes())
+}
+
+/// Which program has a terminal.
+#[repr(C)]
+#[non_exhaustive]
+#[derive(Debug, Default)]
+pub struct TernTmuxOccupant {
+    /// It's the shell, which waits at its prompt.
+    pub is_shell: bool,
+    /// The name of any other program as UTF-8, cleaned so that it's safe to show. Empty if nobody
+    /// knows it. To free with `tern_buffer_free`.
+    pub program: TernBuffer,
+}
+
+impl From<Occupant> for TernTmuxOccupant {
+    fn from(occupant: Occupant) -> Self {
+        match occupant {
+            Occupant::Shell => Self {
+                is_shell: true,
+                ..Self::default()
             },
-            Some(Message::Paused { pane }) => Self::new(Kind::Paused, pane, &[]),
-            Some(Message::Attached) => Self::new(Kind::Attached, &[], &[]),
-            Some(Message::Value { name, value }) => Self::new(Kind::Value, name, value),
-            Some(Message::Exit { reason }) => Self::new(Kind::Exit, &[], reason),
-            Some(Message::Text(line)) => Self::new(Kind::Text, &[], line),
+            Occupant::Program(name) => Self {
+                is_shell: false,
+                program: TernBuffer::new(name.into_bytes()),
+            },
         }
     }
 }
 
-/// Makes a parser for the output of one `tmux -C`.
+/// Finds out which program has the terminal of a tmux session right now. Unlike the event of kind
+/// `Program`, this also knows a script from the shell.
+///
+/// # Arguments
+/// - `connection`: the connection to ask on.
+/// - `server`: the tmux server that has the session.
+/// - `session`: the session's name, as UTF-8. It is copied.
+/// - `out`: gets the program, whose name is to be freed with `tern_buffer_free`. Set only on
+///   success. NULL if nobody wants it.
+/// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
+///   nobody wants it.
 ///
 /// # Returns
-/// The parser, to free with `tern_tmux_parser_free`. Never NULL.
+/// A task to poll with `tern_task_poll` and to free with `tern_task_free`. Never NULL.
+///
+/// # Errors
+/// - `TmuxFailed`: the session isn't there, or the server can't tell.
+/// - `TmuxSilent`: tmux didn't answer in time.
+/// - `ChannelRefused`: the server refused to open a channel. The detail says why.
+/// - `ExecRefused`: the server refused the command.
+/// - `ConnectionClosed`, or what `tern_connection_wait_closed` reports: the connection ended.
+/// - `Internal`: something in this library went wrong.
+///
+/// # Safety
+/// `connection` must point to a live connection. `session` and the text in `server` must be
+/// readable, and not change, during the call. `out` and `error` must each be NULL or valid for
+/// writes from any thread until the task has finished or is freed.
 #[must_use]
 #[unsafe(no_mangle)]
-pub extern "C" fn tern_tmux_parser_new() -> NonNull<TernTmuxParser> {
-    Box::into_non_null(Box::default())
-}
-
-/// Adds bytes to read. They may be split anywhere, also in the middle of a line.
-///
-/// # Arguments
-/// - `parser`: the parser of the client that they come from.
-/// - `data`: the bytes that arrived. They are copied.
-///
-/// # Safety
-/// `parser` must point to a live parser. Nobody else may use it during the call, and what it lent
-/// before must not be used again. `data` must be readable, and not change, during the call.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tern_tmux_parser_feed(
-    mut parser: NonNull<TernTmuxParser>,
-    data: TernSlice,
-) {
-    // SAFETY: the caller passes a live parser that nobody else is using, and `data` is valid during
-    // this call.
-    unsafe { parser.as_mut().0.feed(data.bytes()) };
-}
-
-/// Takes the next message out of the bytes that arrived.
-///
-/// # Arguments
-/// - `parser`: the parser to ask.
-///
-/// # Returns
-/// The message, of kind `None` once there are no more. Its bytes belong to the parser, and are
-/// valid until the next call that feeds, asks or frees it.
-///
-/// # Safety
-/// `parser` must point to a live parser. Nobody else may use it during the call, and what it lent
-/// before must not be used again.
-#[must_use]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tern_tmux_parser_next(
-    mut parser: NonNull<TernTmuxParser>,
-) -> TernTmuxMessage {
-    // SAFETY: the caller passes a live parser that nobody else is using.
-    unsafe { parser.as_mut() }.0.next_message().into()
-}
-
-/// Whether a line or a reply has gone on for much longer than anything that tmux sends. What comes
-/// then isn't from tmux, and would fill up the memory.
-///
-/// # Arguments
-/// - `parser`: the parser to look at, after its last message. Before that, unread messages count as
-///   well.
-///
-/// # Returns
-/// True if it's time to hang up.
-///
-/// # Safety
-/// `parser` must point to a live parser. Nobody may feed, ask or free it during the call.
-#[must_use]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tern_tmux_parser_is_overflowing(parser: *const TernTmuxParser) -> bool {
-    // SAFETY: the caller passes a live parser that nobody is changing.
-    unsafe { &*parser }.0.is_overflowing()
-}
-
-/// Frees a parser.
-///
-/// # Arguments
-/// - `parser`: the parser to free. NULL is fine, and nothing happens.
-///
-/// # Safety
-/// `parser` must be NULL or a parser from this library that nobody freed yet. Nobody may be using
-/// it, and nobody may use it again, nor the bytes it lent.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tern_tmux_parser_free(parser: Option<NonNull<TernTmuxParser>>) {
-    // SAFETY: the caller owns it.
-    unsafe { free(parser) };
-}
-
-/// Undoes the escapes in what `capture-pane -C` prints. The parser does this for output by itself.
-///
-/// # Arguments
-/// - `data`: the bytes to change back. Backslashes in it that don't start an escape stay.
-///
-/// # Returns
-/// The original bytes, to free with `tern_buffer_free`.
-///
-/// # Safety
-/// `data` must be readable, and not change, during the call.
-#[must_use]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tern_tmux_unescape(data: TernSlice) -> TernBuffer {
-    let mut bytes = Vec::new();
-    // SAFETY: `data` is valid during this call.
-    tmux::unescape(unsafe { data.bytes() }, &mut bytes);
-    TernBuffer::new(bytes)
+pub unsafe extern "C" fn tern_tmux_occupant(
+    connection: *const TernConnection,
+    server: TernTmuxServer,
+    session: TernSlice,
+    out: *mut TernTmuxOccupant,
+    error: *mut Option<Box<TernError>>,
+) -> NonNull<TernTask> {
+    // SAFETY: the caller passes a live connection, and the text is valid during this call.
+    let asking = unsafe {
+        (*connection)
+            .tmux
+            .occupant(&server.server(), &session.text())
+    };
+    // SAFETY: both stay valid for as long as the task exists.
+    let (out, error) = unsafe { (Out::new(out), Out::new(error)) };
+    task(
+        async move { asking.await.map(TernTmuxOccupant::from) },
+        out,
+        error,
+    )
 }
 
 // Swift passes these between threads as `nonisolated(unsafe)`. Its compiler takes that on trust, so
@@ -1524,7 +1837,6 @@ const _: () = {
     used_by_many_threads::<TernKey>();
     used_by_many_threads::<TernConnection>();
     used_by_many_threads::<TernChannel>();
-    used_by_many_threads::<TernTmuxParser>();
     used_by_one_thread_at_a_time::<TernTask>();
     used_by_one_thread_at_a_time::<TernReceiveReply>();
     used_by_one_thread_at_a_time::<TernSendReply>();
@@ -1698,12 +2010,10 @@ mod tests {
             tern_key_free(None);
             tern_connection_free(None);
             tern_channel_free(None);
-            tern_tmux_parser_free(None);
             let nothing = TernSlice::default();
             assert!(nothing.data.is_null());
             assert!(nothing.bytes().is_empty());
             assert!(tern_key_parse(nothing, ptr::null_mut(), ptr::null_mut()).is_none());
-            assert!(tern_tmux_unescape(nothing).data.is_none());
         }
     }
 
@@ -1743,44 +2053,68 @@ mod tests {
         assert!(TernBuffer::new(Vec::new()).data.is_none());
     }
 
-    #[test]
-    fn a_tmux_parser_lends_its_messages() {
-        let parser = tern_tmux_parser_new();
-        // SAFETY: the parser is alive until it is freed, and each message is read before the next.
+    /// Takes a buffer's bytes, as Swift does.
+    fn bytes(buffer: TernBuffer) -> Vec<u8> {
+        let Some(data) = buffer.data else {
+            return Vec::new();
+        };
+        // SAFETY: the buffer is owned here. It's read before it is freed, once.
         unsafe {
-            tern_tmux_parser_feed(parser, TernSlice::default());
-            tern_tmux_parser_feed(
-                parser,
-                TernSlice::new(b"%begin 1 2 1\none\n\n%end 1 2 1\n%outp"),
-            );
-            let reply = tern_tmux_parser_next(parser);
-            assert_eq!(reply.kind, TernTmuxMessageKind::Reply);
-            assert_eq!(text(reply.data), "one\n\n");
-            assert!(reply.is_requested && reply.succeeded);
-            assert_eq!(
-                tern_tmux_parser_next(parser).kind,
-                TernTmuxMessageKind::None
-            );
-
-            tern_tmux_parser_feed(
-                parser,
-                TernSlice::new(b"ut %1 a\\012b\n%pause %1\nno server\n"),
-            );
-            let output = tern_tmux_parser_next(parser);
-            assert_eq!(output.kind, TernTmuxMessageKind::Output);
-            assert_eq!(
-                (text(output.name), text(output.data)),
-                ("%1".into(), "a\nb".into())
-            );
-            let paused = tern_tmux_parser_next(parser);
-            assert_eq!(paused.kind, TernTmuxMessageKind::Paused);
-            assert_eq!(text(paused.name), "%1");
-            let line = tern_tmux_parser_next(parser);
-            assert_eq!(line.kind, TernTmuxMessageKind::Text);
-            assert_eq!(text(line.data), "no server");
-            assert!(!tern_tmux_parser_is_overflowing(parser.as_ptr()));
-            tern_tmux_parser_free(Some(parser));
+            let copy = NonNull::slice_from_raw_parts(data, buffer.len)
+                .as_ref()
+                .to_vec();
+            tern_buffer_free(buffer);
+            copy
         }
+    }
+
+    #[test]
+    fn events_from_tmux_fill_in_what_counts() {
+        let screen = TernChannelEvent::from(Event::Screen {
+            output: b"screen".to_vec(),
+            unfinished: b"\x1b[".to_vec(),
+            is_redraw: true,
+        });
+        assert_eq!(screen.kind, TernChannelEventKind::Screen);
+        assert!(screen.is_redraw);
+        assert_eq!(bytes(screen.output), b"screen");
+        assert_eq!(bytes(screen.unfinished), b"\x1b[");
+
+        let row = TernChannelEvent::from(Event::CursorRow(7));
+        assert_eq!(
+            (row.kind, row.cursor_row),
+            (TernChannelEventKind::CursorRow, 7)
+        );
+
+        let program = TernChannelEvent::from(Event::Program(Some("vim".to_owned())));
+        assert_eq!(program.kind, TernChannelEventKind::Program);
+        assert_eq!(bytes(program.output), b"vim");
+        let shell = TernChannelEvent::from(Event::Program(None));
+        assert_eq!(shell.kind, TernChannelEventKind::Program);
+        assert!(shell.output.data.is_none());
+
+        let closed = TernChannelEvent::from(Event::Closed {
+            exit_status: None,
+            connection_lost: true,
+        });
+        assert_eq!(closed.kind, TernChannelEventKind::Closed);
+        assert!(closed.connection_lost && !closed.has_exit_status);
+    }
+
+    #[test]
+    fn a_search_hands_over_what_it_found() {
+        let found = TernTmuxFindings::from(Search {
+            is_conclusive: true,
+            found: Some(Program {
+                path: "/usr/bin/tmux".to_owned(),
+                version: "3.5a".to_owned(),
+            }),
+            custom: None,
+        });
+        assert!(found.is_conclusive);
+        assert_eq!(bytes(found.found.path), b"/usr/bin/tmux");
+        assert_eq!(bytes(found.found.version), b"3.5a");
+        assert!(found.custom.path.data.is_none());
     }
 
     #[test]

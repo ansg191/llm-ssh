@@ -20,7 +20,7 @@ Tern is an SSH client for iPhone and iPad with an AI assistant: SwiftUI on top, 
 | `llm-ssh/Views`, `llm-ssh/Theme` | SwiftUI |
 | `llm-ssh/Services/SSH` | Swift side of SSH: network I/O, the Rust bridge, keys |
 | `llm-ssh/Services/AI` | Model setup, prompts, command safety |
-| `rust/` | The `tern-ssh` crate: SSH protocol on russh, and tmux's control mode, with a C interface |
+| `rust/` | The `tern-ssh` crate: SSH protocol on russh, and shells in tmux, with a C interface |
 | `llm-sshTests`, `llm-sshUITests` | Unit and integration tests; UI tests |
 | `TestSupport/sshd` | The container that the integration tests sign in to |
 
@@ -118,6 +118,7 @@ Follow [Google's Rust style guide](https://google.github.io/styleguide/rustguide
 - **Keychain, Face ID and Secure Enclave code stays in Swift.** Rust calls back for signatures.
 - **The rules for pointers and ownership** are at the top of `rust/src/ffi.rs`. Read them before you touch either side.
 - **`rust/include/tern_ssh.h` is generated.** After changing the interface or its docs, run `UPDATE_HEADER=1 cargo test --locked --test header` and commit the result.
+- **`llm-sshTests/TmuxScreens.json` is generated too.** It has what `rust/src/tmux/screen.rs` prints, for `TmuxScreenTests` to put on a real terminal. After changing that, run `UPDATE_SCREENS=1 cargo test --locked screens_for_swift`, and then those tests.
 - **Document every exported function in full,** with its arguments and return value. Every `unsafe` function needs a `# Safety` section.
 - **A panic crashes the app on purpose** (`panic = "abort"`), so that the crash report shows the line. Don't add `catch_unwind`. Return an error for anything that isn't a bug.
 - **`rust/russh-util` is a patched copy** that belongs to the exact russh version in `Cargo.toml`. Update the two together; its `Cargo.toml` says how.

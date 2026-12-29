@@ -28,19 +28,34 @@ nonisolated enum RustRuntime {
   /// Runs a task that ends with an object or an error.
   ///
   /// Throws `CancellationError`, and drops the future, if this Swift task is cancelled first.
-  @concurrent
   static func object(
     _ start: (
       _ out: UnsafeMutablePointer<OpaquePointer?>, _ error: UnsafeMutablePointer<OpaquePointer?>
     ) -> OpaquePointer?
   ) async throws -> OpaquePointer {
+    guard let object = try await unsafe value(nil, start) else { throw RustError.unexplained }
+    return unsafe object
+  }
+
+  /// Runs a task that ends with a value or an error.
+  ///
+  /// `start` runs on the caller's actor before this waits for anything, so calls from there reach
+  /// Rust in their order. Only the polling happens elsewhere.
+  ///
+  /// Throws `CancellationError`, and drops the future, if this Swift task is cancelled first.
+  static func value<Value>(
+    _ initial: Value,
+    _ start: (
+      _ out: UnsafeMutablePointer<Value>, _ error: UnsafeMutablePointer<OpaquePointer?>
+    ) -> OpaquePointer?
+  ) async throws -> Value {
     // Rust writes here during a poll, so these have to outlive the task.
-    let out = unsafe Slot<OpaquePointer?>(nil)
+    let out = Slot(initial)
     let error = unsafe Slot<OpaquePointer?>(nil)
     guard let task = unsafe start(out.pointer, error.pointer) else { throw RustError.unexplained }
     guard await unsafe RustTask(task).finishUnlessCancelled() else { throw CancellationError() }
-    if let object = unsafe out.value { return unsafe object }
-    throw RustError(unsafe OwnedError(owning: error.value))
+    if let error = unsafe OwnedError(owning: error.value) { throw RustError(error) }
+    return unsafe out.value
   }
 }
 
@@ -284,13 +299,12 @@ nonisolated struct RustError: Error, Equatable {
   var detail: String { unsafe tern_error_detail(raw).string }
 }
 
-/// Owns a connection, a channel, a key or a tmux parser from Rust.
+/// Owns a connection, a channel or a key from Rust.
 ///
 /// It can't be copied, so it is freed exactly once.
 ///
-/// `Sendable` because any thread may use the first three, also several at once, and
-/// `TmuxControlParser` only lets one thread at a time change the last. The end of rust/src/ffi.rs
-/// has Rust's compiler check that they can take it.
+/// `Sendable` because any thread may use these three, also several at once. The end of
+/// rust/src/ffi.rs has Rust's compiler check that.
 @safe nonisolated struct RustHandle: ~Copyable, Sendable {
   nonisolated(unsafe) private let raw: OpaquePointer
   private let free: @convention(c) (OpaquePointer?) -> Void
@@ -320,14 +334,7 @@ extension TernSlice {
     unsafe data.map { unsafe Data(bytes: $0, count: Int(len)) } ?? Data()
   }
 
-  /// A copy of the bytes, for code that works on them one by one.
-  nonisolated var bytes: [UInt8] {
-    unsafe Array(UnsafeBufferPointer(start: data, count: Int(len)))
-  }
-
-  nonisolated var string: String {
-    unsafe String(decoding: UnsafeBufferPointer(start: data, count: Int(len)), as: UTF8.self)
-  }
+  nonisolated var string: String { unsafe String(decoding: copy, as: UTF8.self) }
 }
 
 extension TernBuffer {
@@ -338,6 +345,20 @@ extension TernBuffer {
   nonisolated consuming func take<Copy>(_ copy: (UnsafeBufferPointer<UInt8>) -> Copy) -> Copy {
     defer { unsafe tern_buffer_free(self) }
     return unsafe copy(UnsafeBufferPointer(start: data, count: Int(len)))
+  }
+
+  /// Takes the bytes as text.
+  ///
+  /// Call this once, as with `take`.
+  nonisolated consuming func takeString() -> String {
+    unsafe take { unsafe String(decoding: $0, as: UTF8.self) }
+  }
+
+  /// Takes the bytes as text, line by line.
+  ///
+  /// Call this once, as with `take`.
+  nonisolated consuming func takeLines() -> [String] {
+    unsafe takeString().split(separator: "\n").map(String.init)
   }
 }
 

@@ -27,6 +27,8 @@ use crate::error::{Error, TernErrorCode};
 use crate::keys::{SigningKey, TernKeyKind};
 use crate::ssh::{Channel, Connection, HostKey, Login, Output};
 
+mod tmux;
+
 // MARK: Server
 
 #[derive(Debug, thiserror::Error)]
@@ -79,6 +81,9 @@ struct Server {
     refuse_channels: bool,
     refuse_terminals: bool,
     refuse_shells: bool,
+    /// How many more channels to refuse.
+    refusals: Arc<AtomicUsize>,
+    tmux: Arc<tmux::FakeTmux>,
     log: Arc<Log>,
 }
 
@@ -118,7 +123,10 @@ impl server::Handler for Server {
         reply: ChannelOpenHandle,
         _session: &mut server::Session,
     ) -> Result<(), ServerError> {
-        if self.refuse_channels {
+        let refusals = &self.refusals;
+        let is_refused =
+            refusals.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+        if self.refuse_channels || is_refused.is_ok() {
             reply.reject(ChannelOpenFailure::ResourceShortage).await;
         } else {
             reply.accept().await;
@@ -210,7 +218,13 @@ impl server::Handler for Server {
             "eager" => session.data(channel, &b"early "[..])?,
             _ => {}
         }
+        if self.tmux.is_deaf.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         session.channel_success(channel)?;
+        if self.tmux.run(channel, &command, &self.log, session)? {
+            return Ok(());
+        }
         match name {
             "full" | "eager" => {
                 session.data(channel, &b"out"[..])?;
@@ -262,6 +276,9 @@ impl server::Handler for Server {
         data: &[u8],
         session: &mut server::Session,
     ) -> Result<(), ServerError> {
+        if self.tmux.receive(channel, data, &self.log, session)? {
+            return Ok(());
+        }
         self.log.push(format!("data {}", data.len()));
         if data.starts_with(b"echo ") {
             session.data(channel, data[5..].to_vec())?;
@@ -1301,6 +1318,46 @@ async fn stuck_input_ends_with_the_session() {
         }
     })
     .await;
+}
+
+/// Input for a program that reads nothing must not fill the memory.
+#[tokio::test]
+async fn too_much_input_closes_the_channel() {
+    const PIECE: usize = 1 << 20;
+    let live = live().await;
+    let piece = Bytes::from(vec![b'x'; PIECE]);
+    let received = || {
+        let lines = live.log.lines().into_iter();
+        let counts = lines.filter_map(|line| line.strip_prefix("data ")?.parse::<usize>().ok());
+        counts.sum::<usize>()
+    };
+
+    // What the server takes doesn't count, however much it is.
+    let shell = live.connection.open_shell(80, 24).await.unwrap();
+    for round in 1..=3 {
+        for _ in 0..30 {
+            shell.write(piece.clone());
+        }
+        within(Duration::from_secs(60), async {
+            while received() < round * 30 * PIECE {
+                time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+    }
+    assert!(shell.is_active());
+
+    live.link.send_replace(Link::Frozen);
+    let mut count = 0;
+    while shell.is_active() {
+        shell.write(piece.clone());
+        count += 1;
+        assert!(count < 1000);
+    }
+    assert!(count > 30, "closed after {count}");
+    let read = within(SOON, read_all(&shell)).await;
+    assert!(!read.connection_lost);
+    assert!(live.connection.is_active());
 }
 
 #[tokio::test]

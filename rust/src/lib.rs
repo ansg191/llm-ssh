@@ -9,9 +9,9 @@
 //! - **Secrets at rest.** The Keychain, Face ID and the Secure Enclave. A key in the enclave signs
 //!   through a callback.
 //!
-//! It also reads tmux's control mode, which keeps shells running on the server between connections.
+//! It also runs tmux on the server, for shells that go on without a connection.
 // Without `clippy::exhaustive_structs`: callers fill in most of the structs themselves, and in C a
-// new field breaks them either way. The one that only Rust fills in is `non_exhaustive`.
+// new field breaks them either way. The ones that only Rust fills in are `non_exhaustive`.
 #![warn(
     missing_debug_implementations,
     missing_docs,

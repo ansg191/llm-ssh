@@ -11,7 +11,8 @@ documentation = true
 documentation_style = "cxx"
 
 [export]
-# Public within the crate only. cbindgen exports every public constant, also from a private module.
+# Public within the crate only. cbindgen exports public constants that C can express, such as
+# integers, also from a private module.
 exclude = ["WINDOW_SIZE"]
 
 [enum]

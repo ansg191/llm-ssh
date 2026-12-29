@@ -5,7 +5,7 @@
 
 use std::collections::VecDeque;
 use std::pin::{Pin, pin};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker, ready};
 use std::time::Duration;
@@ -33,8 +33,8 @@ use crate::task;
 const GOODBYE_TIME: Duration = Duration::from_secs(2);
 /// How long keystrokes that were already queued may take to leave when their channel closes.
 const LAST_INPUT_TIME: Duration = Duration::from_secs(1);
-/// A timer that rings this much too late didn't measure silence: iOS had suspended the app.
-const OVERSLEPT: Duration = Duration::from_secs(1);
+/// How many bytes may wait for a program that doesn't read. Nobody types or pastes that much.
+const INPUT_LIMIT: usize = 64 * 1024 * 1024;
 /// RSA host keys below this are breakable enough that a signature from one proves little.
 const MINIMUM_RSA_HOST_KEY_BITS: u32 = 2048;
 
@@ -109,22 +109,13 @@ impl Status {
     }
 
     /// Finishes when the server has taken too long to show its host key.
-    ///
-    /// When the app was suspended, the server's answer may be there but not read yet, so the wait
-    /// starts over.
     async fn too_slow(&self, limit: Duration) {
         let mut greeted = self.greeted.subscribe();
-        loop {
-            let start = Instant::now();
-            if time::timeout(limit, greeted.wait_for(|greeted| *greeted))
-                .await
-                .is_ok()
-            {
-                future::pending::<()>().await;
-            }
-            if start.elapsed() < limit + OVERSLEPT {
-                break;
-            }
+        if task::within(limit, greeted.wait_for(|greeted| *greeted))
+            .await
+            .is_some()
+        {
+            future::pending::<()>().await;
         }
     }
 
@@ -137,7 +128,7 @@ impl Status {
             let start = Instant::now();
             let arrivals = self.arrivals.load(Ordering::Relaxed);
             time::sleep(limit).await;
-            if start.elapsed() < limit + OVERSLEPT
+            if start.elapsed() < limit + task::OVERSLEPT
                 && self.arrivals.load(Ordering::Relaxed) == arrivals
             {
                 break;
@@ -823,6 +814,8 @@ pub enum Output {
 /// One shell or command. Dropping it closes it.
 pub struct Channel {
     input: mpsc::UnboundedSender<Input>,
+    /// How many bytes of input haven't left yet.
+    waiting: Arc<AtomicUsize>,
     closed: Arc<watch::Sender<bool>>,
     reader: tokio::sync::Mutex<Reader>,
     status: Arc<Status>,
@@ -847,15 +840,18 @@ impl Channel {
         if let Some(first) = first {
             let _ = input.send(first);
         }
+        let waiting = Arc::new(AtomicUsize::new(0));
         let closed = Arc::new(watch::Sender::new(false));
         task::spawn(write_input(
             writer,
             queue,
+            waiting.clone(),
             closed.subscribe(),
             status.clone(),
         ));
         Self {
             input,
+            waiting,
             closed,
             reader: tokio::sync::Mutex::new(reader),
             status,
@@ -878,8 +874,15 @@ impl Channel {
     }
 
     /// Queues bytes for the program's stdin. They leave in order, as fast as the server takes them.
+    ///
+    /// If it takes none for long enough, the channel closes rather than fill the phone's memory.
     pub fn write(&self, bytes: Bytes) {
-        let _ = self.input.send(Input::Bytes(bytes));
+        let count = bytes.len();
+        if self.waiting.fetch_add(count, Ordering::Relaxed) + count > INPUT_LIMIT {
+            self.close();
+        } else {
+            let _ = self.input.send(Input::Bytes(bytes));
+        }
     }
 
     /// Tells the program that its terminal has a new size, in characters.
@@ -919,13 +922,19 @@ fn close_channel(closed: &watch::Sender<bool>, input: &mpsc::UnboundedSender<Inp
 async fn write_input(
     writer: ChannelWriteHalf<Msg>,
     mut queue: mpsc::UnboundedReceiver<Input>,
+    waiting: Arc<AtomicUsize>,
     mut closed: watch::Receiver<bool>,
     status: Arc<Status>,
 ) {
     let send = async {
         while let Some(input) = queue.recv().await {
             let sent = match input {
-                Input::Bytes(bytes) => writer.data_bytes(bytes).await,
+                Input::Bytes(bytes) => {
+                    let count = bytes.len();
+                    let sent = writer.data_bytes(bytes).await;
+                    waiting.fetch_sub(count, Ordering::Relaxed);
+                    sent
+                }
                 Input::Resize { columns, rows } => writer.window_change(columns, rows, 0, 0).await,
                 Input::End => writer.eof().await,
                 Input::Close => break,

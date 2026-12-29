@@ -127,13 +127,12 @@ final class HostTester {
       state = .testing("Reading the OS…")
       let os = try? await connection?.exec(OSDetector.command, timeout: .seconds(15))
       // On its own, since csh and its kin can't read it.
-      let search = TmuxDetection.command(customPath: settings.tmuxPath)
-      let tmux = try? await connection?.exec(search, timeout: .seconds(10))
+      let tmux = try? await connection?.findTmux(customPath: settings.tmuxPath)
       connection?.close()
       guard attempt == self.attempt else { return }
       let findings = Findings(
         os: (os?.output).flatMap(OSDetector.parse),
-        tmux: tmux.flatMap { TmuxDetection($0, customPath: settings.tmuxPath) }
+        tmux: tmux
       )
       onDetected(findings)
       state = .succeeded(Self.report(findings, settings: settings))

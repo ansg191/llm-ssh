@@ -9,15 +9,20 @@
 //! thread runs that clock and nothing else: it only ever wakes tasks, which Swift then polls.
 
 use std::ffi::c_void;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::ptr::NonNull;
 use std::sync::{Arc, OnceLock};
 use std::task::{Context, Wake, Waker};
+use std::time::Duration;
 use std::{fmt, future, thread};
 
 use tokio::runtime::{self, Handle};
+use tokio::time::{self, Instant};
 
 use crate::object::TernObject;
+
+/// A timer that rings this much too late didn't measure anything: iOS had suspended the app.
+pub const OVERSLEPT: Duration = Duration::from_secs(1);
 
 /// A future of any kind that can change threads. Its result, if any, goes somewhere else.
 pub type BoxFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
@@ -180,12 +185,29 @@ where
     drop(russh_util::runtime::spawn(future));
 }
 
+/// Runs a future to its end, or gives up on it once it has taken too long.
+///
+/// When the app was suspended, what the future waits for may be there but not read yet, so the time
+/// starts over.
+pub async fn within<F>(limit: Duration, future: F) -> Option<F::Output>
+where
+    F: Future,
+{
+    let mut future = pin!(future);
+    loop {
+        let start = Instant::now();
+        if let Ok(output) = time::timeout(limit, future.as_mut()).await {
+            return Some(output);
+        }
+        if start.elapsed() < limit + OVERSLEPT {
+            return None;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Duration;
-
-    use tokio::time;
 
     use super::*;
 
