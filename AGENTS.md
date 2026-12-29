@@ -134,6 +134,5 @@ Follow [Google's Rust style guide](https://google.github.io/styleguide/rustguide
 
 `scripts/testflight.sh --archive` makes a signed Release archive. Without the flag the script uploads it too.
 
-- It builds the working tree as it is, uncommitted changes included.
 - It deletes `build/Tern.xcarchive` first. Rename the old archive to keep its crash symbols.
 - The app declares that it uses only standard encryption. The script's header says when that stops being true.
