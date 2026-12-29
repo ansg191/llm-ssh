@@ -689,7 +689,8 @@ struct TmuxSessionTests: SessionTesting {
       }
       let output = try await connection.exec("cat \(log); rm -f \(slow) \(log)").output
       let events = output.split(separator: "\n")
-      #expect(events.count { $0 == "start" } == 3 && events.contains("ended"))
+      // A server that is too busy for a start gets another one.
+      #expect(events.count { $0 == "start" } >= 3 && events.contains("ended"), "\(events)")
       #expect(!zip(events, events.dropFirst()).contains { $0 == "end" && $1 != "ended" })
       #expect(session.keptTabCount == 2)
     }
@@ -993,7 +994,8 @@ struct TmuxSessionTests: SessionTesting {
       defer { connection.close() }
       let real = try #require(try await tmux.program(over: connection)).path
       let busy = "/tmp/\(tmux.socket)-busy"
-      // Every other list is cut short, and so is every sign of life. The first session has no name.
+      // Every other answer is cut short, and so is every sign of life. The first session has no
+      // name.
       // The system has something to say about every program, which isn't part of any answer.
       let script = """
         #!/bin/sh
@@ -1003,6 +1005,7 @@ struct TmuxSessionTests: SessionTesting {
           *@tern_alive*) echo; exit ;;
           *list-clients*) cut clients && { echo; exit; } ;;
           *list-sessions*) cut sessions && { echo; exit; } ;;
+          *display-message*) cut message && { echo; exit; } ;;
           *new-session*)
             if cut name; then
               for word; do
@@ -1042,6 +1045,7 @@ struct TmuxSessionTests: SessionTesting {
       try await Task.sleep(for: .seconds(4))
       let clients = try await tmux.clients()
       #expect(clients.count == 1)
+      #expect(try await connection.tmuxOccupant(of: "tern-busy", on: server) == .shell)
       // The next one still finds the old client, and takes over.
       let next = try await open()
       #expect(next.isReturning)

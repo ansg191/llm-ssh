@@ -1338,7 +1338,7 @@ mod tests {
     fn gives_up_without_a_pane() {
         let mut test = Test::new();
         test.start("attached");
-        let nothing = "|".repeat(screen::FORMAT.matches('|').count());
+        let nothing = "|".repeat(screen::FORMAT.matches('|').count() - 2) + "box||";
         assert_eq!(test.reply(&[&[], &[&nothing]]), "");
         assert!(test.conversation.has_failed());
     }

@@ -12,13 +12,13 @@
 //! - `conversation`: what to ask tmux, and what the answers mean for the terminal.
 //! - `screen`: puts a whole screen on a terminal.
 //!
+//! This module runs them over an SSH connection.
+//!
 //! From 3.7 on, tmux stops filling in a format once that has taken 100 ms, and leaves out the rest,
 //! or before 3.8 at least what is nested. On a busy server this can happen to any format, and tmux
 //! also reads the names in its commands as formats. So Tern has to notice when an answer or a name
 //! was cut short, and try again. A plain variable that is never empty, at the end, shows that the
 //! plain ones before it are complete.
-//!
-//! This module runs them over an SSH connection.
 
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};

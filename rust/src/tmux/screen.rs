@@ -62,7 +62,7 @@ pub struct State {
 
 /// Whether the answer to [`FORMAT`] stops before its end, because the server was too busy.
 ///
-/// It doesn't if there's no pane: then the fields are all there, and empty.
+/// It doesn't if there's no pane: then the fields are all there, but the pane's are empty.
 pub fn is_cut_short(line: &[u8]) -> bool {
     let line = String::from_utf8_lossy(line);
     let Some((pane, rest)) = line.split_once('|') else {
@@ -646,7 +646,7 @@ mod tests {
         }
         assert!(is_cut_short(b""));
         // The pane is gone, and asking again wouldn't help.
-        let nothing = "|".repeat(FIELD_COUNT);
+        let nothing = "|".repeat(FIELD_COUNT - 2) + "box||";
         assert!(!is_cut_short(nothing.as_bytes()));
         assert_eq!(State::parse(nothing.as_bytes()), None);
     }

@@ -109,7 +109,7 @@ fi
   while sleep "$7"; do
     if [ -r "/proc/$me/stat" ]; then
       p=$(cat "/proc/$me/stat")
-      p=${p##*) }
+      p=${p##*") "}
       p=${p#* }
       p=${p%% *}
     else
@@ -157,7 +157,8 @@ esac
 /// Fails if tmux doesn't say, but not if there's nothing to say because its server isn't running.
 /// A session that is missing here counts as gone, so if a busy server cuts a line short, it's asked
 /// again. The last line keeps the shell from dropping empty ones before it. What comes on the
-/// standard error isn't part of the list: some systems print a warning for every program.
+/// standard error isn't part of the list: some systems print a warning for every program. So only a
+/// second try says why the first one failed, and if that one works, the server has just started.
 const LIST: &str = r##"
 echo
 unset TMUX
@@ -170,7 +171,7 @@ while [ $n -lt 5 ]; do
       exit 0
     fi
   else
-    case $("$1" -L "$2" list-sessions 2>&1) in
+    a=$("$1" -L "$2" list-sessions 2>&1) || case $a in
     *"no server running"*|*"error connecting"*) exit 0 ;;
     *) exit 1 ;;
     esac
@@ -198,15 +199,20 @@ exit 0
 /// Finds out which program has the terminal of the session `$3`.
 ///
 /// Prints "idle" while that's the shell, else "busy" and the program's name on the next line. Fails
-/// if it can't tell. tmux itself only knows the name, and for a script that's the shell's.
+/// if it can't tell. tmux itself only knows the name, and for a script that's the shell's. A busy
+/// server may leave out its answer, so it gets a few tries.
 const OCCUPANT: &str = r##"
 echo
 unset TMUX
-p=$("$1" -L "$2" display-message -p -t "=$3:" "#{pane_pid}" 2>/dev/null)
+n=0 p=
+while [ -z "$p" ] && [ $n -lt 5 ]; do
+  p=$("$1" -L "$2" display-message -p -t "=$3:" "#{pane_pid}" 2>/dev/null)
+  n=$((n+1))
+done
 case $p in ""|*[!0-9]*) exit 1 ;; esac
 if [ -r "/proc/$p/stat" ]; then
   g=$(cat "/proc/$p/stat")
-  set -- ${g##*) }
+  set -- ${g##*") "}
   g=$6
 else
   g=$(ps -o tpgid= -p "$p" | tr -d " ")
@@ -416,6 +422,23 @@ mod tests {
         }
     }
 
+    /// The sh of a system can be any of these, and ksh is the pickiest.
+    #[test]
+    #[cfg_attr(miri, ignore = "runs a shell")]
+    fn every_shell_can_read_the_scripts() {
+        let shells = ["sh", "bash", "dash", "zsh", "ksh"].map(|name| format!("/bin/{name}"));
+        for shell in shells.iter().filter(|shell| fs::exists(shell).unwrap()) {
+            for script in [FIND, START, SHELL, LIST, END, OCCUPANT] {
+                let output = Command::new(shell)
+                    .args(["-n", "-c", script])
+                    .output()
+                    .unwrap();
+                let complaint = String::from_utf8_lossy(&output.stderr);
+                assert!(output.status.success(), "{shell}: {complaint}\n{script}");
+            }
+        }
+    }
+
     #[test]
     fn a_client_gets_all_it_needs() {
         let size = Size {
@@ -507,6 +530,9 @@ mod tests {
             assert_eq!(list("nothing", &stand_in), Some(vec![]), "{nothing}");
         }
         assert_eq!(list("broken", &format!("{warning}\nexit 1")), None);
+        // The server starts just after the first try.
+        let late = format!("if [ $n = 1 ]; then echo 'no server running' >&2; exit 1; fi\n{both}");
+        assert_eq!(list("late", &late), expected);
     }
 
     #[test]
