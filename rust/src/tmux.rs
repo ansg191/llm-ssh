@@ -12,6 +12,12 @@
 //! - `conversation`: what to ask tmux, and what the answers mean for the terminal.
 //! - `screen`: puts a whole screen on a terminal.
 //!
+//! From 3.7 on, tmux stops filling in a format once that has taken 100 ms, and leaves out the rest,
+//! or before 3.8 at least what is nested. On a busy server this can happen to any format, and tmux
+//! also reads the names in its commands as formats. So Tern has to notice when an answer or a name
+//! was cut short, and try again. A plain variable that is never empty, at the end, shows that the
+//! plain ones before it are complete.
+//!
 //! This module runs them over an SSH connection.
 
 use std::fmt;
@@ -44,6 +50,10 @@ const ANSWER_TIME: Duration = Duration::from_secs(10);
 const SHORT_TIME: Duration = Duration::from_secs(3);
 /// How long the server may take to notice that a client is gone and to make room for a command.
 const LEAVING_TIME: Duration = Duration::from_secs(2);
+/// How often a session is started before Tern gives up, if the server is too busy for it.
+const MOST_STARTS: usize = 5;
+/// The time between two starts, for the server to do something else and to close a channel.
+const START_PAUSE: Duration = Duration::from_millis(200);
 /// How much of a command's output is kept. More than this isn't an answer.
 const OUTPUT_LIMIT: usize = 256 * 1024;
 
@@ -234,14 +244,17 @@ impl Tmux {
         let command = server.start_command(session, size);
         // One look of the server's may come late, and the sign before it early.
         let seconds_between_signs = server.check_interval.as_secs() * 2 / 3;
-        let conversation = Conversation::new(session, size, seconds_between_signs);
+        let session = session.to_owned();
         let connection = self.connection.clone();
         let turn = self.turn();
         async move {
             let mut turn = turn.await;
             turn.check()?;
             let limit = turn.limit(START_TIME);
-            let shell = Shell::open(&connection, command, conversation, limit).await;
+            let new_conversation = || Conversation::new(&session, size, seconds_between_signs);
+            let is_cut_short = |failure: &str| command::is_cut_short(failure, &session);
+            let shell =
+                Shell::open(&connection, &command, new_conversation, is_cut_short, limit).await;
             turn.record(&shell);
             shell
         }
@@ -405,22 +418,57 @@ impl fmt::Debug for Shell {
 }
 
 impl Shell {
-    /// Starts tmux, which gets `limit` to answer once the server runs it.
+    /// Starts tmux, again if the server was too busy, as `is_cut_short` finds out from the reason.
+    ///
+    /// tmux gets `limit` to answer each time, once the server runs it.
     async fn open(
         connection: &Connection,
-        command: String,
-        conversation: Conversation,
+        command: &str,
+        new_conversation: impl Fn() -> Conversation,
+        is_cut_short: impl Fn(&str) -> bool,
         limit: Duration,
     ) -> Result<Arc<Self>> {
         // The server may not even say that it runs it. But the way there and back can take longer
         // than a short limit, and that isn't tmux's fault.
         let shell = answer_within(START_TIME, async {
-            let shell = Self {
-                channel: connection.exec_with_input(command.into_bytes()).await?,
-                conversation: Mutex::new(conversation),
-            };
-            answer_within(limit, shell.wait_until_ready(connection)).await?;
-            Ok(Arc::new(shell))
+            // The client that failed before this one. It may have a session without a name, which
+            // the next start ends. Until then its output needs somewhere to go, or it would hang.
+            let mut failed = None;
+            let mut start_count = 0;
+            let mut is_busy = false;
+            loop {
+                let command = command.as_bytes().to_vec();
+                let error = match connection.exec_with_input(command).await {
+                    Ok(channel) => {
+                        let shell = Self {
+                            channel,
+                            conversation: Mutex::new(new_conversation()),
+                        };
+                        match answer_within(limit, shell.wait_until_ready(connection)).await {
+                            Ok(()) => return Ok(Arc::new(shell)),
+                            Err(error) => {
+                                failed = Some(shell);
+                                error
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        // The server may only have room for one of them.
+                        drop(failed.take());
+                        error
+                    }
+                };
+                start_count += 1;
+                is_busy |= error.code == TernErrorCode::TmuxFailed && is_cut_short(&error.detail);
+                let may_pass = matches!(
+                    error.code,
+                    TernErrorCode::TmuxFailed | TernErrorCode::ChannelRefused
+                );
+                if !is_busy || !may_pass || start_count == MOST_STARTS {
+                    return Err(error);
+                }
+                time::sleep(START_PAUSE).await;
+            }
         })
         .await?;
         task::spawn(tick(Arc::downgrade(&shell)));

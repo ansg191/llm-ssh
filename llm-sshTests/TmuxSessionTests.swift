@@ -260,18 +260,15 @@ struct TmuxSessionTests: SessionTesting {
       let tab = try #require(session.selectedTab)
       type("here=still; echo set-$((1+1))\r", in: tab)
       try await waitForScreen(tab, toShow: "set-2")
-      func client() async throws -> String {
-        try await tmux.run("list-clients -F '#{client_pid}'").output
-      }
-      let old = try await client()
+      let old = try await tmux.clients()
       // It only comes back if that doesn't happen all the time.
       try await Task.sleep(for: .seconds(5))
       try await tmux.run("detach-client -s '=\(try #require(tab.tmuxSession))'")
       for _ in 0..<50 {
-        if try await client() != old { break }
+        if try await tmux.clients() != old { break }
         try await Task.sleep(for: .milliseconds(100))
       }
-      #expect(try await client() != old)
+      #expect(try await tmux.clients() != old)
       type("echo is-$here\r", in: tab)
       try await waitForScreen(tab, toShow: "is-still")
       #expect(session.phase == .connected)
@@ -918,9 +915,7 @@ struct TmuxSessionTests: SessionTesting {
         rows: 24
       )
       defer { shell.close() }
-      let client = try await tmux.run("list-clients -F '#{client_pid}'").output
-        .trimmingCharacters(in: .whitespacesAndNewlines)
-      #expect(Int(client) != nil)
+      let client = try #require(try await tmux.clients().first)
       // Bursts of output, as from a build, with a line for each outside of tmux.
       let log = "/tmp/\(tmux.socket)-log"
       let loop = """
@@ -948,7 +943,7 @@ struct TmuxSessionTests: SessionTesting {
       let after = try await bursts()
       let screen = try await tmux.run("capture-pane -p \(target)").output
       #expect(after > before, "\(screen.suffix(600))")
-      #expect(try await tmux.run("list-clients").output.isEmpty)
+      #expect(try await tmux.clients().isEmpty)
       // tmux 3.7 doesn't list a client that is stuck on its way out. A dead one stays as a zombie
       // while its sshd is stopped. BusyBox's ps has no -A.
       let processes = "(ps -A -o pid,stat 2>/dev/null || ps -o pid,stat)"
@@ -974,18 +969,85 @@ struct TmuxSessionTests: SessionTesting {
       #expect(!shell.isReturning)
       // Two looks at whether Tern is there, and a bit.
       try await Task.sleep(for: .seconds(9))
-      let clients = try await tmux.run("list-clients").output
-      #expect(clients.split(separator: "\n").count == 1, "\(clients)")
+      let clients = try await tmux.clients()
+      #expect(clients.count == 1)
       // The next one takes over.
       let next = try await open()
       #expect(next.isReturning)
-      let after = try await tmux.run("list-clients").output
-      #expect(after.split(separator: "\n").count == 1, "\(after)")
+      let after = try await tmux.clients()
+      #expect(after.count == 1)
       #expect(after != clients)
       // Nobody can look up what was typed.
       next.write(Array("secret".utf8)[...])
       try await Task.sleep(for: .milliseconds(300))
       #expect(try await !tmux.run("show-messages").output.contains("send-keys"))
+      next.close()
+    }
+  }
+
+  /// On a busy server, tmux 3.7 and later leave out parts of their answers, and take names for
+  /// empty ones.
+  @Test func copesWithABusyServer() async throws {
+    try await runWithTmux {
+      let connection = try await TestServer.connect()
+      defer { connection.close() }
+      let real = try #require(try await tmux.program(over: connection)).path
+      let busy = "/tmp/\(tmux.socket)-busy"
+      // Every other list is cut short, and so is every sign of life. The first session has no name.
+      // The system has something to say about every program, which isn't part of any answer.
+      let script = """
+        #!/bin/sh
+        echo "$0: no version information available" >&2
+        cut() { if [ -e \(busy).$1 ]; then rm \(busy).$1; return 1; fi; echo >\(busy).$1; }
+        case "$*" in
+          *@tern_alive*) echo; exit ;;
+          *list-clients*) cut clients && { echo; exit; } ;;
+          *list-sessions*) cut sessions && { echo; exit; } ;;
+          *new-session*)
+            if cut name; then
+              for word; do
+                shift
+                [ "$word" = tern-busy ] && word=
+                set -- "$@" "$word"
+              done
+            fi ;;
+        esac
+        exec \(real) "$@"
+        """
+      _ = try await connection.exec(
+        "echo \(ShellSession.shellQuote(script)) >\(busy); chmod +x \(busy)"
+      )
+      var server = TmuxServer(path: busy, socket: tmux.socket)
+      server.checkInterval = 1
+      func open() async throws -> SSHChannel {
+        try await connection.openTmux(session: "tern-busy", on: server, columns: 80, rows: 24)
+      }
+      let shell = try await open()
+      #expect(!shell.isReturning)
+      // The one without a name is gone, and its client doesn't hang.
+      #expect(try await tmux.sessions() == ["tern-busy"])
+      let processes = "(ps -A -o args 2>/dev/null || ps -o args)"
+      var running = 0
+      for _ in 0..<20 where running != 2 {
+        try await Task.sleep(for: .milliseconds(100))
+        // BusyBox puts a name in braces in front.
+        let command = "\(processes) | grep -Ec '^([{].*[}] )?\(real) -L \(tmux.socket) .*-C'"
+        let output = try await connection.exec(command).output
+        running = Int(output.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+      }
+      #expect(running == 2, "The server, which was a client's child, and the new client")
+      #expect(try await connection.tmuxSessions(on: server) == ["tern-busy"])
+
+      // Nobody can tell whether Tern shows signs of life, so it counts as there.
+      try await Task.sleep(for: .seconds(4))
+      let clients = try await tmux.clients()
+      #expect(clients.count == 1)
+      // The next one still finds the old client, and takes over.
+      let next = try await open()
+      #expect(next.isReturning)
+      let after = try await tmux.clients()
+      #expect(after.count == 1)
+      #expect(after != clients)
       next.close()
     }
   }
@@ -1016,8 +1078,9 @@ struct TmuxSessionTests: SessionTesting {
 nonisolated struct TmuxTestServer {
   let socket = "tern-test-\(TestServer.port ?? 0)-\(UUID().uuidString.prefix(8))"
 
+  /// A test can keep the server so busy that the usual time isn't enough.
   func program(over connection: SSHConnection) async throws -> TmuxProgram? {
-    try await connection.findTmux(customPath: "").found
+    try await connection.findTmux(customPath: "", limit: .seconds(60)).found
   }
 
   @discardableResult
@@ -1030,9 +1093,10 @@ nonisolated struct TmuxTestServer {
 
   /// Ends the server and all of its sessions, and returns once it's gone.
   ///
-  /// It stays until its last client has left, and turns new ones away meanwhile.
+  /// It stays until its last client has left, and turns new ones away meanwhile. What a test wrote
+  /// next to the socket's name in /tmp goes as well.
   func end() async throws {
-    try await run("kill-server")
+    try await run("kill-server; sh -c 'rm -f /tmp/\(socket)-*'")
     for _ in 0..<40 {
       let answer = try await run("list-sessions 2>&1").output
       if !answer.contains("exited") { return }
@@ -1040,8 +1104,34 @@ nonisolated struct TmuxTestServer {
     }
   }
 
+  /// The names of the sessions.
+  ///
+  /// One without a name counts as well.
   func sessions() async throws -> Set<String> {
-    let result = try await run("list-sessions -F '#{session_name}' 2>/dev/null")
-    return Set(result.output.split(whereSeparator: \.isNewline).map(String.init))
+    let lines = try await list("sessions", format: "#{session_name}:#{session_id}") {
+      $0.contains(":$")
+    }
+    return Set(lines.map { String($0.prefix { $0 != ":" }) })
+  }
+
+  /// The process IDs of the clients.
+  func clients() async throws -> [Int] {
+    try await list("clients", format: "#{client_pid}") { Int($0) != nil }.compactMap { Int($0) }
+  }
+
+  /// Lists something, again if a busy tmux leaves out a part of a line, or all of it.
+  private func list(
+    _ things: String,
+    format: String,
+    isComplete: (Substring) -> Bool
+  ) async throws -> [Substring] {
+    var lines: [Substring] = []
+    for _ in 0..<10 {
+      lines = try await run("list-\(things) -F '\(format)' 2>/dev/null").output
+        .split(separator: "\n", omittingEmptySubsequences: false)
+        .dropLast()
+      if lines.allSatisfy(isComplete) { break }
+    }
+    return lines
   }
 }

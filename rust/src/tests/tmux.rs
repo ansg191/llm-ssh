@@ -3,7 +3,7 @@
 //! What a real one does is up to the end-to-end tests in Swift. These are about time, turns and
 //! connections, where a real one takes too long or doesn't do what a test needs.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::AtomicBool;
 
 use super::*;
@@ -21,8 +21,8 @@ pub struct FakeTmux {
     sessions: Mutex<Vec<String>>,
     /// What the search for tmux prints, and its exit status if it ends.
     search: Mutex<(String, Option<u32>)>,
-    /// What a client says instead of having a session.
-    complaint: Mutex<Option<String>>,
+    /// What the next clients say instead of having a session.
+    complaints: Mutex<VecDeque<String>>,
     /// The clients by channel, each with the start of a line that it hasn't finished sending.
     clients: Mutex<HashMap<ChannelId, Client>>,
 }
@@ -42,7 +42,7 @@ impl Default for FakeTmux {
             is_deaf: AtomicBool::default(),
             sessions: Mutex::default(),
             search: Mutex::new((search.to_owned(), Some(0))),
-            complaint: Mutex::default(),
+            complaints: Mutex::default(),
             clients: Mutex::default(),
         }
     }
@@ -85,9 +85,14 @@ impl FakeTmux {
             if hangs {
                 return Ok(true);
             }
-            if let Some(complaint) = &*self.complaint.lock().unwrap() {
+            if let Some(complaint) = self.complaints.lock().unwrap().pop_front() {
                 let output = format!("__TERN_TMUX__ created\n{complaint}\n");
-                answer(session, &output, 1)?;
+                if complaint.starts_with('%') {
+                    // The client may have a session all the same, or wait for the terminal.
+                    session.data(channel, output.into_bytes())?;
+                } else {
+                    answer(session, &output, 1)?;
+                }
                 return Ok(true);
             }
             let start = if sessions.contains(&name) {
@@ -163,7 +168,7 @@ impl FakeTmux {
                 let number = client.reply_count;
                 output += &format!("%begin 1 {number} 1\n");
                 if command.contains("#{pane_id}") {
-                    output += "%0|80|24|0|0|0|0|0|0|1|0|0|0|0|1|0|0|0|0|0|0|23||zsh|\n";
+                    output += "%0|80|24|0|0|0|0|0|0|1|0|0|0|0|1|0|0|0|0|0|0|23||zsh|||%0\n";
                 } else if command.contains("-J") {
                     output += "a prompt $\n";
                 }
@@ -219,6 +224,12 @@ impl Test {
     ) -> impl Future<Output = Result<Vec<String>, Error>> + use<> {
         let sessions: Vec<_> = sessions.iter().map(|&name| name.to_owned()).collect();
         self.tmux.end(&server(), &sessions, client)
+    }
+
+    /// Makes the next client that hasn't got a reason yet fail with this one.
+    fn complain(&self, reason: &str) {
+        let mut complaints = self.fake.complaints.lock().unwrap();
+        complaints.push_back(reason.to_owned());
     }
 
     /// What ran on the tmux server, in this order.
@@ -354,15 +365,83 @@ async fn a_shell_shows_signs_of_life_until_it_closes() {
 #[tokio::test]
 async fn a_failure_says_why() {
     let test = Test::new().await;
-    let complain = |reason: &str| *test.fake.complaint.lock().unwrap() = Some(reason.to_owned());
-    complain("no space left on device");
+    test.complain("no space left on device");
     let error = within(SOON, test.open("tern-1")).await.err().unwrap();
     let reason = "no space left on device";
     assert_eq!(error, Error::new(TernErrorCode::TmuxFailed, reason));
-    complain("%begin 1 1 0\nduplicate session\n%error 1 1 0");
+    test.complain("%begin 1 1 0\nduplicate session\n%error 1 1 0");
     let error = within(SOON, test.open("tern-1")).await.err().unwrap();
     let reason = "duplicate session";
     assert_eq!(error, Error::new(TernErrorCode::TmuxFailed, reason));
+    assert_eq!(test.runs().len(), 2, "another start wouldn't help");
+}
+
+/// From 3.7 on, a busy tmux takes the names in its commands for empty ones.
+#[tokio::test(start_paused = true)]
+async fn a_start_that_was_cut_short_is_tried_again() {
+    let test = Test::new().await;
+    let start_count = |session: &str| {
+        let run = format!("start {session}");
+        test.runs().iter().filter(|&other| *other == run).count()
+    };
+    let cut_short = "%begin 1 1 0\nambiguous option: \n%error 1 1 0";
+    let no_name = "%begin 1 1 0\ncan't find session: tern-2\n%error 1 1 0";
+    for (session, reason) in [("tern-1", cut_short), ("tern-2", no_name)] {
+        test.complain(reason);
+        // tmux's server quits after that, maybe just when the next client arrives.
+        test.complain("server exited unexpectedly");
+        let shell = test.open(session).await.unwrap();
+        assert!(shell.is_active() && !shell.is_returning());
+        assert_eq!(start_count(session), 3);
+    }
+
+    // Not forever.
+    for _ in 0..10 {
+        test.complain(cut_short);
+    }
+    let error = test.open("tern-3").await.err().unwrap();
+    assert_eq!(error.code, TernErrorCode::TmuxFailed);
+    assert_eq!(error.detail.trim_end(), "ambiguous option:");
+    assert_eq!(start_count("tern-3"), 5);
+}
+
+/// If nobody takes its output, a client hangs, and it has some until its session is ended.
+#[tokio::test(start_paused = true)]
+async fn a_client_that_failed_stays_until_the_next_start_is_done() {
+    let test = Test::new().await;
+    test.complain("%begin 1 1 0\ncan't find session: tern-1\n%error 1 1 0");
+    let _shell = test.open("tern-1").await.unwrap();
+    test.log.wait_for("close").await;
+    let expected = [
+        "tmux start tern-1",
+        "tmux start tern-1",
+        "tmux ready tern-1",
+        "close",
+    ];
+    assert_eq!(starts_and_closes(&test), expected);
+
+    // Unless the server has no room for both.
+    let test = Test::new().await;
+    test.complain("%begin 1 1 0\ncan't find session: tern-1\n%error 1 1 0");
+    let refuse = async {
+        test.log.wait_for("tmux start tern-1").await;
+        test.refusals.store(1, Ordering::SeqCst);
+    };
+    let (shell, ()) = tokio::join!(test.open("tern-1"), refuse);
+    assert!(shell.unwrap().is_active());
+    let expected = [
+        "tmux start tern-1",
+        "close",
+        "tmux start tern-1",
+        "tmux ready tern-1",
+    ];
+    assert_eq!(starts_and_closes(&test), expected);
+}
+
+fn starts_and_closes(test: &Test) -> Vec<String> {
+    let mut lines = test.log.lines();
+    lines.retain(|line| line == "close" || line.starts_with("tmux "));
+    lines
 }
 
 #[tokio::test]

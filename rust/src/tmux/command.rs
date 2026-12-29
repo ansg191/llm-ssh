@@ -57,6 +57,13 @@ echo TERN_TMUX_DONE=1
 /// or a client goes away, just when a client in control mode connects. So an old client has to be
 /// gone before the new one starts, and clients start and sessions end one after the other.
 ///
+/// Only the clients in the first list are old. One that comes later may belong to a start that has
+/// overtaken this one.
+///
+/// A busy server may cut an answer short, so an ID at the end of a line shows that it's complete.
+/// It may also cut short the name of the new session, and then makes one without a name. That one
+/// is of no use to anybody, so the next start of a new session ends it.
+///
 /// The style is what tmux answers programs that ask for the terminal's colors. It isn't drawn.
 /// Without the limit on messages, tmux would keep a log of everything that was typed, passwords
 /// included.
@@ -68,15 +75,32 @@ unset TMUX TMUX_PANE
 start=created
 if "$1" -L "$2" has-session -t "=$3" 2>/dev/null; then
   start=attached
-  for p in $("$1" -L "$2" list-clients -t "=$3" \
-    -F "#{?client_control_mode,#{client_pid},}" 2>/dev/null); do
-    kill -9 "$p" 2>/dev/null
-  done
-  n=0
-  while [ $n -lt 40 ] && "$1" -L "$2" list-clients -t "=$3" \
-    -F "#{?client_control_mode,old,}" 2>/dev/null | grep -q old; do
+  n=0 old=none
+  while [ $n -lt 40 ]; do
+    now=" $("$1" -L "$2" list-clients -t "=$3" \
+      -F "#{client_control_mode}:#{client_pid}" 2>/dev/null | sed "s/^\$/cut:/" | tr "\n" " ")"
+    case $now in
+    *": "*) ;;
+    *)
+      if [ "$old" = none ]; then
+        old=
+        for c in $now; do
+          case $c in 1:*) old="$old $c"; kill -9 "${c#1:}" 2>/dev/null ;; esac
+        done
+      fi
+      left=
+      for c in $old; do
+        case $now in *" $c "*) left=1 ;; esac
+      done
+      [ -n "$left" ] || break ;;
+    esac
     n=$((n+1))
     sleep 0.05 2>/dev/null || sleep 1
+  done
+else
+  for s in $("$1" -L "$2" list-sessions \
+    -F "#{session_name}:#{session_id}" 2>/dev/null | grep "^:."); do
+    "$1" -L "$2" kill-session -t "${s#:}" 2>/dev/null
   done
 fi
 (
@@ -93,7 +117,9 @@ fi
     fi
     [ "$p" = $$ ] || exit
     now=$("$1" -L "$2" list-clients -t "=$3" \
-      -F "#{client_pid} #{@tern_alive}" 2>/dev/null | grep "^$$ ")
+      -F "#{@tern_alive} #{client_pid}" 2>/dev/null |
+      sed -n -e "/[0-9]\$/!s/.*/cut/p" -e "/ $$\$/p")
+    case $now in *cut*) continue ;; esac
     [ "$now" = "$last" ] && kill -9 $$
     last=$now
   done
@@ -129,14 +155,29 @@ esac
 /// Prints the names of all sessions.
 ///
 /// Fails if tmux doesn't say, but not if there's nothing to say because its server isn't running.
+/// A session that is missing here counts as gone, so if a busy server cuts a line short, it's asked
+/// again. The last line keeps the shell from dropping empty ones before it. What comes on the
+/// standard error isn't part of the list: some systems print a warning for every program.
 const LIST: &str = r##"
 echo
 unset TMUX
-if a=$("$1" -L "$2" list-sessions -F "#{session_name}" 2>&1); then
-  echo "$a"
-else
-  case $a in "no server running"*|"error connecting"*) ;; *) exit 1 ;; esac
-fi
+n=0
+while [ $n -lt 5 ]; do
+  if a=$("$1" -L "$2" list-sessions -F "#{session_name}:#{session_id}" 2>/dev/null &&
+    echo ":\$0"); then
+    if ! echo "$a" | grep -qv ":[$][0-9][0-9]*$"; then
+      echo "$a" | sed "s/:[$][0-9]*$//"
+      exit 0
+    fi
+  else
+    case $("$1" -L "$2" list-sessions 2>&1) in
+    *"no server running"*|*"error connecting"*) exit 0 ;;
+    *) exit 1 ;;
+    esac
+  fi
+  n=$((n+1))
+done
+exit 1
 "##;
 
 /// Ends the sessions from `$3` on, and prints the names of those that were there.
@@ -268,6 +309,14 @@ pub fn search_result(output: &str) -> Option<Search> {
     })
 }
 
+/// Whether tmux couldn't start a session only because its server was too busy.
+///
+/// Then a name in [`START`] came out empty: that of an option, or that of the session, which is
+/// missed afterwards.
+pub fn is_cut_short(failure: &str, session: &str) -> bool {
+    failure.trim_end().ends_with(':') || failure == format!("can't find session: {session}")
+}
+
 /// The names of sessions in what a command printed.
 pub fn names(output: &str) -> Vec<String> {
     let lines = output.lines().filter(|line| !line.is_empty());
@@ -299,6 +348,9 @@ pub fn occupant(output: &str) -> Option<Occupant> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::{self, Permissions};
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::process::{self, Child, Command, Output};
     use std::time::Duration;
 
     use super::*;
@@ -318,6 +370,27 @@ mod tests {
             background: 0x0b_0d10,
             check_interval: Duration::from_secs(30),
         }
+    }
+
+    /// Runs a command line with a script in tmux's place.
+    ///
+    /// The script finds in `$n` how often it was asked for a list.
+    fn run(name: &str, stand_in: &str, command: impl Fn(&Server) -> String) -> Output {
+        let directory = std::env::temp_dir().join(format!("tern-{}-{name}", process::id()));
+        fs::create_dir(&directory).unwrap();
+        let path = directory.join("tmux");
+        let count = "case \"$3\" in list-*) echo >>\"$0.lists\" ;; esac\n\
+            n=$(grep -c '' \"$0.lists\" 2>/dev/null)";
+        fs::write(&path, format!("#!/bin/sh\n{count}\n{stand_in}\n")).unwrap();
+        fs::set_permissions(&path, Permissions::from_mode(0o700)).unwrap();
+        let server = Server {
+            path: path.to_str().unwrap().to_owned(),
+            ..server()
+        };
+        let mut sh = Command::new("/bin/sh");
+        let output = sh.args(["-c", &command(&server)]).output().unwrap();
+        fs::remove_dir_all(&directory).unwrap();
+        output
     }
 
     #[test]
@@ -359,6 +432,83 @@ mod tests {
         );
     }
 
+    /// The one that comes later belongs to a start that has overtaken this one.
+    #[test]
+    #[cfg_attr(miri, ignore = "runs a script")]
+    fn a_start_only_ends_the_clients_that_were_there() {
+        let start = || Command::new("sleep").arg("60").spawn().unwrap();
+        let [old, terminal, new]: [Child; 3] = [start(), start(), start()];
+        // The first list is cut short.
+        let stand_in = format!(
+            "case $3.$n in\n\
+            list-clients.1) echo ;;\n\
+            list-clients.2) echo 1:{old}; echo 0:{terminal} ;;\n\
+            list-clients.3) echo 1:{old}; echo 0:{terminal}; echo 1:{new} ;;\n\
+            list-clients.*) echo 0:{terminal}; echo 1:{new} ;;\n\
+            -N.*) echo \"$n lists\" ;;\n\
+            esac",
+            old = old.id(),
+            terminal = terminal.id(),
+            new = new.id(),
+        );
+        let size = Size {
+            columns: 80,
+            rows: 24,
+        };
+        let output = run("start", &stand_in, |server| {
+            let server = Server {
+                check_interval: Duration::from_secs(1),
+                ..server.clone()
+            };
+            server.start_command("tern-1", size)
+        });
+        let mut children = [old, terminal, new];
+        let have_ended = children
+            .each_mut()
+            .map(|child| child.try_wait().unwrap().is_some());
+        for child in &mut children {
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
+        assert_eq!(have_ended, [true, false, false]);
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(text, format!("\n{MARKER} attached\n4 lists\n"));
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "runs a script")]
+    fn a_list_is_complete_or_fails() {
+        let list = |name: &str, stand_in: &str| {
+            let output = run(name, stand_in, Server::list_command);
+            let text = String::from_utf8(output.stdout).unwrap();
+            output.status.success().then(|| names(&text))
+        };
+        let both = "echo 'tern-1:$0'; echo 'tern-2:$13'";
+        let expected = Some(vec!["tern-1".to_owned(), "tern-2".to_owned()]);
+        assert_eq!(list("whole", both), expected);
+        // Some systems do that for every program.
+        let warning = "echo 'tmux: no version information available' >&2";
+        assert_eq!(list("warning", &format!("{warning}\n{both}")), expected);
+        for cut in [
+            "echo 'tern-1:$0'; echo",
+            "echo; echo 'tern-2:$13'",
+            "echo 'tern-1:'",
+        ] {
+            let sometimes = format!("if [ $n -lt 3 ]; then {cut}; else {both}; fi");
+            assert_eq!(list("sometimes", &sometimes), expected, "{cut}");
+            assert_eq!(list("always", cut), None, "{cut}");
+        }
+
+        for nothing in [
+            "no server running on /tmp/tern",
+            "error connecting to /tmp/tern",
+        ] {
+            let stand_in = format!("{warning}\necho '{nothing}' >&2; exit 1");
+            assert_eq!(list("nothing", &stand_in), Some(vec![]), "{nothing}");
+        }
+        assert_eq!(list("broken", &format!("{warning}\nexit 1")), None);
+    }
+
     #[test]
     fn reads_what_the_search_prints() {
         let output = "Rocky Linux release 9\n\
@@ -384,6 +534,21 @@ mod tests {
             custom: None,
         };
         assert_eq!(search_result(other), Some(nothing));
+    }
+
+    #[test]
+    fn knows_a_start_that_was_cut_short() {
+        for (failure, expected) in [
+            ("ambiguous option:", true),
+            ("duplicate session: ", true),
+            ("can't find session: tern-1", true),
+            ("can't find session: tern-2", false),
+            ("invalid option: message-limit", false),
+            ("no space for a new pane", false),
+            ("", false),
+        ] {
+            assert_eq!(is_cut_short(failure, "tern-1"), expected, "{failure:?}");
+        }
     }
 
     #[test]

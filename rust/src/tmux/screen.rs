@@ -5,18 +5,19 @@ use super::Size;
 /// Asks tmux for what [`State::parse`] reads.
 ///
 /// A variable that a version doesn't have comes out empty. The title is the last, since it can have
-/// anything in it, and is left out while it's only the name of the server.
+/// anything in it. Then the pane's ID comes again, for [`is_cut_short`]. That only works if none of
+/// the variables is inside another.
 pub const FORMAT: &str = concat!(
     "#{pane_id}|#{pane_width}|#{pane_height}|#{history_size}|#{cursor_x}|#{cursor_y}|",
     "#{alternate_on}|#{alternate_saved_x}|#{alternate_saved_y}|#{cursor_flag}|#{insert_flag}|",
     "#{keypad_cursor_flag}|#{keypad_flag}|#{origin_flag}|#{wrap_flag}|#{mouse_standard_flag}|",
     "#{mouse_button_flag}|#{mouse_all_flag}|#{mouse_utf8_flag}|#{mouse_sgr_flag}|",
     "#{scroll_region_upper}|#{scroll_region_lower}|#{bracket_paste_flag}|",
-    "#{pane_current_command}|#{?#{==:#{pane_title},#{host}},,#{pane_title}}",
+    "#{pane_current_command}|#{host}|#{pane_title}|#{pane_id}",
 );
 
-/// How many fields the format has.
-const FIELD_COUNT: usize = 25;
+/// How many fields the format has before the second ID.
+const FIELD_COUNT: usize = 26;
 
 /// Clears everything that `ESC c` clears, and what SwiftTerm keeps in spite of it.
 ///
@@ -59,12 +60,29 @@ pub struct State {
     pub title: String,
 }
 
+/// Whether the answer to [`FORMAT`] stops before its end, because the server was too busy.
+///
+/// It doesn't if there's no pane: then the fields are all there, and empty.
+pub fn is_cut_short(line: &[u8]) -> bool {
+    let line = String::from_utf8_lossy(line);
+    let Some((pane, rest)) = line.split_once('|') else {
+        return true;
+    };
+    !rest
+        .strip_suffix(pane)
+        .is_some_and(|rest| rest.ends_with('|'))
+}
+
 impl State {
-    /// Reads the answer to [`FORMAT`].
+    /// Reads the answer to [`FORMAT`]. `None` if it isn't complete, or if there's no pane.
     pub fn parse(line: &[u8]) -> Option<Self> {
+        if is_cut_short(line) {
+            return None;
+        }
         let line = String::from_utf8_lossy(line);
+        let (line, _) = line.rsplit_once('|')?;
         let fields: Vec<_> = line.splitn(FIELD_COUNT, '|').collect();
-        let [pane, .., title] = fields[..] else {
+        let [pane, .., host, title] = fields[..] else {
             return None;
         };
         let id = pane.strip_prefix('%')?;
@@ -107,7 +125,12 @@ impl State {
             } else {
                 flag(22)
             },
-            title: title.replace(char::is_control, ""),
+            // As long as no program has set one, it's the name of the server.
+            title: if title == host {
+                String::new()
+            } else {
+                title.replace(char::is_control, "")
+            },
         })
     }
 }
@@ -569,7 +592,7 @@ mod tests {
 
     #[test]
     fn reads_the_state_of_a_pane() {
-        let line = "%12|80|24|7|3|9|1|2|22|0|1|1|1|1|0|0|1|0|0|1|1|20|1|vim|a | title\x07";
+        let line = "%12|80|24|7|3|9|1|2|22|0|1|1|1|1|0|0|1|0|0|1|1|20|1|vim|box|a | title\x07|%12";
         let expected = State {
             pane: "%12".to_owned(),
             size: Size {
@@ -595,13 +618,37 @@ mod tests {
         for other in [
             "can't find pane",
             "",
-            "%|80|24",
+            "%|80|24|%",
             &line.replace("|80|", "|0|"),
         ] {
             assert_eq!(State::parse(other.as_bytes()), None, "from {other:?}");
         }
-        // As many as there are in the format.
-        assert_eq!(FORMAT.split('|').count(), FIELD_COUNT);
+        let state = State::parse(line.replace("a | title\x07", "box").as_bytes()).unwrap();
+        assert_eq!(state.title, "");
+        // As many as there are in the format, and the ID once more.
+        let fields: Vec<_> = FORMAT.split('|').collect();
+        assert_eq!(fields.len(), FIELD_COUNT + 1);
+        for field in fields {
+            assert_eq!(field.matches('#').count(), 1, "{field}");
+        }
+    }
+
+    /// tmux stops before one of the variables, or at the start.
+    #[test]
+    fn knows_an_answer_that_was_cut_short() {
+        let line = "%1|80|24|0|0|0|0|0|0|1|0|0|0|0|1|0|0|0|0|0|0|23||zsh|box|a|b%1|%1";
+        assert!(State::parse(line.as_bytes()).is_some());
+        assert!(!is_cut_short(line.as_bytes()));
+        for (end, _) in line.match_indices('|') {
+            let start = &line[..=end];
+            assert!(is_cut_short(start.as_bytes()), "{start}");
+            assert_eq!(State::parse(start.as_bytes()), None, "{start}");
+        }
+        assert!(is_cut_short(b""));
+        // The pane is gone, and asking again wouldn't help.
+        let nothing = "|".repeat(FIELD_COUNT);
+        assert!(!is_cut_short(nothing.as_bytes()));
+        assert_eq!(State::parse(nothing.as_bytes()), None);
     }
 
     /// Nobody has such a terminal, but it mustn't crash the app.
@@ -610,7 +657,7 @@ mod tests {
         let (large, small) = (usize::MAX, isize::MIN);
         let line =
             format!("%1|80|24|{large}|{large}|{large}|1|{large}|{large}|1|0|0|0|0|1|0|0|0|0|0|")
-                + &format!("{large}|{large}||zsh|");
+                + &format!("{large}|{large}||zsh|||%1");
         let state = State::parse(line.as_bytes()).unwrap();
         // Too large for a number, or below zero, is as good as nothing.
         assert!(state.saved_cursor.1 > 1000 && state.scroll_region.0 > 1000);
@@ -635,7 +682,7 @@ mod tests {
             ("python3", false),
             ("cat", false),
         ] {
-            let line = format!("%1|80|24|0|0|0|0|0|0|1|0|0|0|0|1|0|0|0|0|0|0|23||{program}|");
+            let line = format!("%1|80|24|0|0|0|0|0|0|1|0|0|0|0|1|0|0|0|0|0|0|23||{program}|||%1");
             let state = State::parse(line.as_bytes()).unwrap();
             assert_eq!(state.pastes_in_brackets, is_bracketed, "for {program}");
         }

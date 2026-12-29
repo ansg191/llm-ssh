@@ -28,6 +28,11 @@ const ALTERNATE: &str = "alternate";
 
 /// Nobody's startup files say this much.
 const LONGEST_PREAMBLE: usize = 1 << 20;
+/// How many answers in a row may be cut short before Tern does without.
+///
+/// On a very busy server most of them are, and without an answer a session doesn't start, or shows
+/// the wrong screen. So this is only here to end what would never end by itself.
+const MOST_CUT_ANSWERS: usize = 50;
 
 /// What Tern waits for an answer to.
 ///
@@ -48,6 +53,7 @@ enum Purpose {
     MainScreen,
     AlternateScreen,
     CursorRow,
+    SignOfLife,
     Other,
 }
 
@@ -68,8 +74,18 @@ impl Reply {
         self.lines().first().copied().unwrap_or_default()
     }
 
+    /// All of the text, as one line. Up to tmux 3.6 the name of a program can have a break in it.
+    fn single_line(&self) -> &[u8] {
+        self.text.strip_suffix(b"\n").unwrap_or(&self.text)
+    }
+
     fn state(&self) -> Option<State> {
-        State::parse(self.first_line())
+        State::parse(self.single_line())
+    }
+
+    /// Whether the server was too busy to say all of the state, so that it's worth asking again.
+    fn is_cut_short(&self) -> bool {
+        self.succeeded && screen::is_cut_short(self.single_line())
     }
 }
 
@@ -111,12 +127,16 @@ pub struct Conversation {
     has_stale_main_screen: bool,
     /// Whether there are more rows since the terminal was last compared with tmux.
     has_unchecked_rows: bool,
+    /// How many of the last answers were cut short.
+    cut_answer_count: usize,
     has_set_up: bool,
     has_ended: bool,
 
     seconds_between_signs: u64,
     seconds: u64,
     sign_count: u64,
+    /// Whether the last sign of life didn't arrive.
+    has_missed_sign: bool,
     /// Whether anything came in since the last second passed.
     has_news: bool,
     /// Whether anything came in since the last nudge.
@@ -145,11 +165,13 @@ impl Conversation {
             is_up_to_date: true,
             has_stale_main_screen: false,
             has_unchecked_rows: false,
+            cut_answer_count: 0,
             has_set_up: false,
             has_ended: false,
             seconds_between_signs: seconds_between_signs.max(1),
             seconds: 0,
             sign_count: 0,
+            has_missed_sign: false,
             has_news: false,
             has_news_since_nudge: true,
             has_output_since_nudge: false,
@@ -357,38 +379,53 @@ impl Conversation {
         match request.purpose {
             Purpose::SetUp => match last.state() {
                 Some(state) if last.succeeded => {
+                    self.cut_answer_count = 0;
                     self.pane = Some(state.pane);
                     self.subscribe();
                     if self.is_returning() {
                         self.request_screen(Purpose::MainScreen);
                     }
                 }
+                _ if last.is_cut_short() && self.may_ask_again() => self.set_up(),
                 _ => self.fail(&last.text),
             },
             Purpose::MainScreen | Purpose::AlternateScreen => self.receive_screen(request),
             Purpose::CursorRow => {
-                let line = String::from_utf8_lossy(last.first_line());
-                let Some((row, is_alternate)) = line.split_once(' ') else {
-                    return;
-                };
-                let Ok(row) = row.parse() else {
-                    return;
-                };
                 if !last.succeeded {
                     return;
                 }
+                let is_current = request.size == self.size && !self.is_restoring;
+                let line = String::from_utf8_lossy(last.first_line());
+                let answer = line.split_once(' ');
+                let Some((is_alternate, Ok(row))) =
+                    answer.map(|(is_alternate, row)| (is_alternate, row.parse()))
+                else {
+                    // The server was too busy to say.
+                    if is_current && self.may_ask_again() {
+                        self.request_cursor_row();
+                    }
+                    return;
+                };
+                self.cut_answer_count = 0;
                 // That's the cursor of the full-screen program, which says nothing about the main
                 // screen.
                 if is_alternate == "1" {
                     self.has_stale_main_screen = true;
                 }
-                if request.size == self.size && !self.is_restoring {
+                if is_current {
                     self.has_unchecked_rows = false;
                     self.events.push_back(Event::CursorRow(row));
                 }
             }
+            Purpose::SignOfLife => self.has_missed_sign = !last.succeeded,
             Purpose::Other => {}
         }
+    }
+
+    /// Counts an answer that was cut short, and returns whether another try is all right.
+    fn may_ask_again(&mut self) -> bool {
+        self.cut_answer_count += 1;
+        self.cut_answer_count < MOST_CUT_ANSWERS
     }
 
     // MARK: The screen
@@ -396,15 +433,17 @@ impl Conversation {
     /// Asks for the screen as it is now.
     ///
     /// What it takes depends on which screen is showing, and only the answer says that.
+    ///
+    /// A busy server can also cut short the numbers for `-S` and `-E`, and doesn't say so. Then the
+    /// scrollback is missing, or has the program's rows in it as well, until the next screen.
     fn request_screen(&mut self, purpose: Purpose) {
         let Some(pane) = &self.pane else {
             return;
         };
-        let Size { columns, rows } = self.size;
         let capture = format!("capture-pane -p -e -t {pane}");
         let history = format!("{capture} -J -S -{HISTORY_LINES}");
         let mut commands = vec![
-            format!("resize-window -t {pane} -x {columns} -y {rows}"),
+            resize_window(pane, self.size),
             // From here on output comes again, if it was paused.
             format!("refresh-client -A '{pane}:continue'"),
             format!("display-message -p -t {pane} '{}'", screen::FORMAT),
@@ -427,15 +466,17 @@ impl Conversation {
         let replies = &request.replies;
         let is_complete =
             replies.len() == request.command_count && replies.iter().all(|reply| reply.succeeded);
-        let Some(state) = replies
-            .get(2)
-            .filter(|_| is_complete)
-            .and_then(Reply::state)
-        else {
-            // The pane is gone, and tmux is about to say so.
-            self.is_restoring = false;
+        let answer = replies.get(2).filter(|_| is_complete);
+        let Some(state) = answer.and_then(Reply::state) else {
+            if answer.is_some_and(Reply::is_cut_short) && self.may_ask_again() {
+                self.request_screen(request.purpose);
+            } else {
+                // Most likely the pane is gone, and tmux is about to say so.
+                self.is_restoring = false;
+            }
             return;
         };
+        self.cut_answer_count = 0;
         let purpose = if state.is_alternate {
             Purpose::AlternateScreen
         } else {
@@ -506,6 +547,9 @@ impl Conversation {
     /// They're the pane's, even if there's only one. Up to tmux 3.6 the server crashes, with all
     /// sessions, if a session ends while a client that's behind has asked for a value of the
     /// session.
+    ///
+    /// If a busy server cuts one short, it's empty for a second. For the program that means the
+    /// shell, and for the alternate screen nothing.
     fn subscribe(&mut self) {
         let Some(pane) = &self.pane else {
             return;
@@ -544,18 +588,28 @@ impl Conversation {
         let Some(pane) = &self.pane else {
             return;
         };
-        let resize = format!(
-            "resize-window -t {pane} -x {} -y {}",
-            size.columns, size.rows
-        );
-        let question = format!("display-message -p -t {pane} '#{{cursor_y}} #{{alternate_on}}'");
         if size.columns != old.columns || has_pending_screen {
             self.request_screen(Purpose::MainScreen);
         } else if self.has_unchecked_rows {
-            self.request(Purpose::CursorRow, &[resize, question]);
+            self.request_cursor_row();
         } else {
+            let resize = resize_window(pane, size);
             self.request(Purpose::Other, &[resize]);
         }
+    }
+
+    /// Asks where the cursor is once the pane has the terminal's size.
+    ///
+    /// The row comes last, so that it's only there if the answer is complete.
+    fn request_cursor_row(&mut self) {
+        let Some(pane) = &self.pane else {
+            return;
+        };
+        let commands = [
+            resize_window(pane, self.size),
+            format!("display-message -p -t {pane} '#{{alternate_on}} #{{cursor_y}}'"),
+        ];
+        self.request(Purpose::CursorRow, &commands);
     }
 
     /// Asks for the whole screen, for a terminal that shows it differently than tmux.
@@ -581,7 +635,8 @@ impl Conversation {
             self.has_news_since_nudge = false;
             self.has_output_since_nudge = false;
         }
-        if needs_nudge || self.seconds.is_multiple_of(self.seconds_between_signs) {
+        let is_time = self.seconds.is_multiple_of(self.seconds_between_signs);
+        if needs_nudge || is_time || self.has_missed_sign {
             self.show_sign_of_life();
         }
     }
@@ -592,8 +647,9 @@ impl Conversation {
             && !self.has_ended
         {
             self.sign_count += 1;
+            self.has_missed_sign = false;
             let sign = format!("set-option -t {pane} {SIGN_OF_LIFE} {}", self.sign_count);
-            self.request(Purpose::Other, &[sign]);
+            self.request(Purpose::SignOfLife, &[sign]);
         }
     }
 
@@ -623,6 +679,11 @@ impl Conversation {
         self.commands += &commands.join(" ; ");
         self.commands.push('\n');
     }
+}
+
+fn resize_window(pane: &str, size: Size) -> String {
+    let Size { columns, rows } = size;
+    format!("resize-window -t {pane} -x {columns} -y {rows}")
 }
 
 /// Finds the line with the marker: whether the session was still there, and where the line ends.
@@ -782,7 +843,7 @@ mod tests {
         let Size { columns, rows } = size;
         let (alternate, bottom) = (u8::from(is_alternate), rows - 1);
         format!(
-            "%4|{columns}|{rows}|0|2|1|{alternate}|0|0|1|0|0|0|0|1|0|0|0|0|0|0|{bottom}||zsh|box"
+            "%4|{columns}|{rows}|0|2|1|{alternate}|0|0|1|0|0|0|0|1|0|0|0|0|0|0|{bottom}||zsh|box|title|%4"
         )
     }
 
@@ -999,24 +1060,24 @@ mod tests {
     #[test]
     fn asks_where_the_cursor_is_when_there_are_more_rows() {
         let mut test = Test::created();
-        let question = "display-message -p -t %4 '#{cursor_y} #{alternate_on}'";
+        let question = "display-message -p -t %4 '#{alternate_on} #{cursor_y}'";
         assert_eq!(
             test.resize(20, 5),
             ["resize-window -t %4 -x 20 -y 5", question]
         );
-        test.reply(&[&[], &["2 0"]]);
+        test.reply(&[&[], &["0 2"]]);
         assert_eq!(test.events(), [Event::CursorRow(2)]);
         // The answer comes too late for this size, so it's asked again.
         test.resize(20, 6);
         assert_eq!(test.resize(20, 4).last().unwrap(), question);
-        test.reply(&[&[], &["3 0"]]);
+        test.reply(&[&[], &["0 3"]]);
         assert!(test.events().is_empty());
-        test.reply(&[&[], &["1 0"]]);
+        test.reply(&[&[], &["0 1"]]);
         assert_eq!(test.events(), [Event::CursorRow(1)]);
         assert_eq!(test.resize(20, 3).len(), 1);
         test.reply(&[&[]]);
         test.resize(20, 4);
-        test.reply(&[&[], &["1 0"]]);
+        test.reply(&[&[], &["0 1"]]);
         assert_eq!(test.events(), [Event::CursorRow(1)]);
 
         test.conversation.redraw();
@@ -1047,7 +1108,7 @@ mod tests {
     fn looks_at_the_main_screen_once_a_program_ends_after_there_were_more_rows() {
         let mut test = Test::created();
         test.resize(20, 5);
-        test.reply(&[&[], &["0 1"]]);
+        test.reply(&[&[], &["1 0"]]);
         assert_eq!(test.events(), [Event::CursorRow(0)]);
         assert_eq!(commands(&test.receive(&alternate(false))).len(), 6);
     }
@@ -1146,6 +1207,140 @@ mod tests {
                 "set-option -t %4 @tern_alive 2"
             ]
         );
+    }
+
+    /// The loop on the server would take Tern for gone otherwise.
+    #[test]
+    fn repeats_a_sign_of_life_that_fails() {
+        let mut test = Test::created();
+        let sign = |number| [format!("set-option -t %4 @tern_alive {number}")];
+        for _ in 0..19 {
+            assert!(test.second().is_empty());
+        }
+        assert_eq!(test.second(), sign(1));
+        // Once a second, and not right away: it may never work.
+        assert_eq!(test.fail("ambiguous option: "), "");
+        assert_eq!(test.second(), sign(2));
+        test.fail("ambiguous option: ");
+        assert_eq!(test.second(), sign(3));
+        test.reply(&[&[]]);
+        assert!(test.second().is_empty());
+    }
+
+    /// The server was too busy, and leaves out the rest of the answer or all of it.
+    #[test]
+    fn asks_again_when_an_answer_is_cut_short() {
+        for cut in ["", "%4|20|3|0|"] {
+            let mut test = Test::new();
+            test.start("attached");
+            let again = commands(&test.reply(&[&[], &[cut]]));
+            assert_eq!(again.len(), 2);
+            assert!(again[1].contains(screen::FORMAT));
+            assert!(!test.conversation.is_ready() && !test.conversation.has_failed());
+            let request = test.set_up();
+
+            let again = test.reply(&[&[], &[], &[cut], &[], &["$ "], &["$ ", "", ""]]);
+            assert_eq!(again, request);
+            assert!(test.events().is_empty());
+            // It's still on its way, so this is part of it.
+            test.receive("%output %4 early\n");
+            let state = state(SIZE, false);
+            test.reply(&[&[], &[], &[&state], &[], &["$ "], &["$ ", "", ""]]);
+            assert_eq!(test.events().len(), 1);
+        }
+
+        for cut in ["", "0 "] {
+            let mut test = Test::created();
+            let question = test.resize(20, 5);
+            assert_eq!(commands(&test.reply(&[&[], &[cut]])), question);
+            assert!(test.events().is_empty());
+            test.reply(&[&[], &["0 2"]]);
+            assert_eq!(test.events(), [Event::CursorRow(2)]);
+            // For another size it's asked already.
+            test.resize(20, 6);
+            test.resize(20, 7);
+            assert_eq!(test.reply(&[&[], &[cut]]), "");
+            // The window is gone.
+            assert_eq!(test.fail("can't find window: %4"), "");
+        }
+    }
+
+    /// Something else must be wrong then.
+    #[test]
+    fn does_not_ask_forever() {
+        let count = |test: &mut Test, replies: &[&[&str]]| {
+            let mut count = 1;
+            while !test.reply(replies).is_empty() {
+                count += 1;
+                assert!(count < 100);
+            }
+            count
+        };
+        let mut test = Test::new();
+        test.start("created");
+        assert_eq!(count(&mut test, &[&[], &["%4|20"]]), MOST_CUT_ANSWERS);
+        assert!(test.conversation.has_failed());
+
+        let mut test = Test::attached();
+        let screen: [&[&str]; 6] = [&[], &[], &["%4|20"], &[], &["$ "], &["$ ", "", ""]];
+        assert_eq!(count(&mut test, &screen), MOST_CUT_ANSWERS);
+        // It goes on without what was there before.
+        test.receive("%output %4 more\n");
+        assert_eq!(test.events(), [output("more")]);
+
+        let mut test = Test::created();
+        test.resize(20, 5);
+        assert_eq!(count(&mut test, &[&[], &["0 "]]), MOST_CUT_ANSWERS);
+        // A whole answer ends the count.
+        test.resize(20, 6);
+        test.reply(&[&[], &["0 2"]]);
+        assert_eq!(test.events(), [Event::CursorRow(2)]);
+        test.resize(20, 7);
+        assert_eq!(count(&mut test, &[&[], &["0 "]]), MOST_CUT_ANSWERS);
+    }
+
+    #[test]
+    fn a_whole_answer_ends_the_count_of_cut_ones() {
+        let mut test = Test::new();
+        test.start("attached");
+        for _ in 1..MOST_CUT_ANSWERS {
+            assert!(!test.reply(&[&[], &["%4|20"]]).is_empty());
+        }
+        test.set_up();
+        let state = state(SIZE, false);
+        for _ in 0..2 {
+            for _ in 1..MOST_CUT_ANSWERS {
+                assert!(
+                    !test
+                        .reply(&[&[], &[], &["%4|20"], &[], &["$ "], &["$ ", "", ""]])
+                        .is_empty()
+                );
+            }
+            assert!(test.events().is_empty());
+            test.reply(&[&[], &[], &[&state], &[], &["$ "], &["$ ", "", ""]]);
+            assert_eq!(test.events().len(), 1);
+            test.conversation.redraw();
+            assert_eq!(commands(&test.conversation.take_commands()).len(), 6);
+        }
+    }
+
+    /// Up to tmux 3.6 that's possible, and it isn't an answer that was cut short.
+    #[test]
+    fn a_program_may_have_a_line_break_in_its_name() {
+        let state = state(SIZE, false).replace("|zsh|", "|two\nlines|");
+        let mut test = Test::new();
+        test.start("created");
+        assert!(!test.reply(&[&[], &[&state]]).is_empty());
+        assert!(test.conversation.is_ready());
+    }
+
+    #[test]
+    fn gives_up_without_a_pane() {
+        let mut test = Test::new();
+        test.start("attached");
+        let nothing = "|".repeat(screen::FORMAT.matches('|').count());
+        assert_eq!(test.reply(&[&[], &[&nothing]]), "");
+        assert!(test.conversation.has_failed());
     }
 
     /// tmux can hold back replies until it hears something.
