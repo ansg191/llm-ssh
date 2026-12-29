@@ -133,9 +133,7 @@ final class HostTester {
       guard attempt == self.attempt else { return }
       let findings = Findings(
         os: (os?.output).flatMap(OSDetector.parse),
-        tmux: (tmux?.output).flatMap {
-          TmuxDetection(output: $0, customPath: settings.tmuxPath)
-        }
+        tmux: tmux.flatMap { TmuxDetection($0, customPath: settings.tmuxPath) }
       )
       onDetected(findings)
       state = .succeeded(Self.report(findings, settings: settings))

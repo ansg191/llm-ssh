@@ -29,6 +29,8 @@ struct TmuxControlParserTests {
     %exit
     %exit server exited
 
+    lost server
+
     """.replacingOccurrences(of: "\r\n", with: "\n")
 
   private static let messages: [TmuxControlParser.Message] = [
@@ -56,6 +58,7 @@ struct TmuxControlParserTests {
     .attached,
     .exit(reason: nil),
     .exit(reason: "server exited"),
+    .text("lost server"),
   ]
 
   /// The network may split the bytes anywhere.
@@ -172,10 +175,37 @@ struct TmuxDetectionTests {
     #expect(TmuxAvailability(wrong, customPath: "/x/tmux") == .wrongPath)
     let custom = TmuxDetection(found: Self.old, customPath: "/x/tmux", custom: Self.new)
     #expect(TmuxAvailability(custom, customPath: "/x/tmux") == .available(Self.new))
-    // Nobody knows if the server didn't answer.
-    #expect(TmuxAvailability(TmuxDetection(timedOut: true), customPath: "") == .notChecked)
+    // The server didn't get to the end, but may with another path.
+    let inconclusive = TmuxDetection(isInconclusive: true)
+    #expect(TmuxAvailability(inconclusive, customPath: "") == .unknown)
+    #expect(TmuxAvailability(inconclusive, customPath: "/x/tmux") == .notChecked)
     // The path was cleared after the last look.
     #expect(TmuxAvailability(custom, customPath: "") == .tooOld(Self.old))
+  }
+
+  @Test(
+    arguments: [
+      ("TERN_TMUX_DONE=1\n", 0, false, TmuxDetection()),
+      // csh complains about the quotes.
+      ("Unmatched '''.\n", 1, false, TmuxDetection(isInconclusive: true)),
+      ("Pick one:\n", nil, true, TmuxDetection(isInconclusive: true)),
+      // The connection ended, which says nothing about the server.
+      ("", nil, false, nil),
+    ] as [(String, Int?, Bool, TmuxDetection?)]
+  )
+  func noticesThatASearchDidNotEnd(
+    output: String,
+    exitStatus: Int?,
+    timedOut: Bool,
+    detection: TmuxDetection?
+  ) {
+    let result = SSHExecResult(
+      output: output,
+      exitStatus: exitStatus,
+      truncated: false,
+      timedOut: timedOut
+    )
+    #expect(TmuxDetection(result, customPath: "") == detection)
   }
 
   @Test(
@@ -401,18 +431,23 @@ struct TmuxConversationTests {
   @Test mutating func asksWhereTheCursorIsWhenThereAreMoreRows() throws {
     try start("created")
     _ = setUp()
+    let question = "display-message -p -t %4 '#{cursor_y} #{alternate_on}'"
     let request = commands(conversation.resize(columns: 20, rows: 5))
-    #expect(
-      request == ["resize-window -t %4 -x 20 -y 5", "display-message -p -t %4 '#{cursor_y}'"]
-    )
-    _ = conversation.receive(server.reply([], ["2"]))
+    #expect(request == ["resize-window -t %4 -x 20 -y 5", question])
+    _ = conversation.receive(server.reply([], ["2 0"]))
     #expect(events() == [.cursorRow(2)])
-    // The answer comes too late for this size.
+    // The answer comes too late for this size, so it's asked again.
     _ = conversation.resize(columns: 20, rows: 6)
-    _ = conversation.resize(columns: 20, rows: 4)
-    _ = conversation.receive(server.reply([], ["3"]))
+    #expect(commands(conversation.resize(columns: 20, rows: 4))?.last == question)
+    _ = conversation.receive(server.reply([], ["3 0"]))
     #expect(events().isEmpty)
+    _ = conversation.receive(server.reply([], ["1 0"]))
+    #expect(events() == [.cursorRow(1)])
+    #expect(commands(conversation.resize(columns: 20, rows: 3))?.count == 1)
     _ = conversation.receive(server.reply([]))
+    _ = conversation.resize(columns: 20, rows: 4)
+    _ = conversation.receive(server.reply([], ["1 0"]))
+    #expect(events() == [.cursorRow(1)])
 
     #expect(commands(conversation.redraw())?.count == 6)
     let state = Self.state(rows: 4)
@@ -422,6 +457,34 @@ struct TmuxConversationTests {
       return
     }
     #expect(screen.isRedraw)
+  }
+
+  /// The cursor is the program's then, and says nothing about the main screen.
+  @Test mutating func looksAtTheMainScreenOnceAProgramEndsAfterThereWereMoreRows() throws {
+    try start("created")
+    _ = setUp()
+    _ = conversation.resize(columns: 20, rows: 5)
+    _ = conversation.receive(server.reply([], ["0 1"]))
+    #expect(events() == [.cursorRow(0)])
+    let end = Array("%subscription-changed alternate $1 @1 0 %4 : 0\n".utf8)
+    #expect(commands(conversation.receive(end))?.count == 6)
+  }
+
+  /// Otherwise the terminal would still have the old modes after the redraw.
+  @Test mutating func showsWhatComesDuringARedraw() throws {
+    try start("created")
+    _ = setUp()
+    let output = Array("%output %4 \\033[?2004h\n".utf8)
+    let mode = ShellEvent.output(Array("\u{1B}[?2004h".utf8))
+    #expect(commands(conversation.resize(columns: 30, rows: 3))?.count == 6)
+    _ = conversation.receive(output)
+    #expect(events() == [mode])
+    let screen = server.reply([], [], [Self.state(columns: 30)], [], ["a"], ["a", "", ""])
+    _ = conversation.receive(screen)
+    #expect(events().count == 1)
+    // After a pause something is missing in between, so it has to wait for the screen.
+    _ = conversation.receive(Array("%pause %4\n".utf8) + output)
+    #expect(events().isEmpty)
   }
 
   /// Somebody has split the window, and asking again wouldn't change that.
@@ -496,6 +559,17 @@ struct TmuxConversationTests {
     #expect(conversation.secondPassed().isEmpty)
   }
 
+  /// tmux can also hold back that it dropped output, and then the rest never comes.
+  @Test mutating func asksOnceAfterOutput() throws {
+    try start("created")
+    _ = setUp()
+    _ = conversation.receive(Array("%output %4 a\n".utf8))
+    #expect(conversation.secondPassed().isEmpty)
+    #expect(!conversation.secondPassed().isEmpty)
+    _ = conversation.receive(server.reply([]))
+    for _ in 0..<3 { #expect(conversation.secondPassed().isEmpty) }
+  }
+
   @Test mutating func namesTheProgram() throws {
     try start("created")
     _ = setUp()
@@ -511,7 +585,16 @@ struct TmuxConversationTests {
       "\n\(TmuxServer.marker) created\n%begin 1 1 0\nno space for a session\n%error 1 1 0\n"
     _ = conversation.receive(Array(text.utf8))
     #expect(conversation.failure == "no space for a session")
+    #expect(conversation.failureReason == "no space for a session")
     #expect(!conversation.isReady)
+  }
+
+  /// Some reasons come outside of the protocol, before tmux gives up.
+  @Test mutating func saysWhyTmuxCanNotStart() throws {
+    let text = "Welcome!\n\(TmuxServer.marker) created\n/tmp/tmux-1 has\u{1B}[1m bad permissions\n"
+    _ = conversation.receive(Array(text.utf8))
+    #expect(conversation.failure == nil)
+    #expect(conversation.failureReason == "/tmp/tmux-1 has [1m bad permissions")
   }
 
   @Test mutating func saysWhyItCanNotBeSetUp() throws {
@@ -826,13 +909,11 @@ struct PersistentTabsTests {
     tabs.add("a")
     #expect(tabs.open.map(\.session) == ["a", "b"])
     #expect(tabs.count == 0)
-    tabs.markStarted("b", at: "ops@old")
-    #expect(tabs.count == 1)
+    tabs.markStarted("b", at: "ops@old", isNew: true)
+    #expect(tabs.count == 1 && tabs.count(at: "ops@old") == 1)
     #expect(tabs.hasStarted("b") && !tabs.hasStarted("a"))
     // Both may be on the server, so both have to be ended.
-    tabs.close("a")
-    tabs.close("b")
-    tabs.close("b")
+    for session in ["a", "b", "b"] { tabs.close(session, at: "ops@old") }
     #expect(tabs.open.isEmpty)
     #expect(tabs.closed.map(\.session) == ["a", "b"])
     #expect(!tabs.isEmpty)
@@ -842,16 +923,57 @@ struct PersistentTabsTests {
   @Test func remembersWhereSessionsAre() {
     var tabs = KeptTabs()
     for session in ["a", "b", "c"] { tabs.add(session) }
-    tabs.markStarted("a", at: "ops@old")
-    tabs.markStarted("b", at: "ops@old")
-    for session in ["a", "b", "c"] { tabs.close(session) }
-    let told = tabs.closed
-    tabs.close("d")
+    tabs.markStarted("a", at: "ops@old", isNew: true)
+    tabs.markStarted("b", at: "ops@old", isNew: true)
+    for session in ["a", "b", "c"] { tabs.close(session, at: "ops@new") }
+    let told = tabs.tabsToEnd(at: "ops@new")
+    #expect(told == tabs.closed)
+    tabs.close("d", at: "ops@new")
     // One was there, one never was anywhere, and one wasn't told to end.
     tabs.forget(told, ended: ["a"], at: "ops@new")
     #expect(tabs.closed.map(\.session) == ["b", "d"])
     tabs.forget(tabs.closed, ended: [], at: "ops@old")
     #expect(tabs.isEmpty)
+  }
+
+  /// The same server may have a new name.
+  @Test func followsSessionsToANewAddress() {
+    var tabs = KeptTabs()
+    tabs.add("a")
+    tabs.markStarted("a", at: "ops@old", isNew: true)
+    #expect(tabs.sessions(at: "ops@new") == ["a"])
+    #expect(tabs.lastAddress(of: "a", preferring: "ops@new") == "ops@old")
+    tabs.markStarted("a", at: "ops@new", isNew: false)
+    #expect(tabs.open == [KeptTabs.Tab(session: "a", address: "ops@new")])
+  }
+
+  /// Another server got the tab's new session, and the old one may well run on.
+  @Test func keepsSessionsApartThatRunAtTwoAddresses() {
+    var tabs = KeptTabs()
+    for session in ["a", "b"] {
+      tabs.add(session)
+      tabs.markStarted(session, at: "ops@old", isNew: true)
+      tabs.markStarted(session, at: "ops@new", isNew: true)
+      tabs.markStarted(session, at: "ops@new", isNew: false)
+    }
+    #expect(tabs.count == 4 && tabs.count(at: "ops@new") == 2)
+    #expect(tabs.countsByAddress.map(\.address) == ["ops@old", "ops@new"])
+    #expect(tabs.countsByAddress.map(\.count) == [2, 2])
+    #expect(tabs.sessions(at: "ops@new") == ["a", "b"])
+
+    // One is closed there and the other one's shell exits, which leaves the old ones alone.
+    tabs.close("a", at: "ops@new")
+    tabs.remove("b", at: "ops@new")
+    #expect(tabs.sessions(at: "ops@new").isEmpty)
+    #expect(tabs.tabsToEnd(at: "ops@new").map(\.session) == ["a"])
+    // Until that has happened, the name still means the closed one at that address only.
+    #expect(tabs.tabsToEnd(at: "ops@old").isEmpty)
+    tabs.forget(tabs.closed, ended: ["a"], at: "ops@new")
+    #expect(tabs.closed.isEmpty)
+    #expect(tabs.sessions(at: "ops@old") == ["a", "b"])
+    #expect(tabs.lastAddress(of: "a", preferring: "ops@old") == "ops@old")
+    // It may still be the same server by a third name.
+    #expect(tabs.sessions(at: "ops@third") == ["a", "b"])
   }
 
   @Test func remembersTabsWithTheHost() throws {
@@ -868,7 +990,7 @@ struct PersistentTabsTests {
 
     host.tmuxDetection = TmuxDetection(found: Self.tmux)
     host.keptTabs.add("tern-1")
-    host.keptTabs.markStarted("tern-1", at: host.address)
+    host.keptTabs.markStarted("tern-1", at: host.address, isNew: true)
     try context.save()
     let saved = try #require(
       try ModelContext(container).fetch(FetchDescriptor<HostRecord>()).first
@@ -973,14 +1095,18 @@ struct PersistentTabsTests {
       customPath: "",
       foundPath: nil,
       host: "web-01",
-      keptTabs: 2,
-      oldAddress: "ops@old"
+      keptTabs: 1,
+      elsewhere: [("ops@old", 2), ("ops@older", 1)]
     )
     #expect(
       moved.map(\.text) == [
-        "New tabs end when the connection does.", "Your 2 tabs keep running at ops@old.",
+        "New tabs end when the connection does. The tab already running on web-01 stays until you "
+          + "close it.",
+        "Your 2 tabs keep running at ops@old.",
+        "Your tab keeps running at ops@older.",
       ]
     )
+    #expect(notes(.unknown)[0].text.hasPrefix("Tern couldn't look for tmux on web-01, so tabs"))
     // The switch can't be used then, so this is what counts.
     #expect(notes(.missing, isOn: false) == notes(.missing))
   }

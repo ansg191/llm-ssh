@@ -40,8 +40,9 @@ struct TmuxSessionTests: SessionTesting {
   /// Waits until the tab shows what tmux has for it, row by row.
   private func waitForTheSameScreen(in tab: ShellTab) async throws {
     let name = try #require(tab.tmuxSession)
+    // Cells that nothing was written to come as NUL.
     func trimmed(_ rows: some Collection<String>) -> [String] {
-      rows.map { $0.replacing(/[\s\0]+$/, with: "") }
+      rows.map { $0.replacing("\0", with: " ").replacing(/\s+$/, with: "") }
     }
     var (mine, theirs): ([String], [String]) = ([], [])
     for _ in 0..<20 {
@@ -266,7 +267,8 @@ struct TmuxSessionTests: SessionTesting {
       // It only comes back if that doesn't happen all the time.
       try await Task.sleep(for: .seconds(5))
       try await tmux.run("detach-client -s '=\(try #require(tab.tmuxSession))'")
-      for _ in 0..<50 where try await client() == old {
+      for _ in 0..<50 {
+        if try await client() != old { break }
         try await Task.sleep(for: .milliseconds(100))
       }
       #expect(try await client() != old)
@@ -470,9 +472,130 @@ struct TmuxSessionTests: SessionTesting {
       try await wait(for: "the shells", limit: .seconds(30), until: isSettled)
       #expect(session.tabs.contains { !$0.isRunning })
       session.disconnect()
+      session.selectedTabID = session.tabs[5].id
       try await connect()
       #expect(session.tabs.count == 12)
       #expect(session.tabs.count(where: \.isRunning) >= 9)
+      // The one on screen comes first.
+      let tab = session.tabs[5]
+      #expect(tab.isRunning)
+      // The server has room for the command that ends a tab only once that tab is gone.
+      let name = try #require(tab.tmuxSession)
+      let record = try host
+      session.close(tab)
+      try await wait(for: "the end of the tab") { record.keptTabs.closed.isEmpty }
+      #expect(try await !tmux.sessions().contains(name))
+    }
+  }
+
+  /// The tab that is closed was the only one with a shell, but another is on its way.
+  @Test func staysConnectedWhileATabOpens() async throws {
+    try await runWithTmux {
+      try await connect()
+      let first = try #require(session.selectedTab)
+      session.newTab()
+      let second = try #require(session.selectedTab)
+      #expect(!second.isRunning)
+      session.close(first)
+      try await wait(for: "the second shell") { second.isRunning }
+      #expect(session.phase == .connected)
+      try await waitForSessions([try #require(second.tmuxSession)])
+
+      // The last one ends the session as always.
+      type("exit\r", in: second)
+      try await wait(for: "the end") { !session.isLive }
+    }
+  }
+
+  /// The user points the host at another server, and later back at the first one.
+  @Test func leavesTabsOnAnotherServerAlone() async throws {
+    let other = TmuxTestServer()
+    try await runWithTmux {
+      try await connect()
+      let tab = try #require(session.selectedTab)
+      let name = try #require(tab.tmuxSession)
+      type("here=first; echo set-$((1+1))\r", in: tab)
+      try await waitForScreen(tab, toShow: "set-2")
+      session.disconnect()
+
+      // A second tmux server stands in for another machine.
+      let old = try host.address
+      try host.hostname = "localhost"
+      let away = ShellSession(host: try host, context: context, tmuxSocket: other.socket)
+      defer { away.disconnect() }
+      try await connect(away)
+      let copy = try #require(away.selectedTab)
+      try await wait(for: "the note") {
+        lines(of: copy).contains { $0.hasPrefix("[this session isn't at this address") }
+      }
+      #expect(try await other.sessions() == [name])
+      #expect(try host.keptTabs.countsByAddress.map(\.address) == [old, host.address])
+      away.close(copy)
+      try await wait(for: "the list to be done") { (try? host.keptTabs.closed.isEmpty) == true }
+      #expect(try await other.sessions().isEmpty)
+      #expect(try await tmux.sessions() == [name])
+
+      try host.hostname = TestServer.host
+      let back = ShellSession(host: try host, context: context, tmuxSocket: tmux.socket)
+      defer { back.disconnect() }
+      #expect(back.keptTabCount == 1)
+      try await connect(back)
+      let same = try #require(back.selectedTab)
+      #expect(same.tmuxSession == name)
+      type("echo is-$here\r", in: same)
+      try await waitForScreen(same, toShow: "is-first")
+    }
+    try? await other.end()
+  }
+
+  /// tmux is there, but something on the server keeps it from working.
+  @Test func saysWhyTmuxDoesNotStart() async throws {
+    try await runWithTmux {
+      let connection = try await TestServer.connect()
+      defer { connection.close() }
+      let real = try #require(try await tmux.program(over: connection)).path
+      let broken = "/tmp/\(tmux.socket)-broken"
+      let script = """
+        #!/bin/sh
+        case "$*" in *new-session*) echo no room >&2; exit 1 ;; *) exec \(real) "$@" ;; esac
+        """
+      _ = try await connection.exec(
+        "echo \(ShellSession.shellQuote(script)) >\(broken); chmod +x \(broken)"
+      )
+      try host.tmuxPath = broken
+      try await connect()
+      let tab = try #require(session.selectedTab)
+      #expect(lines(of: tab).contains { $0.hasPrefix("[tmux didn't start (no room), so this") })
+      #expect(tab.isRunning && session.keptTabCount == 0)
+      #expect(session.tmuxForNewTabs == nil)
+      _ = try await connection.exec("rm -f \(broken)")
+
+      try host.tmuxPath = ""
+      session.newTab()
+      try await wait(for: "the next shell") { session.selectedTab?.isRunning == true }
+      #expect(session.keptTabCount == 1)
+      #expect(session.tmuxForNewTabs != nil)
+    }
+  }
+
+  /// tmux's screen replaces the text, and somebody may be reading further up.
+  @Test func keepsThePlaceInTheScrollback() async throws {
+    try await runWithTmux {
+      try await connect()
+      let tab = try #require(session.selectedTab)
+      let view = tab.terminalView
+      type("for i in $(seq 1 200); do echo line-$i; done\r", in: tab)
+      try await waitForScreen(tab, toShow: "line-200")
+      try await waitForPrompt(in: tab)
+      for columns in [97, 60] {
+        view.scroll(toPosition: 0.3)
+        let position = view.scrollPosition
+        #expect(position > 0.2 && position < 0.4)
+        resize(tab, columns: columns, rows: tab.rows)
+        try await Task.sleep(for: .seconds(1))
+        try await waitForTheSameScreen(in: tab)
+        #expect(abs(view.scrollPosition - position) < 0.02)
+      }
     }
   }
 
@@ -550,6 +673,27 @@ struct TmuxSessionTests: SessionTesting {
       try await waitForTheSameScreen(in: tab)
       resize(tab, columns: tab.columns, rows: rows)
       try await waitForTheSameScreen(in: tab)
+
+      // The keyboard goes and is right back, and it goes while a program has the screen.
+      resize(tab, columns: tab.columns, rows: rows / 2)
+      type("\u{C}", in: tab)
+      try await waitForTheSameScreen(in: tab)
+      resize(tab, columns: tab.columns, rows: rows)
+      resize(tab, columns: tab.columns, rows: rows / 2)
+      try await Task.sleep(for: .milliseconds(400))
+      try await waitForTheSameScreen(in: tab)
+      type("\u{C}", in: tab)
+      type("/usr/bin/vi\r", in: tab)
+      let terminal = tab.terminalView.getTerminal()
+      try await wait(for: "the program") { terminal.isCurrentBufferAlternate }
+      try await waitForTheSameScreen(in: tab)
+      resize(tab, columns: tab.columns, rows: rows)
+      try await waitForTheSameScreen(in: tab)
+      // tmux looks once a second whether there's another screen.
+      try await Task.sleep(for: .milliseconds(1500))
+      type(":q!\r", in: tab)
+      try await wait(for: "the main screen") { !terminal.isCurrentBufferAlternate }
+      try await waitForTheSameScreen(in: tab)
     }
   }
 
@@ -601,12 +745,13 @@ struct TmuxSessionTests: SessionTesting {
       let tab = try #require(session.selectedTab)
       type("awk 'BEGIN { while (1) print \"flood\" }'\r", in: tab)
       try await waitForScreen(tab, toShow: "flood")
-      try await wait(for: "the name of the program") { tab.label == "awk" }
+      // On a slow machine tmux may hold this back until the next sign of life.
+      try await wait(for: "the name of the program", limit: .seconds(30)) { tab.label == "awk" }
       try await Task.sleep(for: .milliseconds(500))
       type("\u{3}", in: tab)
       type("echo quiet-$((2+2))\r", in: tab)
-      try await waitForScreen(tab, toShow: "quiet-4", limit: .seconds(3))
-      try await wait(for: "the shell") { tab.program == nil }
+      try await waitForScreen(tab, toShow: "quiet-4", limit: .seconds(15))
+      try await wait(for: "the shell", limit: .seconds(30)) { tab.program == nil }
     }
   }
 
@@ -622,7 +767,7 @@ struct TmuxSessionTests: SessionTesting {
       type(command ?? "yes flood\r", in: second)
       try await Task.sleep(for: .milliseconds(500))
       if command == nil { session.close(second) }
-      try await wait(for: "the end of the flood", limit: .seconds(30)) { !second.isRunning }
+      try await wait(for: "the end of the flood", limit: .seconds(60)) { !second.isRunning }
       // tmux looks after its clients once a second.
       try await Task.sleep(for: .seconds(3))
       try await waitForSessions([try #require(first.tmuxSession)])

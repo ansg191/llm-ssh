@@ -330,21 +330,24 @@ struct HostEditorView: View {
   }
 
   private var tmuxPathPrompt: String {
-    guard let detection = currentTmuxDetection, !detection.timedOut else { return "Automatic" }
+    guard let detection = currentTmuxDetection, !detection.isInconclusive else {
+      return "Automatic"
+    }
     return detection.found?.path ?? "Not found"
   }
 
   private var persistenceNotes: [PersistenceNote] {
     let name = trimmedName.isEmpty ? trimmedHostname : trimmedName
     let address = HostRecord.address(user: trimmedUser, hostname: trimmedHostname, port: port)
+    let kept = existing?.keptTabs.countsByAddress ?? []
     return PersistenceNote.notes(
       isOn: persistentSessions,
       tmux: tmux,
       customPath: trimmedTmuxPath,
       foundPath: currentTmuxDetection?.found?.path,
       host: name.isEmpty ? "The server" : name,
-      keptTabs: existing?.keptTabs.count ?? 0,
-      oldAddress: existing?.keptTabs.open.compactMap(\.address).first { $0 != address }
+      keptTabs: kept.first { $0.address == address }?.count ?? 0,
+      elsewhere: kept.filter { $0.address != address }
     )
   }
 
@@ -363,7 +366,9 @@ struct HostEditorView: View {
         osFamily = os.family
         osVersion = os.version
       }
-      if let tmux = findings.tmux {
+      // What was found before still counts if this look didn't get to its end.
+      let isKnown = currentTmuxDetection?.isInconclusive == false
+      if let tmux = findings.tmux, !tmux.isInconclusive || !isKnown {
         tmuxDetection = tmux
         detectedAddress = Self.address(hostname: settings.hostname, port: settings.port)
       }

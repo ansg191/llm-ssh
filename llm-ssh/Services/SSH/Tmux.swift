@@ -32,8 +32,8 @@ nonisolated struct TmuxDetection: Codable, Equatable, Sendable {
   var custom: TmuxProgram?
   /// Whether the server never got to the end of the search, so that nobody knows.
   ///
-  /// Some only offer a menu, whatever they're asked to run.
-  var timedOut = false
+  /// Some only offer a menu, whatever they're asked to run, and csh can't read the search.
+  var isInconclusive = false
 
   /// Reads the output of `command(customPath:)`.
   ///
@@ -65,12 +65,25 @@ nonisolated struct TmuxDetection: Codable, Equatable, Sendable {
     found: TmuxProgram? = nil,
     customPath: String = "",
     custom: TmuxProgram? = nil,
-    timedOut: Bool = false
+    isInconclusive: Bool = false
   ) {
     self.found = found
     self.customPath = customPath
     self.custom = custom
-    self.timedOut = timedOut
+    self.isInconclusive = isInconclusive
+  }
+
+  /// Reads the result of `command(customPath:)`.
+  ///
+  /// Nil if the connection ended in the middle of it.
+  init?(_ result: SSHExecResult, customPath: String) {
+    if let detection = Self(output: result.output, customPath: customPath) {
+      self = detection
+    } else if result.timedOut || result.exitStatus != nil {
+      self.init(customPath: customPath, isInconclusive: true)
+    } else {
+      return nil
+    }
   }
 
   private static let prefix = "TERN_TMUX_"
@@ -109,6 +122,8 @@ nonisolated struct TmuxDetection: Codable, Equatable, Sendable {
 /// Whether tabs on a host can run in tmux.
 nonisolated enum TmuxAvailability: Equatable, Sendable {
   case notChecked
+  /// The server didn't get to the end of the search.
+  case unknown
   case available(TmuxProgram)
   case missing
   case tooOld(TmuxProgram)
@@ -117,10 +132,12 @@ nonisolated enum TmuxAvailability: Equatable, Sendable {
 
   /// Judges the last look for tmux by the path that is set now.
   init(_ detection: TmuxDetection?, customPath: String) {
-    guard let detection, !detection.timedOut,
-      customPath.isEmpty || customPath == detection.customPath
-    else {
+    guard let detection, customPath.isEmpty || customPath == detection.customPath else {
       self = .notChecked
+      return
+    }
+    guard !detection.isInconclusive else {
+      self = .unknown
       return
     }
     switch customPath.isEmpty ? detection.found : detection.custom {
@@ -134,7 +151,7 @@ nonisolated enum TmuxAvailability: Equatable, Sendable {
   var allowsPersistentSessions: Bool {
     switch self {
     case .missing, .tooOld: false
-    case .notChecked, .available, .wrongPath: true
+    case .notChecked, .unknown, .available, .wrongPath: true
     }
   }
 

@@ -81,7 +81,12 @@ UsePAM no
 StrictModes no
 # Some tests sign in with the wrong key. A few of those, and sshd would lock out the rest.
 PerSourcePenalties no
+# The tests type into shells and kill them. With an empty configuration for zsh, they leave your
+# history alone, and a lock on it that a killed shell leaves behind can't hold up the next ones.
+SetEnv ZDOTDIR=$work/shell
 EOF
+    mkdir "$work/shell"
+    echo "unset HISTFILE" > "$work/shell/.zshrc"
     /usr/sbin/sshd -D -e -f "$work/sshd_config" 2>"$work/sshd.log" &
     sshd_pid=$!
     user="$(id -un)"

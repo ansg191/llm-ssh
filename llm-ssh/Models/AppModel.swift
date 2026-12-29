@@ -100,11 +100,10 @@ final class AppModel {
 
   /// How many tabs are open on a live host, or run on in tmux on another.
   func tabCount(for host: HostRecord) -> Int {
-    guard let session = sessions[host.persistentModelID], session.isLive else {
-      return host.keptTabs.count
-    }
     // A task connects without opening any.
-    return session.tabs.isEmpty ? host.keptTabs.count : session.tabs.count
+    guard let session = sessions[host.persistentModelID], session.isLive, !session.tabs.isEmpty
+    else { return host.keptTabs.count(at: host.address) }
+    return session.tabs.count
   }
 
   /// The app came to the foreground or left it.

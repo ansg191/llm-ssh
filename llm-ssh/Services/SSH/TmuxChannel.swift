@@ -9,14 +9,21 @@ import Synchronization
 /// wrote, and hands over the rest on request.
 nonisolated final class TmuxChannel: TerminalShell {
   enum Failure: LocalizedError {
-    /// tmux ended or complained before the session was there.
+    /// tmux ended or complained before the session was there, maybe with a reason.
     case notStarted(String)
+    /// tmux didn't say anything for too long.
+    case noAnswer
 
-    var errorDescription: String? {
+    /// The start of a sentence, such as "tmux didn't start".
+    var summary: String {
       switch self {
-      case .notStarted(let reason): reason.isEmpty ? "tmux didn't start." : reason
+      case .notStarted(""): "tmux didn't start"
+      case .notStarted(let reason): "tmux didn't start (\(reason))"
+      case .noAnswer: "tmux didn't answer"
       }
     }
+
+    var errorDescription: String? { summary + "." }
   }
 
   let session: String
@@ -45,24 +52,27 @@ nonisolated final class TmuxChannel: TerminalShell {
 
   /// Attaches to a session, or makes it if it isn't there.
   ///
-  /// Returns once tmux has answered, so the session exists from then on.
+  /// Returns once tmux has answered, so the session exists from then on. `limit` is how long that
+  /// may take.
   @concurrent
   static func open(
     session: String,
     on server: TmuxServer,
     over connection: SSHConnection,
     columns: Int,
-    rows: Int
+    rows: Int,
+    limit: Duration = .seconds(20)
   ) async throws -> TmuxChannel {
     let channel = try await connection.start(
       server.startCommand(session: session, columns: columns, rows: rows)
     )
     // Closing the channel ends the wait below.
-    let limit = Task {
-      try await Task.sleep(for: .seconds(20))
+    let deadline = ContinuousClock.now + limit
+    let timer = Task {
+      try await Task.sleep(until: deadline)
       channel.close()
     }
-    defer { limit.cancel() }
+    defer { timer.cancel() }
     var conversation = TmuxConversation(
       session: session,
       columns: columns,
@@ -77,11 +87,13 @@ nonisolated final class TmuxChannel: TerminalShell {
         guard conversation.failure == nil else { fallthrough }
       case .closed(_, connectionLost: false):
         channel.close()
-        throw Failure.notStarted(conversation.failure ?? "")
+        guard ContinuousClock.now < deadline else { throw Failure.noAnswer }
+        throw Failure.notStarted(conversation.failureReason)
       case .closed(_, connectionLost: true):
         throw SSHClientError.connectionClosed
       case nil:
         channel.close()
+        guard Task.isCancelled || ContinuousClock.now < deadline else { throw Failure.noAnswer }
         throw CancellationError()
       }
     }
@@ -191,6 +203,14 @@ nonisolated struct TmuxConversation: Sendable {
   private(set) var start: TmuxServer.Start?
   /// Why tmux gave up, if it did.
   private(set) var failure: String?
+  /// The last that tmux said outside of the protocol before the session was there.
+  private var complaint = ""
+  /// Why there's no session, on one line for the user, or empty if tmux didn't say.
+  var failureReason: String {
+    let reason = [failure, complaint].compactMap(\.self).first { !$0.isEmpty } ?? ""
+    let words = reason.components(separatedBy: .controlCharacters).filter { !$0.isEmpty }
+    return String(words.joined(separator: " ").prefix(200))
+  }
   /// The session is there, and typing reaches it.
   var isReady: Bool { pane != nil }
 
@@ -204,7 +224,8 @@ nonisolated struct TmuxConversation: Sendable {
   private var rows: Int
   /// Whether the screen is on its way.
   ///
-  /// Until it's there, output is left out, since the screen includes it.
+  /// Until it's there, output is left out if the terminal missed something before it. The screen
+  /// includes it.
   private var isRestoring = false
   /// Whether the last event was a screen, which the terminal may not have shown yet.
   private var isShowingScreen = false
@@ -216,6 +237,8 @@ nonisolated struct TmuxConversation: Sendable {
   ///
   /// tmux gives the main screen its size, and Tern the right text for it, once the program ends.
   private var hasStaleMainScreen = false
+  /// Whether there are more rows since the terminal was last compared with tmux.
+  private var hasUncheckedRows = false
   private var hasSetUp = false
   private var hasEnded = false
 
@@ -225,6 +248,8 @@ nonisolated struct TmuxConversation: Sendable {
   /// Whether anything came in since the last second passed, or since the last nudge.
   private var hasNews = false
   private var hasNewsSinceNudge = true
+  /// Whether the program wrote something since the last nudge.
+  private var hasOutputSinceNudge = false
 
   init(session: String, columns: Int, rows: Int, secondsBetweenSigns: Int = 20) {
     self.session = session
@@ -263,7 +288,9 @@ nonisolated struct TmuxConversation: Sendable {
     for message in parser.read(bytes) where !hasEnded {
       switch message {
       case .output(let pane, var bytes):
-        guard !isRestoring, self.pane == nil || self.pane == pane else { continue }
+        hasOutputSinceNudge = true
+        // While a redraw is on its way, the terminal still has to hear of modes that change.
+        guard !isRestoring || isUpToDate, self.pane == nil || self.pane == pane else { continue }
         if followsScreen {
           // tmux doesn't say which character it's in the middle of, so that one is lost.
           bytes = Array(bytes.drop { (0x80...0xBF).contains($0) })
@@ -292,6 +319,8 @@ nonisolated struct TmuxConversation: Sendable {
         if hasStaleMainScreen, !isRestoring { commands += requestScreen(.mainScreen) }
       case .value:
         continue
+      case .text(let line):
+        if !isReady { complaint = line }
       case .exit(let reason):
         end(because: reason)
       }
@@ -356,9 +385,12 @@ nonisolated struct TmuxConversation: Sendable {
     case .mainScreen, .alternateScreen:
       return receiveScreen(request)
     case .cursorRow:
-      if let line = reply.lines.first, let row = Int(String(decoding: line, as: UTF8.self)),
-        request.columns == columns, request.rows == rows, !isRestoring
-      {
+      let words = String(decoding: reply.lines.first ?? [], as: UTF8.self).split(separator: " ")
+      guard reply.succeeded, words.count == 2, let row = Int(words[0]) else { return [] }
+      // That's the cursor of the full-screen program, which says nothing about the main screen.
+      if words[1] == "1" { hasStaleMainScreen = true }
+      if request.columns == columns, request.rows == rows, !isRestoring {
+        hasUncheckedRows = false
         events.append(.cursorRow(row))
       }
       return []
@@ -430,6 +462,7 @@ nonisolated struct TmuxConversation: Sendable {
     screen.isRedraw = isUpToDate
     isRestoring = false
     isUpToDate = true
+    hasUncheckedRows = false
     followsScreen = true
     hasStaleMainScreen = state.isAlternate
     events.append(.screen(screen))
@@ -478,15 +511,16 @@ nonisolated struct TmuxConversation: Sendable {
       isShowingScreen
       || events.contains { if case .screen = $0 { true } else { false } }
     let needsScreen = columns != self.columns || hasPendingScreen
-    let isTaller = rows > self.rows
+    if rows > self.rows { hasUncheckedRows = true }
     self.columns = columns
     self.rows = rows
     // The screen that was asked for has the wrong size now, so it's asked for again.
     guard let pane, !isRestoring, !hasEnded else { return [] }
     if needsScreen { return requestScreen(.mainScreen) }
     let resize = "resize-window -t \(pane) -x \(columns) -y \(rows)"
-    guard isTaller else { return request(.other, [resize]) }
-    return request(.cursorRow, [resize, "display-message -p -t \(pane) '#{cursor_y}'"])
+    guard hasUncheckedRows else { return request(.other, [resize]) }
+    let question = "display-message -p -t \(pane) '#{cursor_y} #{alternate_on}'"
+    return request(.cursorRow, [resize, question])
   }
 
   mutating func redraw() -> [UInt8] {
@@ -496,15 +530,17 @@ nonisolated struct TmuxConversation: Sendable {
 
   /// Keeps the conversation going, once a second.
   ///
-  /// When tmux drops output that wasn't read, it can forget to send the replies that waited behind
-  /// it, until the next command. So if replies are missing while nothing comes in, it gets one.
+  /// When tmux drops output that wasn't read, it can forget to send what waited behind it, until
+  /// the next command. That may be replies, or that it dropped something. So if nothing comes in
+  /// any more, while replies are missing or after output, it gets a command.
   mutating func secondPassed() -> [UInt8] {
     seconds += 1
     if hasNews { hasNewsSinceNudge = true }
-    let needsNudge = !hasNews && hasNewsSinceNudge && !requests.isEmpty
+    let mayBeStuck = hasOutputSinceNudge || (hasNewsSinceNudge && !requests.isEmpty)
+    let needsNudge = !hasNews && mayBeStuck
     hasNews = false
     guard needsNudge || seconds.isMultiple(of: secondsBetweenSigns) else { return [] }
-    if needsNudge { hasNewsSinceNudge = false }
+    if needsNudge { (hasNewsSinceNudge, hasOutputSinceNudge) = (false, false) }
     return signOfLife()
   }
 

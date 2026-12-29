@@ -14,6 +14,7 @@ nonisolated enum SSHClientError: LocalizedError, Equatable {
   case mldsaKeyRejected
   case hostKeyRejected
   case connectionClosed
+  case channelRefused(String)
   case ptyRefused
   case shellRefused
   case unsupportedKey(String)
@@ -53,6 +54,8 @@ nonisolated enum SSHClientError: LocalizedError, Equatable {
       "Connection cancelled: the server's host key wasn't trusted."
     case .connectionClosed:
       "The connection was closed."
+    case .channelRefused(let reason):
+      "The server refused to open a session: \(reason)."
     case .ptyRefused:
       "The server refused to open a terminal."
     case .shellRefused:
@@ -116,8 +119,7 @@ nonisolated enum SSHClientError: LocalizedError, Equatable {
       case TernErrorCode_ServerDisconnected:
         .connectFailed("The server closed the connection: \(detail)")
       case TernErrorCode_Protocol: .connectFailed("SSH error: \(detail).")
-      case TernErrorCode_ChannelRefused:
-        .connectFailed("The server refused to open a session: \(detail).")
+      case TernErrorCode_ChannelRefused: .channelRefused(detail)
       case TernErrorCode_PtyRefused: .ptyRefused
       case TernErrorCode_ShellRefused: .shellRefused
       case TernErrorCode_ExecRefused: .connectFailed("The server refused to run the command.")

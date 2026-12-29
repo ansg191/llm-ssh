@@ -17,6 +17,8 @@ nonisolated struct TmuxControlParser {
     case value(name: String, String)
     /// tmux ended the conversation, with a reason if it gave one.
     case exit(reason: String?)
+    /// Something that isn't part of the protocol, such as why tmux can't start.
+    case text(String)
   }
 
   /// The answer to one command.
@@ -64,7 +66,9 @@ nonisolated struct TmuxControlParser {
 
   private mutating func message(for line: ArraySlice<UInt8>) -> Message? {
     if block != nil { return messageInBlock(for: line) }
-    guard line.first == UInt8(ascii: "%") else { return nil }
+    guard line.first == UInt8(ascii: "%") else {
+      return line.isEmpty ? nil : .text(Self.text(line))
+    }
     let (name, arguments) = Self.splitWord(line)
     // By far the most common one, so it comes first.
     if name.elementsEqual("%output".utf8) {
