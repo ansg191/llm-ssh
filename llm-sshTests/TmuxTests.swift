@@ -902,78 +902,84 @@ struct PersistentTabsTests {
   private static let tmux = TmuxProgram(path: "/usr/bin/tmux", version: "3.2a")
   private static let old = TmuxProgram(path: "/usr/bin/tmux", version: "2.7")
 
+  /// Tabs that run at an address, where Tern has looked for them.
+  private static func tabs(_ sessions: [String], at address: String) -> KeptTabs {
+    var tabs = KeptTabs()
+    tabs.arrive(at: address, finding: [])
+    for session in sessions {
+      tabs.add(session, at: address)
+      tabs.markStarted(session)
+    }
+    return tabs
+  }
+
   @Test func countsOnlySessionsThatWereThere() {
     var tabs = KeptTabs()
-    tabs.add("a")
-    tabs.add("b")
-    tabs.add("a")
-    #expect(tabs.open.map(\.session) == ["a", "b"])
+    for session in ["a", "b", "a"] { tabs.add(session, at: "ops@box") }
+    #expect(tabs.sessions(at: "ops@box") == ["a", "b"])
     #expect(tabs.count == 0)
-    tabs.markStarted("b", at: "ops@old", isNew: true)
-    #expect(tabs.count == 1 && tabs.count(at: "ops@old") == 1)
+    tabs.markStarted("b")
+    #expect(tabs.count == 1 && tabs.count(at: "ops@box") == 1 && tabs.count(at: "ops@new") == 0)
     #expect(tabs.hasStarted("b") && !tabs.hasStarted("a"))
     // Both may be on the server, so both have to be ended.
-    for session in ["a", "b", "b"] { tabs.close(session, at: "ops@old") }
+    for session in ["a", "b", "b"] { tabs.close(session, at: "ops@box") }
     #expect(tabs.open.isEmpty)
     #expect(tabs.closed.map(\.session) == ["a", "b"])
     #expect(!tabs.isEmpty)
   }
 
-  /// The host's address may have changed since, and the sessions are still where they were.
-  @Test func remembersWhereSessionsAre() {
-    var tabs = KeptTabs()
-    for session in ["a", "b", "c"] { tabs.add(session) }
-    tabs.markStarted("a", at: "ops@old", isNew: true)
-    tabs.markStarted("b", at: "ops@old", isNew: true)
-    for session in ["a", "b", "c"] { tabs.close(session, at: "ops@new") }
-    let told = tabs.tabsToEnd(at: "ops@new")
-    #expect(told == tabs.closed)
-    tabs.close("d", at: "ops@new")
-    // One was there, one never was anywhere, and one wasn't told to end.
-    tabs.forget(told, ended: ["a"], at: "ops@new")
-    #expect(tabs.closed.map(\.session) == ["b", "d"])
-    tabs.forget(tabs.closed, ended: [], at: "ops@old")
-    #expect(tabs.isEmpty)
-  }
-
   /// The same server may have a new name.
   @Test func followsSessionsToANewAddress() {
-    var tabs = KeptTabs()
-    tabs.add("a")
-    tabs.markStarted("a", at: "ops@old", isNew: true)
+    var tabs = Self.tabs(["a", "b", "c"], at: "ops@old")
+    tabs.close("c", at: "ops@old")
+    // One of them has ended by itself meanwhile, but Tern can't know that.
+    tabs.arrive(at: "ops@new", finding: ["a", "c", "somebody else's"])
     #expect(tabs.sessions(at: "ops@new") == ["a"])
-    #expect(tabs.lastAddress(of: "a", preferring: "ops@new") == "ops@old")
-    tabs.markStarted("a", at: "ops@new", isNew: false)
-    #expect(tabs.open == [KeptTabs.Tab(session: "a", address: "ops@new")])
+    #expect(tabs.sessions(at: "ops@old") == ["b"])
+    #expect(tabs.closed.map(\.address) == ["ops@new"])
+    // Back at the old name, it's clear.
+    tabs.arrive(at: "ops@old", finding: ["a"])
+    #expect(tabs.open == [KeptTabs.Tab(session: "a", address: "ops@old", hasStarted: true)])
+    #expect(tabs.closed.map(\.address) == ["ops@new"])
   }
 
-  /// Another server got the tab's new session, and the old one may well run on.
-  @Test func keepsSessionsApartThatRunAtTwoAddresses() {
-    var tabs = KeptTabs()
-    for session in ["a", "b"] {
-      tabs.add(session)
-      tabs.markStarted(session, at: "ops@old", isNew: true)
-      tabs.markStarted(session, at: "ops@new", isNew: true)
-      tabs.markStarted(session, at: "ops@new", isNew: false)
-    }
-    #expect(tabs.count == 4 && tabs.count(at: "ops@new") == 2)
-    #expect(tabs.countsByAddress.map(\.address) == ["ops@old", "ops@new"])
-    #expect(tabs.countsByAddress.map(\.count) == [2, 2])
-    #expect(tabs.sessions(at: "ops@new") == ["a", "b"])
+  /// Another server has none of the tabs, and they may well run on where they are.
+  @Test func leavesSessionsWhereTheyAre() {
+    var tabs = Self.tabs(["a", "b"], at: "ops@one")
+    tabs.arrive(at: "ops@two", finding: [])
+    #expect(tabs.address == "ops@two")
+    #expect(tabs.sessions(at: "ops@two").isEmpty && tabs.count(at: "ops@one") == 2)
+    tabs.add("c", at: "ops@two")
+    tabs.markStarted("c")
+    #expect(tabs.countsByAddress.map(\.address) == ["ops@one", "ops@two"])
+    #expect(tabs.countsByAddress.map(\.count) == [2, 1])
 
-    // One is closed there and the other one's shell exits, which leaves the old ones alone.
-    tabs.close("a", at: "ops@new")
-    tabs.remove("b", at: "ops@new")
-    #expect(tabs.sessions(at: "ops@new").isEmpty)
-    #expect(tabs.tabsToEnd(at: "ops@new").map(\.session) == ["a"])
-    // Until that has happened, the name still means the closed one at that address only.
-    #expect(tabs.tabsToEnd(at: "ops@old").isEmpty)
-    tabs.forget(tabs.closed, ended: ["a"], at: "ops@new")
-    #expect(tabs.closed.isEmpty)
-    #expect(tabs.sessions(at: "ops@old") == ["a", "b"])
-    #expect(tabs.lastAddress(of: "a", preferring: "ops@old") == "ops@old")
-    // It may still be the same server by a third name.
-    #expect(tabs.sessions(at: "ops@third") == ["a", "b"])
+    // What is closed at one doesn't come back at the other.
+    tabs.arrive(at: "ops@one", finding: ["a", "b"])
+    tabs.close("a", at: "ops@one")
+    tabs.remove("b")
+    #expect(tabs.sessions(at: "ops@one").isEmpty)
+    #expect(tabs.sessions(at: "ops@two") == ["c"])
+    tabs.arrive(at: "ops@three", finding: [])
+    #expect(tabs.sessions(at: "ops@three").isEmpty)
+
+    tabs.forgetTabs(at: ["ops@one"])
+    #expect(tabs.open.map(\.session) == ["c"] && tabs.closed.isEmpty)
+  }
+
+  @Test func endsSessionsWhereverTheyAre() {
+    var tabs = Self.tabs(["a", "b"], at: "ops@old")
+    for session in ["a", "b"] { tabs.close(session, at: "ops@new") }
+    let told = tabs.closed.map(\.session)
+    // It was forgotten once, and turned up after all.
+    tabs.close("c", at: "ops@new")
+    // One was there, one may be elsewhere, and one wasn't told to end.
+    tabs.forget(told, ended: ["a"], at: "ops@new")
+    #expect(tabs.closed.map(\.session) == ["b", "c"])
+    tabs.forget(["b", "c"], ended: [], at: "ops@new")
+    #expect(tabs.closed.map(\.session) == ["b"])
+    tabs.forget(["b"], ended: [], at: "ops@old")
+    #expect(tabs.isEmpty)
   }
 
   @Test func remembersTabsWithTheHost() throws {
@@ -989,8 +995,8 @@ struct PersistentTabsTests {
     #expect(host.keptTabs.isEmpty)
 
     host.tmuxDetection = TmuxDetection(found: Self.tmux)
-    host.keptTabs.add("tern-1")
-    host.keptTabs.markStarted("tern-1", at: host.address, isNew: true)
+    host.keptTabs.add("tern-1", at: host.address)
+    host.keptTabs.markStarted("tern-1")
     try context.save()
     let saved = try #require(
       try ModelContext(container).fetch(FetchDescriptor<HostRecord>()).first

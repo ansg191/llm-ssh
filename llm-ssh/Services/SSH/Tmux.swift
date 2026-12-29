@@ -298,6 +298,23 @@ nonisolated struct TmuxServer: Equatable, Sendable {
     )
   }
 
+  /// Prints the names of all sessions.
+  ///
+  /// Fails if tmux doesn't say, but not if there's nothing to say because its server isn't running.
+  var listCommand: String {
+    line(
+      """
+      echo
+      unset TMUX
+      if a=$("$1" -L "$2" list-sessions -F "#{session_name}" 2>&1); then
+        echo "$a"
+      else
+        case $a in "no server running"*|"error connecting"*) ;; *) exit 1 ;; esac
+      fi
+      """
+    )
+  }
+
   /// Ends sessions and what runs in them, and prints the names of those that were there.
   ///
   /// Fails if tmux itself can't run.

@@ -6,124 +6,112 @@ import SwiftData
 /// Tern only touches sessions that are listed here, so tabs that another device opened are safe.
 nonisolated struct KeptTabs: Codable, Equatable {
   struct Tab: Codable, Equatable {
-    /// The name of the tmux session.
+    /// The name of the tmux session, which no other session has, on any server.
     var session: String
-    /// Where the session was seen last, or nil if it never was.
+    /// Where the session was seen last, or where Tern was about to make it.
+    var address: String
+    /// Whether the session was ever there.
     ///
     /// The tab is saved before its session is made. Otherwise a connection that drops in between
-    /// would leave a session behind that nobody knows. The host's address may be another by now.
-    var address: String?
-    /// Another address that turned out not to have the session.
-    var missingAt: String?
+    /// would leave a session behind that nobody knows.
+    var hasStarted = false
   }
 
-  /// In the order they were opened.
-  ///
-  /// A tab whose session isn't at the host's new address gets another one there, by the same name.
-  /// The first may well run on where it was, so then both are in here.
-  var open: [Tab] = []
+  /// In the order they were opened, wherever they are.
+  private(set) var open: [Tab] = []
   /// Sessions of closed tabs that may still have to be ended on the server.
-  var closed: [Tab] = []
+  private(set) var closed: [Tab] = []
+  /// Where Tern last looked for the sessions.
+  ///
+  /// The host's address may be another by now, which can be a new name for the same server or
+  /// another server.
+  private(set) var address: String?
 
   var isEmpty: Bool { open.isEmpty && closed.isEmpty }
 
   /// How many tabs run on, as far as is known, wherever that is.
-  var count: Int { open.count { $0.address != nil } }
+  var count: Int { open.count(where: \.hasStarted) }
 
-  /// How many tabs run at each address, as far as is known.
+  /// How many tabs run on at an address, as far as is known.
+  func count(at address: String) -> Int {
+    open.count { $0.address == address && $0.hasStarted }
+  }
+
+  /// How many tabs run on at each address, as far as is known.
   var countsByAddress: [(address: String, count: Int)] {
-    open.compactMap(\.address).reduce(into: []) { counts, address in
-      if let index = counts.firstIndex(where: { $0.address == address }) {
+    open.filter(\.hasStarted).reduce(into: []) { counts, tab in
+      if let index = counts.firstIndex(where: { $0.address == tab.address }) {
         counts[index].count += 1
       } else {
-        counts.append((address, 1))
+        counts.append((tab.address, 1))
       }
     }
   }
 
   /// The sessions to open at an address.
-  ///
-  /// That includes those from other addresses, since it may be a new name for the same server, but
-  /// only until one turned out not to be there.
   func sessions(at address: String) -> [String] {
-    var names: [String] = []
-    for tab in open where tab.missingAt != address && !names.contains(tab.session) {
-      let isClosed = closed.contains { $0.session == tab.session && $0.address == address }
-      if !isClosed { names.append(tab.session) }
-    }
-    return names
+    open.filter { $0.address == address }.map(\.session)
   }
-
-  /// How many tabs come back at an address, as far as is known.
-  func count(at address: String) -> Int { sessions(at: address).count(where: hasStarted) }
 
   func hasStarted(_ session: String) -> Bool {
-    open.contains { $0.session == session && $0.address != nil }
+    open.contains { $0.session == session && $0.hasStarted }
   }
 
-  /// Where a session was seen last: at `address` if it ever was there, or else at another one.
-  func lastAddress(of session: String, preferring address: String) -> String? {
-    let addresses = open.filter { $0.session == session }.compactMap(\.address)
-    return addresses.contains(address) ? address : addresses.first
-  }
-
-  mutating func add(_ session: String) {
-    guard !open.contains(where: { $0.session == session }) else { return }
-    open.append(Tab(session: session))
-  }
-
-  /// Notes that a session runs at an address.
+  /// Notes that Tern looked for the sessions at an address where it wasn't the last time.
   ///
-  /// `isNew` says that it was made just now, because there was none.
-  mutating func markStarted(_ session: String, at address: String, isNew: Bool) {
-    let places = open.indices.filter { open[$0].session == session }
-    guard let first = places.first, !places.contains(where: { open[$0].address == address })
-    else { return }
-    if isNew, hasStarted(session) {
-      for index in places { open[index].missingAt = address }
-      open.append(Tab(session: session, address: address))
-    } else {
-      open[first].address = address
-      open[first].missingAt = nil
+  /// `found` are all sessions on the server there. Those that it has come along, and those that it
+  /// should have but doesn't are gone. The others stay where they were, since this may be another
+  /// server.
+  mutating func arrive(at address: String, finding found: Set<String>) {
+    func sorted(_ tabs: [Tab]) -> [Tab] {
+      tabs.compactMap { tab in
+        guard found.contains(tab.session) else { return tab.address == address ? nil : tab }
+        return Tab(session: tab.session, address: address, hasStarted: true)
+      }
     }
+    open = sorted(open)
+    closed = sorted(closed)
+    self.address = address
   }
 
-  /// Forgets a session that has ended at an address, or never started.
-  mutating func remove(_ session: String, at address: String) {
-    open.removeAll { $0.session == session && ($0.address ?? address) == address }
+  /// Adds a tab whose session is about to be made, unless it's in here already.
+  mutating func add(_ session: String, at address: String) {
+    guard !open.contains(where: { $0.session == session }) else { return }
+    open.append(Tab(session: session, address: address))
+  }
+
+  mutating func markStarted(_ session: String) {
+    guard let index = open.firstIndex(where: { $0.session == session }) else { return }
+    open[index].hasStarted = true
+  }
+
+  /// Forgets a session that has ended, or never started.
+  mutating func remove(_ session: String) {
+    open.removeAll { $0.session == session }
   }
 
   /// Notes that a session has to end, now or at the next connection.
   ///
-  /// It's the one at `address`. Only if it was never seen there, it's the one from elsewhere.
+  /// `address` is where it is if it isn't in here any more.
   mutating func close(_ session: String, at address: String) {
-    var tabs = open.filter { $0.session == session }
-    let here = tabs.filter { ($0.address ?? address) == address }
-    if !here.isEmpty { tabs = here }
-    open.removeAll(where: tabs.contains)
-    if tabs.isEmpty, !closed.contains(where: { $0.session == session }) {
-      tabs = [Tab(session: session)]
-    }
-    closed += tabs.filter { !closed.contains($0) }
+    let tab = open.first { $0.session == session } ?? Tab(session: session, address: address)
+    remove(session)
+    if !closed.contains(where: { $0.session == session }) { closed.append(tab) }
   }
 
-  /// The closed tabs whose sessions have to end at an address.
-  ///
-  /// Those from elsewhere are among them, unless an open tab has a session by that name here.
-  func tabsToEnd(at address: String) -> [Tab] {
-    closed.filter { tab in
-      tab.address == address
-        || !open.contains { $0.session == tab.session && $0.address == address }
-    }
-  }
-
-  /// Forgets closed tabs once a server has been told to end their sessions.
+  /// Forgets closed tabs once the server at an address has been told to end their sessions.
   ///
   /// `ended` are those that were there. Others may still run at the address where they were seen.
-  mutating func forget(_ tabs: [Tab], ended: Set<String>, at address: String) {
+  mutating func forget(_ sessions: [String], ended: Set<String>, at address: String) {
     closed.removeAll {
-      tabs.contains($0) && (ended.contains($0.session) || ($0.address ?? address) == address)
+      sessions.contains($0.session) && (ended.contains($0.session) || $0.address == address)
     }
+  }
+
+  /// Forgets all tabs at some addresses, without ending them.
+  mutating func forgetTabs(at addresses: Set<String>) {
+    open.removeAll { addresses.contains($0.address) }
+    closed.removeAll { addresses.contains($0.address) }
   }
 }
 

@@ -454,7 +454,7 @@ struct TmuxSessionTests: SessionTesting {
       try host.hostname = TestServer.host
       try await connect()
       try await wait(for: "the note") {
-        lines(of: tab).contains { $0.hasPrefix("[this session isn't at this address") }
+        lines(of: tab).contains { $0.hasPrefix("[your tabs aren't at this address") }
       }
     }
   }
@@ -513,9 +513,11 @@ struct TmuxSessionTests: SessionTesting {
     try await runWithTmux {
       try await connect()
       let tab = try #require(session.selectedTab)
-      let name = try #require(tab.tmuxSession)
       type("here=first; echo set-$((1+1))\r", in: tab)
       try await waitForScreen(tab, toShow: "set-2")
+      session.newTab()
+      try await wait(for: "the second shell") { session.tabs.allSatisfy(\.isRunning) }
+      let names = session.tabs.compactMap(\.tmuxSession)
       session.disconnect()
 
       // A second tmux server stands in for another machine.
@@ -524,26 +526,105 @@ struct TmuxSessionTests: SessionTesting {
       let away = ShellSession(host: try host, context: context, tmuxSocket: other.socket)
       defer { away.disconnect() }
       try await connect(away)
-      let copy = try #require(away.selectedTab)
+      #expect(away.tabs.count == 1)
+      let fresh = try #require(away.selectedTab)
       try await wait(for: "the note") {
-        lines(of: copy).contains { $0.hasPrefix("[this session isn't at this address") }
+        lines(of: fresh).contains { $0.hasPrefix("[your tabs aren't at this address") }
       }
+      let name = try #require(fresh.tmuxSession)
+      #expect(!names.contains(name))
       #expect(try await other.sessions() == [name])
       #expect(try host.keptTabs.countsByAddress.map(\.address) == [old, host.address])
-      away.close(copy)
-      try await wait(for: "the list to be done") { (try? host.keptTabs.closed.isEmpty) == true }
-      #expect(try await other.sessions().isEmpty)
-      #expect(try await tmux.sessions() == [name])
+      // It can only end once Tern is back there.
+      away.disconnect()
+      away.close(fresh)
 
       try host.hostname = TestServer.host
       let back = ShellSession(host: try host, context: context, tmuxSocket: tmux.socket)
       defer { back.disconnect() }
-      #expect(back.keptTabCount == 1)
+      #expect(back.keptTabCount == 2)
       try await connect(back)
+      #expect(back.tabs.map(\.tmuxSession) == names)
       let same = try #require(back.selectedTab)
-      #expect(same.tmuxSession == name)
       type("echo is-$here\r", in: same)
       try await waitForScreen(same, toShow: "is-first")
+      // What is closed here is closed for good.
+      back.close(try #require(back.tabs.last))
+      try await wait(for: "the end of the tab") { (try? host.keptTabs.closed.count) == 1 }
+      back.disconnect()
+      try await connect(back)
+      #expect(back.tabs.map(\.tmuxSession) == [names[0]])
+      back.disconnect()
+
+      // The tabs on screen stay behind too.
+      try host.hostname = "localhost"
+      try await connect(away)
+      try await wait(for: "the end of the closed one") {
+        (try? host.keptTabs.closed.isEmpty) == true
+      }
+      #expect(try await !other.sessions().contains(name))
+      #expect(away.tabs.count == 1 && away.selectedTab?.isRunning == true)
+      #expect(try await tmux.sessions() == [names[0]])
+      #expect(try host.keptTabs.count(at: old) == 1)
+    }
+    try? await other.end()
+  }
+
+  /// What stands in for the tabs at another address goes when they return.
+  @Test func comesBackFromAnotherServer() async throws {
+    let other = TmuxTestServer()
+    try await runWithTmux {
+      try await connect()
+      let name = try #require(session.selectedTab?.tmuxSession)
+      session.disconnect()
+
+      try host.hostname = "localhost"
+      session.tmuxSocket = other.socket
+      try await connect()
+      try await wait(for: "the end of the shell") {
+        guard let tab = session.selectedTab else { return false }
+        if tab.isRunning { type("exit\r", in: tab) }
+        return !tab.isRunning
+      }
+
+      try host.hostname = TestServer.host
+      session.tmuxSocket = tmux.socket
+      try await connect()
+      #expect(session.tabs.map(\.tmuxSession) == [name])
+      #expect(try await tmux.sessions() == [name])
+
+      // Closing a tab still ends what runs in it, even if Tern was told to forget it.
+      let tab = try #require(session.selectedTab)
+      type("sh -c 'echo on-$((1+1)); sleep 100; true'\r", in: tab)
+      try await waitForScreen(tab, toShow: "on-2")
+      let address = try host.address
+      try host.keptTabs.forgetTabs(at: [address])
+      await session.requestClose(tab)
+      #expect(session.closingTab?.tab === tab)
+      session.dropCloseRequest()
+    }
+    try? await other.end()
+  }
+
+  /// The server restarted while the host had another address.
+  @Test func saysThatSessionsEndedWhileItWasElsewhere() async throws {
+    let other = TmuxTestServer()
+    try await runWithTmux {
+      try await connect()
+      session.disconnect()
+      try host.hostname = "localhost"
+      session.tmuxSocket = other.socket
+      try await connect()
+      session.disconnect()
+
+      try await tmux.end()
+      try host.hostname = TestServer.host
+      session.tmuxSocket = tmux.socket
+      try await connect()
+      let tab = try #require(session.selectedTab)
+      try await wait(for: "the note") {
+        lines(of: tab).contains { $0.hasPrefix("[this session ended on the server") }
+      }
     }
     try? await other.end()
   }
@@ -901,7 +982,17 @@ nonisolated struct TmuxTestServer {
     return try await connection.exec("\(path) -L \(socket) \(command)")
   }
 
-  func end() async throws { try await run("kill-server") }
+  /// Ends the server and all of its sessions, and returns once it's gone.
+  ///
+  /// It stays until its last client has left, and turns new ones away meanwhile.
+  func end() async throws {
+    try await run("kill-server")
+    for _ in 0..<40 {
+      let answer = try await run("list-sessions 2>&1").output
+      if !answer.contains("exited") { return }
+      try await Task.sleep(for: .milliseconds(50))
+    }
+  }
 
   func sessions() async throws -> Set<String> {
     let result = try await run("list-sessions -F '#{session_name}' 2>/dev/null")

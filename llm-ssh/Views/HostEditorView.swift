@@ -33,6 +33,8 @@ struct HostEditorView: View {
   @State private var tmuxDetection: TmuxDetection?
   /// The address that `tmuxDetection` is about.
   @State private var detectedAddress: String
+  /// Addresses whose tabs are forgotten on Save.
+  @State private var forgottenAddresses: Set<String> = []
   @State private var confirmDelete = false
   @State private var tester = HostTester()
 
@@ -311,6 +313,11 @@ struct HostEditorView: View {
               .plainTextInput()
           }
         }
+        if !tabsElsewhere.isEmpty {
+          Button("Forget tabs at other addresses", role: .destructive) {
+            forgottenAddresses.formUnion(tabsElsewhere.map(\.address))
+          }
+        }
       },
       header: {
         Text("Sessions")
@@ -336,18 +343,28 @@ struct HostEditorView: View {
     return detection.found?.path ?? "Not found"
   }
 
+  private var userAddress: String {
+    HostRecord.address(user: trimmedUser, hostname: trimmedHostname, port: port)
+  }
+
+  /// The tabs that run on at other addresses than the one in the form.
+  private var tabsElsewhere: [(address: String, count: Int)] {
+    let counts = existing?.keptTabs.countsByAddress ?? []
+    return counts.filter {
+      $0.address != userAddress && !forgottenAddresses.contains($0.address)
+    }
+  }
+
   private var persistenceNotes: [PersistenceNote] {
     let name = trimmedName.isEmpty ? trimmedHostname : trimmedName
-    let address = HostRecord.address(user: trimmedUser, hostname: trimmedHostname, port: port)
-    let kept = existing?.keptTabs.countsByAddress ?? []
     return PersistenceNote.notes(
       isOn: persistentSessions,
       tmux: tmux,
       customPath: trimmedTmuxPath,
       foundPath: currentTmuxDetection?.found?.path,
       host: name.isEmpty ? "The server" : name,
-      keptTabs: kept.first { $0.address == address }?.count ?? 0,
-      elsewhere: kept.filter { $0.address != address }
+      keptTabs: existing?.keptTabs.count(at: userAddress) ?? 0,
+      elsewhere: tabsElsewhere
     )
   }
 
@@ -396,6 +413,8 @@ struct HostEditorView: View {
     host.persistentSessions = persistentSessions
     host.tmuxPath = trimmedTmuxPath
     host.tmuxDetection = currentTmuxDetection
+    // The user may have gone back to one of them since.
+    host.keptTabs.forgetTabs(at: forgottenAddresses.subtracting([host.address]))
     try? context.save()
     dismiss()
   }
