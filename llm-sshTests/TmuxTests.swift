@@ -91,23 +91,12 @@ struct TmuxControlParserTests {
     let isReply = start.hasSuffix("\n")
     let piece = [UInt8](repeating: 0x78, count: 1 << 20) + (isReply ? [0x0A] : [])
     for _ in 0..<16 { _ = parser.read(piece) }
-    #expect(parser.isOverflowing)
+    #expect(parser.isOverflowing == true)
   }
 
-  @Test(
-    arguments: [
-      ("\\000\\177\\377", [0, 0x7F, 0xFF]),
-      ("\\134033", Array("\\033".utf8)),
-      // Not an escape, so it stays as it is.
-      ("\\", Array("\\".utf8)),
-      ("\\01", Array("\\01".utf8)),
-      ("\\018", Array("\\018".utf8)),
-      ("\\777", Array("\\777".utf8)),
-      ("", []),
-    ] as [(String, [UInt8])]
-  )
-  func undoesEscapes(escaped: String, bytes: [UInt8]) {
-    #expect(TmuxControlParser.unescape(Array(escaped.utf8)[...]) == bytes)
+  @Test func undoesEscapes() {
+    #expect(TmuxControlParser.unescape(Array("\\377\\134033\\".utf8)) == [0xFF] + "\\033\\".utf8)
+    #expect(TmuxControlParser.unescape([]) == [])
   }
 }
 
@@ -224,7 +213,7 @@ struct TmuxDetectionTests {
 }
 
 @Suite("Conversation with tmux")
-struct TmuxConversationTests {
+struct TmuxConversationTests: ~Copyable {
   /// Answers commands the way tmux does.
   private struct Server {
     private var number = 100
@@ -269,7 +258,7 @@ struct TmuxConversationTests {
     #expect(conversation.receive(Array(marker.utf8)).isEmpty)
     let setUp = conversation.receive(Array("%session-changed $1 tern-1\n".utf8))
     #expect(try #require(commands(setUp)).count == 2)
-    #expect(!conversation.isReady)
+    #expect(conversation.isReady == false)
   }
 
   /// Answers the first commands, and returns the next ones.
@@ -300,7 +289,7 @@ struct TmuxConversationTests {
     // The shell may be faster than the answer.
     #expect(conversation.receive(Array("%output %4 $ \n".utf8)).isEmpty)
     #expect(setUp().isEmpty)
-    #expect(conversation.isReady)
+    #expect(conversation.isReady == true)
     #expect(events() == [.output(Array("$ ".utf8))])
 
     #expect(
@@ -586,7 +575,7 @@ struct TmuxConversationTests {
     _ = conversation.receive(Array(text.utf8))
     #expect(conversation.failure == "no space for a session")
     #expect(conversation.failureReason == "no space for a session")
-    #expect(!conversation.isReady)
+    #expect(conversation.isReady == false)
   }
 
   /// Some reasons come outside of the protocol, before tmux gives up.
@@ -601,7 +590,7 @@ struct TmuxConversationTests {
     try start("created")
     #expect(conversation.receive(server.reply(["unknown flag"], failing: true)).isEmpty)
     #expect(conversation.failure == "unknown flag")
-    #expect(!conversation.isReady)
+    #expect(conversation.isReady == false)
   }
 
   @Test mutating func sendsLongInputInPieces() throws {

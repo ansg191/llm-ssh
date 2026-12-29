@@ -109,6 +109,26 @@ typedef enum TernChannelEventKind {
   TernChannelEventKind_Closed = 2,
 } TernChannelEventKind;
 
+/// What tmux said.
+typedef enum TernTmuxMessageKind {
+  /// Nothing more until more bytes arrive.
+  TernTmuxMessageKind_None = 0,
+  /// The program in the pane `name` wrote `data`.
+  TernTmuxMessageKind_Output = 1,
+  /// A command printed `data`. Every line of it ends with a newline.
+  TernTmuxMessageKind_Reply = 2,
+  /// tmux holds back the output of the pane `name`, because it wasn't read for too long.
+  TernTmuxMessageKind_Paused = 3,
+  /// The client has its session now.
+  TernTmuxMessageKind_Attached = 4,
+  /// The format that the client subscribed to as `name` has the new value `data`.
+  TernTmuxMessageKind_Value = 5,
+  /// tmux ended the conversation. `data` is the reason, or empty if it gave none.
+  TernTmuxMessageKind_Exit = 6,
+  /// `data` is a line that isn't part of the protocol, such as why tmux can't start.
+  TernTmuxMessageKind_Text = 7,
+} TernTmuxMessageKind;
+
 /// One shell or command.
 typedef struct TernChannel TernChannel;
 
@@ -137,6 +157,9 @@ typedef struct TernSignReply TernSignReply;
 ///
 /// One caller at a time may use a task. Freeing it early cancels it.
 typedef struct TernTask TernTask;
+
+/// Reads what tmux prints in control mode, for one client.
+typedef struct TernTmuxParser TernTmuxParser;
 
 /// Bytes that the caller owns. Free them with `tern_buffer_free`, which also wipes them.
 typedef struct TernBuffer {
@@ -325,6 +348,21 @@ typedef struct TernChannelEvent {
   /// The channel closed because the whole connection went away.
   bool connection_lost;
 } TernChannelEvent;
+
+/// One message from tmux. The bytes are as tmux sent them, so they may not be valid UTF-8.
+typedef struct TernTmuxMessage {
+  /// What tmux said. It decides what the other fields mean, and which of them count.
+  enum TernTmuxMessageKind kind;
+  /// The pane, such as `%0`, or the name of the value.
+  struct TernSlice name;
+  /// What was written, printed or said.
+  struct TernSlice data;
+  /// For a `Reply`: whether the command came from the client. False for those that tmux was
+  /// started with.
+  bool is_requested;
+  /// For a `Reply`: whether the command succeeded.
+  bool succeeded;
+} TernTmuxMessage;
 
 /// Wipes a buffer and frees it.
 ///
@@ -928,5 +966,72 @@ void tern_channel_close(const struct TernChannel *channel);
 /// `channel` must be NULL or a channel from this library that nobody freed yet. Nobody may be using
 /// it, and nobody may use it again.
 void tern_channel_free(struct TernChannel *channel);
+
+/// Makes a parser for the output of one `tmux -C`.
+///
+/// # Returns
+/// The parser, to free with `tern_tmux_parser_free`. Never NULL.
+struct TernTmuxParser *tern_tmux_parser_new(void);
+
+/// Adds bytes to read. They may be split anywhere, also in the middle of a line.
+///
+/// # Arguments
+/// - `parser`: the parser of the client that they come from.
+/// - `data`: the bytes that arrived. They are copied.
+///
+/// # Safety
+/// `parser` must point to a live parser. Nobody else may use it during the call, and what it lent
+/// before must not be used again. `data` must be readable, and not change, during the call.
+void tern_tmux_parser_feed(struct TernTmuxParser *parser, struct TernSlice data);
+
+/// Takes the next message out of the bytes that arrived.
+///
+/// # Arguments
+/// - `parser`: the parser to ask.
+///
+/// # Returns
+/// The message, of kind `None` once there are no more. Its bytes belong to the parser, and are
+/// valid until the next call that feeds, asks or frees it.
+///
+/// # Safety
+/// `parser` must point to a live parser. Nobody else may use it during the call, and what it lent
+/// before must not be used again.
+struct TernTmuxMessage tern_tmux_parser_next(struct TernTmuxParser *parser);
+
+/// Whether a line or a reply has gone on for much longer than anything that tmux sends. What comes
+/// then isn't from tmux, and would fill up the memory.
+///
+/// # Arguments
+/// - `parser`: the parser to look at, after its last message. Before that, unread messages count as
+///   well.
+///
+/// # Returns
+/// True if it's time to hang up.
+///
+/// # Safety
+/// `parser` must point to a live parser. Nobody may feed, ask or free it during the call.
+bool tern_tmux_parser_is_overflowing(const struct TernTmuxParser *parser);
+
+/// Frees a parser.
+///
+/// # Arguments
+/// - `parser`: the parser to free. NULL is fine, and nothing happens.
+///
+/// # Safety
+/// `parser` must be NULL or a parser from this library that nobody freed yet. Nobody may be using
+/// it, and nobody may use it again, nor the bytes it lent.
+void tern_tmux_parser_free(struct TernTmuxParser *parser);
+
+/// Undoes the escapes in what `capture-pane -C` prints. The parser does this for output by itself.
+///
+/// # Arguments
+/// - `data`: the bytes to change back. Backslashes in it that don't start an escape stay.
+///
+/// # Returns
+/// The original bytes, to free with `tern_buffer_free`.
+///
+/// # Safety
+/// `data` must be readable, and not change, during the call.
+struct TernBuffer tern_tmux_unescape(struct TernSlice data);
 
 #endif  /* TERN_SSH_H */

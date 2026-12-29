@@ -59,6 +59,8 @@ fn arguments(declaration: &str) -> Vec<&str> {
     list.trim_end_matches([')', ';'])
         .split(',')
         .filter_map(|argument| argument.rsplit([' ', '*']).next())
+        // C's way of saying that there are none.
+        .filter(|&argument| argument != "void")
         .collect()
 }
 

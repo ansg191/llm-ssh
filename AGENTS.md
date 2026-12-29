@@ -20,7 +20,7 @@ Tern is an SSH client for iPhone and iPad with an AI assistant: SwiftUI on top, 
 | `llm-ssh/Views`, `llm-ssh/Theme` | SwiftUI |
 | `llm-ssh/Services/SSH` | Swift side of SSH: network I/O, the Rust bridge, keys |
 | `llm-ssh/Services/AI` | Model setup, prompts, command safety |
-| `rust/` | The `tern-ssh` crate: SSH protocol on russh, with a C interface |
+| `rust/` | The `tern-ssh` crate: SSH protocol on russh, and tmux's control mode, with a C interface |
 | `llm-sshTests`, `llm-sshUITests` | Unit and integration tests; UI tests |
 | `TestSupport/sshd` | The container that the integration tests sign in to |
 

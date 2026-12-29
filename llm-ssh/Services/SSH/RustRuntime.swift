@@ -284,12 +284,13 @@ nonisolated struct RustError: Error, Equatable {
   var detail: String { unsafe tern_error_detail(raw).string }
 }
 
-/// Owns a connection, a channel or a key from Rust.
+/// Owns a connection, a channel, a key or a tmux parser from Rust.
 ///
 /// It can't be copied, so it is freed exactly once.
 ///
-/// `Sendable` because any thread may use these three, also several at once. The end of
-/// rust/src/ffi.rs has Rust's compiler check that.
+/// `Sendable` because any thread may use the first three, also several at once, and
+/// `TmuxControlParser` only lets one thread at a time change the last. The end of rust/src/ffi.rs
+/// has Rust's compiler check that they can take it.
 @safe nonisolated struct RustHandle: ~Copyable, Sendable {
   nonisolated(unsafe) private let raw: OpaquePointer
   private let free: @convention(c) (OpaquePointer?) -> Void
@@ -319,7 +320,14 @@ extension TernSlice {
     unsafe data.map { unsafe Data(bytes: $0, count: Int(len)) } ?? Data()
   }
 
-  nonisolated var string: String { unsafe String(decoding: copy, as: UTF8.self) }
+  /// A copy of the bytes, for code that works on them one by one.
+  nonisolated var bytes: [UInt8] {
+    unsafe Array(UnsafeBufferPointer(start: data, count: Int(len)))
+  }
+
+  nonisolated var string: String {
+    unsafe String(decoding: UnsafeBufferPointer(start: data, count: Int(len)), as: UTF8.self)
+  }
 }
 
 extension TernBuffer {

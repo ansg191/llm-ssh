@@ -8,6 +8,8 @@
 //! - **Scheduling.** Swift's concurrency runtime polls the futures. See [`TernTask`].
 //! - **Secrets at rest.** The Keychain, Face ID and the Secure Enclave. A key in the enclave signs
 //!   through a callback.
+//!
+//! It also reads tmux's control mode, which keeps shells running on the server between connections.
 // Without `clippy::exhaustive_structs`: callers fill in most of the structs themselves, and in C a
 // new field breaks them either way. The one that only Rust fills in is `non_exhaustive`.
 #![warn(
@@ -31,6 +33,7 @@ mod task;
 // Miri can't run AWS-LC, which is C and assembly.
 #[cfg(all(test, not(miri)))]
 mod tests;
+mod tmux;
 mod transport;
 
 pub use error::TernErrorCode;

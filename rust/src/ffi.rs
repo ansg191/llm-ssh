@@ -17,7 +17,7 @@
 //!
 //! The unsafe code of this crate is here and in the `object` module, apart from the tests. It has
 //! no safe equivalent: C has no lifetimes or ownership, so Rust has to take the caller's word for
-//! every pointer. Everything behind it (`ssh`, `keys`, `transport`, `task`) is safe Rust.
+//! every pointer. Everything behind it (`ssh`, `keys`, `tmux`, `transport`, `task`) is safe Rust.
 //!
 //! # Examples
 //! Making a key and reading its size. From C it is the same without `unsafe`.
@@ -49,6 +49,7 @@ use crate::keys::{self, ParsedKey, SigningKey, TernKeyKind};
 use crate::object::TernObject;
 use crate::ssh::{Channel, Connection, HostKey, Login, Output};
 use crate::task::{self, TernSpawn, TernTask, TernWaker};
+use crate::tmux::{self, Message};
 use crate::transport::{SwiftStream, TernIoStatus, TernReceiveReply, TernSendReply, TernTransport};
 
 // MARK: Bytes
@@ -1328,6 +1329,192 @@ pub unsafe extern "C" fn tern_channel_free(channel: Option<NonNull<TernChannel>>
     }
 }
 
+// MARK: tmux
+
+/// Reads what tmux prints in control mode, for one client.
+#[derive(Debug, Default)]
+pub struct TernTmuxParser(tmux::Parser);
+
+/// What tmux said.
+#[repr(C)]
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TernTmuxMessageKind {
+    /// Nothing more until more bytes arrive.
+    None = 0,
+    /// The program in the pane `name` wrote `data`.
+    Output = 1,
+    /// A command printed `data`. Every line of it ends with a newline.
+    Reply = 2,
+    /// tmux holds back the output of the pane `name`, because it wasn't read for too long.
+    Paused = 3,
+    /// The client has its session now.
+    Attached = 4,
+    /// The format that the client subscribed to as `name` has the new value `data`.
+    Value = 5,
+    /// tmux ended the conversation. `data` is the reason, or empty if it gave none.
+    Exit = 6,
+    /// `data` is a line that isn't part of the protocol, such as why tmux can't start.
+    Text = 7,
+}
+
+/// One message from tmux. The bytes are as tmux sent them, so they may not be valid UTF-8.
+#[repr(C)]
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy)]
+pub struct TernTmuxMessage {
+    /// What tmux said. It decides what the other fields mean, and which of them count.
+    pub kind: TernTmuxMessageKind,
+    /// The pane, such as `%0`, or the name of the value.
+    pub name: TernSlice,
+    /// What was written, printed or said.
+    pub data: TernSlice,
+    /// For a `Reply`: whether the command came from the client. False for those that tmux was
+    /// started with.
+    pub is_requested: bool,
+    /// For a `Reply`: whether the command succeeded.
+    pub succeeded: bool,
+}
+
+impl TernTmuxMessage {
+    fn new(kind: TernTmuxMessageKind, name: &[u8], data: &[u8]) -> Self {
+        Self {
+            kind,
+            name: TernSlice::new(name),
+            data: TernSlice::new(data),
+            is_requested: false,
+            succeeded: false,
+        }
+    }
+}
+
+impl From<Option<Message<'_>>> for TernTmuxMessage {
+    fn from(message: Option<Message<'_>>) -> Self {
+        use TernTmuxMessageKind as Kind;
+
+        match message {
+            None => Self::new(Kind::None, &[], &[]),
+            Some(Message::Output { pane, bytes }) => Self::new(Kind::Output, pane, bytes),
+            Some(Message::Reply {
+                is_requested,
+                succeeded,
+                lines,
+            }) => Self {
+                is_requested,
+                succeeded,
+                ..Self::new(Kind::Reply, &[], lines)
+            },
+            Some(Message::Paused { pane }) => Self::new(Kind::Paused, pane, &[]),
+            Some(Message::Attached) => Self::new(Kind::Attached, &[], &[]),
+            Some(Message::Value { name, value }) => Self::new(Kind::Value, name, value),
+            Some(Message::Exit { reason }) => Self::new(Kind::Exit, &[], reason),
+            Some(Message::Text(line)) => Self::new(Kind::Text, &[], line),
+        }
+    }
+}
+
+/// Makes a parser for the output of one `tmux -C`.
+///
+/// # Returns
+/// The parser, to free with `tern_tmux_parser_free`. Never NULL.
+#[must_use]
+#[unsafe(no_mangle)]
+pub extern "C" fn tern_tmux_parser_new() -> NonNull<TernTmuxParser> {
+    Box::into_non_null(Box::default())
+}
+
+/// Adds bytes to read. They may be split anywhere, also in the middle of a line.
+///
+/// # Arguments
+/// - `parser`: the parser of the client that they come from.
+/// - `data`: the bytes that arrived. They are copied.
+///
+/// # Safety
+/// `parser` must point to a live parser. Nobody else may use it during the call, and what it lent
+/// before must not be used again. `data` must be readable, and not change, during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tern_tmux_parser_feed(
+    mut parser: NonNull<TernTmuxParser>,
+    data: TernSlice,
+) {
+    // SAFETY: the caller passes a live parser that nobody else is using, and `data` is valid during
+    // this call.
+    unsafe { parser.as_mut().0.feed(data.bytes()) };
+}
+
+/// Takes the next message out of the bytes that arrived.
+///
+/// # Arguments
+/// - `parser`: the parser to ask.
+///
+/// # Returns
+/// The message, of kind `None` once there are no more. Its bytes belong to the parser, and are
+/// valid until the next call that feeds, asks or frees it.
+///
+/// # Safety
+/// `parser` must point to a live parser. Nobody else may use it during the call, and what it lent
+/// before must not be used again.
+#[must_use]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tern_tmux_parser_next(
+    mut parser: NonNull<TernTmuxParser>,
+) -> TernTmuxMessage {
+    // SAFETY: the caller passes a live parser that nobody else is using.
+    unsafe { parser.as_mut() }.0.next_message().into()
+}
+
+/// Whether a line or a reply has gone on for much longer than anything that tmux sends. What comes
+/// then isn't from tmux, and would fill up the memory.
+///
+/// # Arguments
+/// - `parser`: the parser to look at, after its last message. Before that, unread messages count as
+///   well.
+///
+/// # Returns
+/// True if it's time to hang up.
+///
+/// # Safety
+/// `parser` must point to a live parser. Nobody may feed, ask or free it during the call.
+#[must_use]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tern_tmux_parser_is_overflowing(parser: *const TernTmuxParser) -> bool {
+    // SAFETY: the caller passes a live parser that nobody is changing.
+    unsafe { &*parser }.0.is_overflowing()
+}
+
+/// Frees a parser.
+///
+/// # Arguments
+/// - `parser`: the parser to free. NULL is fine, and nothing happens.
+///
+/// # Safety
+/// `parser` must be NULL or a parser from this library that nobody freed yet. Nobody may be using
+/// it, and nobody may use it again, nor the bytes it lent.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tern_tmux_parser_free(parser: Option<NonNull<TernTmuxParser>>) {
+    // SAFETY: the caller owns it.
+    unsafe { free(parser) };
+}
+
+/// Undoes the escapes in what `capture-pane -C` prints. The parser does this for output by itself.
+///
+/// # Arguments
+/// - `data`: the bytes to change back. Backslashes in it that don't start an escape stay.
+///
+/// # Returns
+/// The original bytes, to free with `tern_buffer_free`.
+///
+/// # Safety
+/// `data` must be readable, and not change, during the call.
+#[must_use]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tern_tmux_unescape(data: TernSlice) -> TernBuffer {
+    let mut bytes = Vec::new();
+    // SAFETY: `data` is valid during this call.
+    tmux::unescape(unsafe { data.bytes() }, &mut bytes);
+    TernBuffer::new(bytes)
+}
+
 // Swift passes these between threads as `nonisolated(unsafe)`. Its compiler takes that on trust, so
 // this one checks it.
 const _: () = {
@@ -1337,6 +1524,7 @@ const _: () = {
     used_by_many_threads::<TernKey>();
     used_by_many_threads::<TernConnection>();
     used_by_many_threads::<TernChannel>();
+    used_by_many_threads::<TernTmuxParser>();
     used_by_one_thread_at_a_time::<TernTask>();
     used_by_one_thread_at_a_time::<TernReceiveReply>();
     used_by_one_thread_at_a_time::<TernSendReply>();
@@ -1510,10 +1698,12 @@ mod tests {
             tern_key_free(None);
             tern_connection_free(None);
             tern_channel_free(None);
+            tern_tmux_parser_free(None);
             let nothing = TernSlice::default();
             assert!(nothing.data.is_null());
             assert!(nothing.bytes().is_empty());
             assert!(tern_key_parse(nothing, ptr::null_mut(), ptr::null_mut()).is_none());
+            assert!(tern_tmux_unescape(nothing).data.is_none());
         }
     }
 
@@ -1551,6 +1741,46 @@ mod tests {
         // SAFETY: the buffer is owned here, and freed once.
         unsafe { tern_buffer_free(buffer) };
         assert!(TernBuffer::new(Vec::new()).data.is_none());
+    }
+
+    #[test]
+    fn a_tmux_parser_lends_its_messages() {
+        let parser = tern_tmux_parser_new();
+        // SAFETY: the parser is alive until it is freed, and each message is read before the next.
+        unsafe {
+            tern_tmux_parser_feed(parser, TernSlice::default());
+            tern_tmux_parser_feed(
+                parser,
+                TernSlice::new(b"%begin 1 2 1\none\n\n%end 1 2 1\n%outp"),
+            );
+            let reply = tern_tmux_parser_next(parser);
+            assert_eq!(reply.kind, TernTmuxMessageKind::Reply);
+            assert_eq!(text(reply.data), "one\n\n");
+            assert!(reply.is_requested && reply.succeeded);
+            assert_eq!(
+                tern_tmux_parser_next(parser).kind,
+                TernTmuxMessageKind::None
+            );
+
+            tern_tmux_parser_feed(
+                parser,
+                TernSlice::new(b"ut %1 a\\012b\n%pause %1\nno server\n"),
+            );
+            let output = tern_tmux_parser_next(parser);
+            assert_eq!(output.kind, TernTmuxMessageKind::Output);
+            assert_eq!(
+                (text(output.name), text(output.data)),
+                ("%1".into(), "a\nb".into())
+            );
+            let paused = tern_tmux_parser_next(parser);
+            assert_eq!(paused.kind, TernTmuxMessageKind::Paused);
+            assert_eq!(text(paused.name), "%1");
+            let line = tern_tmux_parser_next(parser);
+            assert_eq!(line.kind, TernTmuxMessageKind::Text);
+            assert_eq!(text(line.data), "no server");
+            assert!(!tern_tmux_parser_is_overflowing(parser.as_ptr()));
+            tern_tmux_parser_free(Some(parser));
+        }
     }
 
     #[test]

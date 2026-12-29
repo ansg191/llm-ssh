@@ -1,10 +1,12 @@
 import Foundation
+import TernSSH
 
-/// Reads what tmux prints in control mode (`tmux -C`), one line at a time.
+/// Reads what tmux prints in control mode (`tmux -C`).
 ///
-/// Output of the program in the pane comes as `%output` lines, in between notifications and the
-/// replies to commands. The bytes may arrive split anywhere.
-nonisolated struct TmuxControlParser {
+/// Rust finds the messages, and this copies them out. The bytes may arrive split anywhere.
+///
+/// It can't be copied, and reading changes it. So whoever reads has Rust's parser to themselves.
+nonisolated struct TmuxControlParser: ~Copyable, Sendable {
   enum Message: Equatable, Sendable {
     /// What the program in a pane wrote.
     case output(pane: String, bytes: [UInt8])
@@ -32,138 +34,56 @@ nonisolated struct TmuxControlParser {
     var lines: [[UInt8]]
   }
 
-  private struct Block {
-    /// The time, number and flags after `%begin`, which the end of the block repeats.
-    var arguments: ArraySlice<UInt8>
-    var lines: [[UInt8]] = []
-    var size = 0
-  }
-
-  /// The start of a line whose end hasn't arrived yet.
-  private var partial: [UInt8] = []
-  private var block: Block?
+  private let handle = unsafe RustHandle(
+    owning: tern_tmux_parser_new(),
+    freedBy: tern_tmux_parser_free
+  )
 
   /// Whether something has gone on for much longer than anything that tmux sends.
-  var isOverflowing: Bool { partial.count + (block?.size ?? 0) > 1 << 24 }
+  var isOverflowing: Bool { unsafe handle.use { unsafe tern_tmux_parser_is_overflowing($0) } }
 
   mutating func read(_ bytes: [UInt8]) -> [Message] {
-    var messages: [Message] = []
-    var rest = bytes[...]
-    while let newline = rest.firstIndex(of: UInt8(ascii: "\n")) {
-      let line = rest[..<newline]
-      rest = rest[(newline + 1)...]
-      if partial.isEmpty {
-        if let message = message(for: line) { messages.append(message) }
-      } else {
-        partial += line
-        if let message = message(for: partial[...]) { messages.append(message) }
-        partial = []
+    unsafe handle.use { parser in
+      unsafe bytes.withSlice { unsafe tern_tmux_parser_feed(parser, $0) }
+      var messages: [Message] = []
+      while true {
+        // Rust lends the bytes in it until the next call, and they're copied before that.
+        let next = unsafe tern_tmux_parser_next(parser)
+        switch unsafe next.kind {
+        case TernTmuxMessageKind_None:
+          return messages
+        case TernTmuxMessageKind_Output:
+          unsafe messages.append(.output(pane: next.name.string, bytes: next.data.bytes))
+        case TernTmuxMessageKind_Reply:
+          // Every line ends with a newline, so nothing comes after the last one.
+          let lines = unsafe next.data.bytes
+            .split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false).dropLast()
+          let reply = unsafe Reply(
+            isRequested: next.is_requested,
+            succeeded: next.succeeded,
+            lines: lines.map(Array.init)
+          )
+          messages.append(.reply(reply))
+        case TernTmuxMessageKind_Paused:
+          unsafe messages.append(.paused(pane: next.name.string))
+        case TernTmuxMessageKind_Attached:
+          messages.append(.attached)
+        case TernTmuxMessageKind_Value:
+          unsafe messages.append(.value(name: next.name.string, next.data.string))
+        case TernTmuxMessageKind_Exit:
+          let reason = unsafe next.data.string
+          messages.append(.exit(reason: reason.isEmpty ? nil : reason))
+        case TernTmuxMessageKind_Text:
+          unsafe messages.append(.text(next.data.string))
+        default:
+          preconditionFailure("Rust found a message that Swift doesn't know")
+        }
       }
     }
-    partial += rest
-    return messages
   }
 
-  private mutating func message(for line: ArraySlice<UInt8>) -> Message? {
-    if block != nil { return messageInBlock(for: line) }
-    guard line.first == UInt8(ascii: "%") else {
-      return line.isEmpty ? nil : .text(Self.text(line))
-    }
-    let (name, arguments) = Self.splitWord(line)
-    // By far the most common one, so it comes first.
-    if name.elementsEqual("%output".utf8) {
-      let (pane, data) = Self.splitWord(arguments)
-      return .output(pane: Self.text(pane), bytes: Self.unescape(data))
-    }
-    switch Self.text(name) {
-    case "%extended-output":
-      // The pane, how late it is, maybe more words in later versions, and the data after " : ".
-      guard let colon = Self.firstRange(of: " : ", in: arguments) else { return nil }
-      return .output(
-        pane: Self.text(Self.splitWord(arguments).word),
-        bytes: Self.unescape(arguments[colon.upperBound...])
-      )
-    case "%begin":
-      block = Block(arguments: arguments)
-      return nil
-    case "%session-changed":
-      return .attached
-    case "%pause":
-      return .paused(pane: Self.text(Self.splitWord(arguments).word))
-    case "%subscription-changed":
-      // The name, some IDs, and the value after " : ".
-      guard let colon = Self.firstRange(of: " : ", in: arguments) else { return nil }
-      return .value(
-        name: Self.text(Self.splitWord(arguments).word),
-        Self.text(arguments[colon.upperBound...])
-      )
-    case "%exit":
-      return .exit(reason: arguments.isEmpty ? nil : Self.text(arguments))
-    default:
-      return nil
-    }
-  }
-
-  private mutating func messageInBlock(for line: ArraySlice<UInt8>) -> Message? {
-    guard let current = block else { return nil }
-    // Whatever a command prints may look like the end of a block, but not with these arguments.
-    let (name, arguments) = Self.splitWord(line)
-    let succeeded = name.elementsEqual("%end".utf8)
-    guard succeeded || name.elementsEqual("%error".utf8), arguments == current.arguments else {
-      block?.lines.append(Array(line))
-      block?.size += line.count + 1
-      return nil
-    }
-    block = nil
-    let flags = Self.text(current.arguments).split(separator: " ").last.flatMap { Int($0) } ?? 0
-    return .reply(
-      Reply(isRequested: flags & 1 != 0, succeeded: succeeded, lines: current.lines)
-    )
-  }
-
-  /// Undoes tmux's escapes: control characters and backslashes come as three octal digits.
-  static func unescape(_ data: ArraySlice<UInt8>) -> [UInt8] {
-    var bytes: [UInt8] = []
-    bytes.reserveCapacity(data.count)
-    var index = data.startIndex
-    while index < data.endIndex {
-      let byte = data[index]
-      if byte == UInt8(ascii: "\\"), let value = octal(data[(index + 1)...].prefix(3)) {
-        bytes.append(value)
-        index += 4
-      } else {
-        bytes.append(byte)
-        index += 1
-      }
-    }
-    return bytes
-  }
-
-  private static func octal(_ digits: ArraySlice<UInt8>) -> UInt8? {
-    guard digits.count == 3 else { return nil }
-    var value = 0
-    for digit in digits {
-      guard (UInt8(ascii: "0")...UInt8(ascii: "7")).contains(digit) else { return nil }
-      value = value * 8 + Int(digit - UInt8(ascii: "0"))
-    }
-    return UInt8(exactly: value)
-  }
-
-  private static func splitWord(
-    _ line: ArraySlice<UInt8>
-  ) -> (word: ArraySlice<UInt8>, rest: ArraySlice<UInt8>) {
-    guard let space = line.firstIndex(of: UInt8(ascii: " ")) else { return (line, []) }
-    return (line[..<space], line[(space + 1)...])
-  }
-
-  private static func firstRange(
-    of text: String,
-    in bytes: ArraySlice<UInt8>
-  ) -> Range<Int>? {
-    bytes.firstRange(of: Array(text.utf8))
-  }
-
-  private static func text(_ bytes: ArraySlice<UInt8>) -> String {
-    String(decoding: bytes, as: UTF8.self)
+  /// Undoes the escapes in what `capture-pane -C` prints.
+  static func unescape(_ data: [UInt8]) -> [UInt8] {
+    unsafe data.withSlice { unsafe tern_tmux_unescape($0).take(Array.init) }
   }
 }

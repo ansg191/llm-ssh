@@ -41,7 +41,7 @@ nonisolated final class TmuxChannel: TerminalShell {
     server: TmuxServer,
     start: TmuxServer.Start,
     channel: SSHChannel,
-    conversation: TmuxConversation
+    conversation: consuming sending TmuxConversation
   ) {
     self.session = session
     self.server = server
@@ -165,7 +165,7 @@ nonisolated final class TmuxChannel: TerminalShell {
 /// What Tern and tmux say to each other about one session, apart from sending it.
 ///
 /// Functions that return bytes return the commands to send next.
-nonisolated struct TmuxConversation: Sendable {
+nonisolated struct TmuxConversation: ~Copyable, Sendable {
   /// How much scrollback comes back, which is all that SwiftTerm keeps.
   static let historyLines = 500
   /// How many seconds of output tmux holds for a connection that doesn't take it.
@@ -458,7 +458,7 @@ nonisolated struct TmuxConversation: Sendable {
     case (_, let isAlternate):
       return requestScreen(isAlternate ? .alternateScreen : .mainScreen)
     }
-    screen.unfinished = TmuxControlParser.unescape(replies[3].lines.first?[...] ?? [])
+    screen.unfinished = TmuxControlParser.unescape(replies[3].lines.first ?? [])
     screen.isRedraw = isUpToDate
     isRestoring = false
     isUpToDate = true
