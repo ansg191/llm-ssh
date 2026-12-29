@@ -275,6 +275,15 @@ nonisolated final class SSHConnection: Sendable {
     }
   }
 
+  /// Starts a command on its own channel, without a PTY but with a stdin to write to.
+  func start(_ command: String) async throws -> SSHChannel {
+    try await unsafe openChannel { connection, out, error in
+      unsafe Data(command.utf8).withSlice {
+        unsafe tern_connection_exec_with_input(connection, $0, out, error)
+      }
+    }
+  }
+
   /// Runs one command on its own channel (no PTY, no stdin) and collects its output.
   ///
   /// Output is capped at `maxBytes`, keeping the start and the end. When `timeout` passes or

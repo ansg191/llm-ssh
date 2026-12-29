@@ -69,9 +69,9 @@ final class AppModel {
     let session = shellSession(for: host)
     if !session.isLive {
       Task { await session.connect() }
-    } else if session.phase == .connected, session.tabs.isEmpty {
-      // A task connected it without a terminal.
-      session.newTab()
+    } else {
+      // A task may have connected it without a terminal.
+      session.openTabs()
     }
     hostPath.append(.terminal(host))
   }
@@ -98,9 +98,13 @@ final class AppModel {
     sessions[host.persistentModelID]?.isLive ?? false
   }
 
+  /// How many tabs are open on a live host, or run on in tmux on another.
   func tabCount(for host: HostRecord) -> Int {
-    guard let session = sessions[host.persistentModelID], session.isLive else { return 0 }
-    return session.tabs.count
+    guard let session = sessions[host.persistentModelID], session.isLive else {
+      return host.keptTabs.count
+    }
+    // A task connects without opening any.
+    return session.tabs.isEmpty ? host.keptTabs.count : session.tabs.count
   }
 
   /// The app came to the foreground or left it.

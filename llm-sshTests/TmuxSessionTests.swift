@@ -1,0 +1,765 @@
+import Foundation
+import SwiftData
+import SwiftTerm
+import Testing
+
+@testable import llm_ssh
+
+/// Tabs in tmux end to end, on a tmux server that only these tests use.
+@Suite(
+  "Persistent sessions",
+  .serialized,
+  .enabled(if: TestServer.isAvailable, "Run scripts/test.sh to start the test SSH server"),
+  .enabled(if: TestServer.hasTmux, "The test server has no tmux")
+)
+struct TmuxSessionTests: SessionTesting {
+  let context: ModelContext
+  let session: ShellSession
+  let account: String
+  let tmux = TmuxTestServer()
+
+  init() throws {
+    (context, session, account) = try Self.makeSession(isPersistent: true, tmuxSocket: tmux.socket)
+  }
+
+  /// Runs the test, and ends the sessions that it leaves behind.
+  private func runWithTmux(_ test: () async throws -> Void) async throws {
+    do {
+      try await run { try await test() }
+    } catch {
+      try? await tmux.end()
+      throw error
+    }
+    try await tmux.end()
+  }
+
+  private var host: HostRecord {
+    get throws { try #require(try context.fetch(FetchDescriptor<HostRecord>()).first) }
+  }
+
+  /// Waits until the tab shows what tmux has for it, row by row.
+  private func waitForTheSameScreen(in tab: ShellTab) async throws {
+    let name = try #require(tab.tmuxSession)
+    func trimmed(_ rows: some Collection<String>) -> [String] {
+      rows.map { $0.replacing(/[\s\0]+$/, with: "") }
+    }
+    var (mine, theirs): ([String], [String]) = ([], [])
+    for _ in 0..<20 {
+      let screen = try await tmux.run("capture-pane -p -t '=\(name):'").output
+      theirs = trimmed(screen.components(separatedBy: "\n").dropLast())
+      let terminal = tab.terminalView.getTerminal()
+      let text = String(decoding: terminal.getBufferAsData(), as: UTF8.self)
+      mine = trimmed(text.components(separatedBy: "\n").dropLast().suffix(terminal.rows))
+      if mine == theirs { return }
+      try await Task.sleep(for: .milliseconds(200))
+    }
+    #expect(mine == theirs)
+  }
+
+  /// Turns the phone, or something like it.
+  private func resize(_ tab: ShellTab, columns: Int, rows: Int) {
+    tab.terminalView.getTerminal().resize(cols: columns, rows: rows)
+    tab.sizeChanged(source: tab.terminalView, newCols: columns, newRows: rows)
+  }
+
+  /// Ends the connection from the server's side.
+  private func lose(_ session: ShellSession) async throws {
+    Task {
+      // The parent of a command without a time limit is this connection's sshd.
+      try? await session.exec("kill -9 $PPID", timeLimit: 0)
+    }
+    try await wait(for: "the loss") { !session.isLive }
+    #expect(isLost(session))
+  }
+
+  /// Waits until what tmux kept has replaced the old output with Tern's note at the end.
+  private func waitForItsScreen(_ tab: ShellTab) async throws {
+    try await wait(for: "the screen from tmux") {
+      !tab.recentText(lines: 600).contains("[disconnected]")
+    }
+  }
+
+  private func waitForPrompt(in tab: ShellTab) async throws {
+    try await wait(for: "a prompt") {
+      ShellSession.cursorIsAtPrompt(tab.terminalView.getTerminal())
+    }
+  }
+
+  @Test func keepsTabsRunningWithoutAConnection() async throws {
+    try await runWithTmux {
+      try await connect()
+      let first = try #require(session.selectedTab)
+      #expect(first.tmuxSession != nil)
+      #expect(session.notice == nil)
+      session.newTab()
+      let second = try #require(session.selectedTab)
+      try await wait(for: "the second shell") { second.isRunning }
+      #expect(session.keptTabCount == 2)
+
+      // A screen full of lines and more, in the shell's own state.
+      type("here=first; for i in $(seq 1 100); do echo line-$i; done\r", in: first)
+      try await waitForScreen(first, toShow: "line-100")
+      type("(sleep 2; echo; echo late-$((2*21))) &\r", in: second)
+      try await lose(session)
+      #expect(first.recentText(lines: 200).contains("[disconnected]"))
+      #expect(session.keptTabCount == 2)
+      try await Task.sleep(for: .seconds(2))
+
+      try await connect()
+      #expect(session.tabs.map(\.id) == [first.id, second.id])
+      #expect(session.notice?.text == "Reconnected. Your 2 tabs kept running.")
+      try await waitForItsScreen(first)
+      // What happened meanwhile is there.
+      try await waitForScreen(second, toShow: "late-42")
+      type("echo is-$here\r", in: first)
+      try await waitForScreen(first, toShow: "is-first")
+
+      // The scrollback is there once and in order.
+      let text = lines(of: first)
+      let numbers = text.compactMap { $0.wholeMatch(of: /line-(\d+)\s*/)?.1 }.compactMap { Int($0) }
+      #expect(numbers == Array(1...100))
+      #expect(!first.terminalView.getTerminal().isCurrentBufferAlternate)
+
+      // So does the command bar.
+      try await waitForPrompt(in: first)
+      session.selectedTabID = first.id
+      #expect(session.insertCommand("echo bar-$((40+2))") == .inserted)
+      type("\r", in: first)
+      try await waitForScreen(first, toShow: "bar-42")
+    }
+  }
+
+  @Test func bringsBackAFullScreenProgram() async throws {
+    try await runWithTmux {
+      try await connect()
+      let tab = try #require(session.selectedTab)
+      let terminal = tab.terminalView.getTerminal()
+      type("f=$(mktemp); for i in $(seq 1 200); do echo text-$i; done >$f\r", in: tab)
+      type("echo before-$((1+1))\r", in: tab)
+      try await waitForScreen(tab, toShow: "before-2")
+      type("/usr/bin/vi $f\r", in: tab)
+      try await waitForScreen(tab, toShow: "text-3")
+      #expect(terminal.isCurrentBufferAlternate)
+      try await lose(session)
+      #expect(terminal.isCurrentBufferAlternate)
+
+      try await connect()
+      try await waitForItsScreen(tab)
+      try await waitForScreen(tab, toShow: "text-3")
+      #expect(terminal.isCurrentBufferAlternate)
+      #expect(session.insertCommand("echo no") == .fullScreenApp)
+      // It still listens: this goes to the end of the file.
+      type("G", in: tab)
+      try await waitForScreen(tab, toShow: "text-200")
+
+      type(":q!\r", in: tab)
+      try await wait(for: "the main screen") { !terminal.isCurrentBufferAlternate }
+      try await waitForScreen(tab, toShow: "before-2")
+      #expect(!lines(of: tab).contains { $0.contains(/^text-\d/) })
+      try await waitForPrompt(in: tab)
+      type("echo after-$((2+2)); rm $f\r", in: tab)
+      try await waitForScreen(tab, toShow: "after-4")
+    }
+  }
+
+  /// Up to tmux 3.6 the server doesn't survive clients that come and go at the same moment.
+  @Test func bringsBackManyTabsAtOnce() async throws {
+    try await runWithTmux {
+      try await connect()
+      for _ in 0..<3 { session.newTab() }
+      try await wait(for: "the shells") { session.tabs.allSatisfy(\.isRunning) }
+      let names = Set(session.tabs.compactMap(\.tmuxSession))
+      #expect(names.count == 4)
+      #expect(try await tmux.sessions() == names)
+
+      // The old clients are still there, as after a change of network.
+      var sessions: [ShellSession] = []
+      defer { for session in sessions { session.disconnect() } }
+      for _ in 0..<4 {
+        let next = ShellSession(host: try host, context: context, tmuxSocket: tmux.socket)
+        sessions.append(next)
+        try await connect(next)
+        #expect(next.notice?.text == "Reconnected. Your 4 tabs kept running.")
+        #expect(next.keptTabCount == 4)
+        #expect(try await tmux.sessions() == names)
+      }
+
+      // Without a tmux server they all start a new one.
+      for session in sessions + [session] { session.disconnect() }
+      try await tmux.end()
+      let last = ShellSession(host: try host, context: context, tmuxSocket: tmux.socket)
+      sessions.append(last)
+      try await connect(last)
+      #expect(last.keptTabCount == 4)
+      #expect(try await tmux.sessions() == names)
+    }
+  }
+
+  /// As if Tern had been quit and opened again.
+  @Test func findsItsTabsAfterARestart() async throws {
+    try await runWithTmux {
+      try await connect()
+      session.newTab()
+      let tab = try #require(session.selectedTab)
+      try await wait(for: "the second shell") { tab.isRunning }
+      type("here=second\r", in: tab)
+      let names = session.tabs.compactMap(\.tmuxSession)
+      // Another device's tabs are none of this one's business.
+      try await tmux.run("new-session -d -s tern-other")
+      session.disconnect()
+
+      let next = ShellSession(host: try host, context: context, tmuxSocket: tmux.socket)
+      defer { next.disconnect() }
+      #expect(next.keptTabCount == 2)
+      try await connect(next)
+      #expect(next.tabs.map(\.tmuxSession) == names)
+      let back = try #require(next.tabs.last)
+      type("echo is-$here\r", in: back)
+      try await waitForScreen(back, toShow: "is-second")
+      #expect(try await tmux.sessions() == Set(names + ["tern-other"]))
+    }
+  }
+
+  @Test func asksBeforeItEndsAProgram() async throws {
+    try await runWithTmux {
+      try await connect()
+      let first = try #require(session.selectedTab)
+      session.newTab()
+      let second = try #require(session.selectedTab)
+      try await wait(for: "the second shell") { second.isRunning }
+      try await waitForPrompt(in: second)
+
+      // At its prompt there's nothing to lose.
+      await session.requestClose(second)
+      #expect(session.closingTab == nil)
+      #expect(session.tabs.map(\.id) == [first.id])
+      #expect(session.keptTabCount == 1)
+
+      try await waitForPrompt(in: first)
+      type("sleep 100\r", in: first)
+      try await Task.sleep(for: .milliseconds(500))
+      await session.requestClose(first)
+      let closing = try #require(session.closingTab)
+      #expect(closing.tab.id == first.id)
+      let program = closing.consequence.prefix { $0 != " " }
+      #expect(program == "sleep" || program == "coreutils", "\(closing.consequence)")
+      #expect(session.tabs.count == 1)
+
+      session.close(first)
+      #expect(!session.isLive)
+      try await waitForSessions([])
+      #expect(try host.keptTabs.isEmpty)
+    }
+  }
+
+  /// tmux can let go of a tab whose shell still runs, for example if somebody tells it to.
+  @Test func comesBackAfterBeingDetached() async throws {
+    try await runWithTmux {
+      try await connect()
+      let tab = try #require(session.selectedTab)
+      type("here=still; echo set-$((1+1))\r", in: tab)
+      try await waitForScreen(tab, toShow: "set-2")
+      func client() async throws -> String {
+        try await tmux.run("list-clients -F '#{client_pid}'").output
+      }
+      let old = try await client()
+      // It only comes back if that doesn't happen all the time.
+      try await Task.sleep(for: .seconds(5))
+      try await tmux.run("detach-client -s '=\(try #require(tab.tmuxSession))'")
+      for _ in 0..<50 where try await client() == old {
+        try await Task.sleep(for: .milliseconds(100))
+      }
+      #expect(try await client() != old)
+      type("echo is-$here\r", in: tab)
+      try await waitForScreen(tab, toShow: "is-still")
+      #expect(session.phase == .connected)
+    }
+  }
+
+  private func waitForSessions(_ names: Set<String>) async throws {
+    for _ in 0..<50 {
+      if try await tmux.sessions() == names { return }
+      try await Task.sleep(for: .milliseconds(100))
+    }
+    #expect(try await tmux.sessions() == names)
+  }
+
+  /// tmux only says that a script runs in the shell that runs it.
+  @Test func asksAboutScripts() async throws {
+    try await runWithTmux {
+      try await connect()
+      let tab = try #require(session.selectedTab)
+      type("f=$(mktemp); printf '#!/bin/sh\\nsleep 100\\ntrue\\n' >$f; chmod +x $f\r", in: tab)
+      type("echo made-$((1+1)); $f\r", in: tab)
+      try await waitForScreen(tab, toShow: "made-2")
+      try await Task.sleep(for: .milliseconds(500))
+      await session.requestClose(tab)
+      #expect(session.closingTab != nil)
+      type("\u{3}", in: tab)
+      type("rm $f; echo gone-$((1+1))\r", in: tab)
+      try await waitForScreen(tab, toShow: "gone-2")
+    }
+  }
+
+  /// The server restarted, so nothing is left there.
+  @Test func startsAgainWhenTheSessionIsGone() async throws {
+    try await runWithTmux {
+      try await connect()
+      let tab = try #require(session.selectedTab)
+      type("echo old-$((1+1))\r", in: tab)
+      try await waitForScreen(tab, toShow: "old-2")
+      try await lose(session)
+      try await tmux.end()
+
+      try await connect()
+      #expect(session.notice == nil)
+      type("echo new-$((1+1))\r", in: tab)
+      try await waitForScreen(tab, toShow: "new-2")
+      let text = lines(of: tab)
+      let marks = [
+        "old-2", "[disconnected]", "[this session ended on the server", "new-2",
+      ].map { mark in text.firstIndex { $0.hasPrefix(mark) } }
+      #expect(marks.compactMap(\.self).count == 4, "\(text)")
+      #expect(marks.compactMap(\.self) == marks.compactMap(\.self).sorted())
+      #expect(session.keptTabCount == 1)
+    }
+  }
+
+  @Test func endsWhenTheShellExits() async throws {
+    try await runWithTmux {
+      try await connect()
+      let tab = try #require(session.selectedTab)
+      type("exit\r", in: tab)
+      try await wait(for: "the end") { !session.isLive }
+      #expect(session.phase == .disconnected("The shell closed."))
+      #expect(tab.recentText(lines: 200).contains("[shell closed]"))
+      #expect(try host.keptTabs.isEmpty)
+      // Connecting again is a fresh start.
+      try await connect()
+      type("echo again-$((1+1))\r", in: tab)
+      try await waitForScreen(tab, toShow: "again-2")
+      #expect(tab.recentText(lines: 200).contains("[new shell]"))
+    }
+  }
+
+  /// Without a connection the session can't be ended right away.
+  @Test func endsTabsThatWereClosedOffline() async throws {
+    try await runWithTmux {
+      try await connect()
+      let first = try #require(session.selectedTab)
+      session.newTab()
+      let second = try #require(session.selectedTab)
+      try await wait(for: "the second shell") { second.isRunning }
+      try await lose(session)
+      // Something may have started in there since.
+      await session.requestClose(second)
+      #expect(session.closingTab?.tab.id == second.id)
+      session.dropCloseRequest()
+      #expect(session.closingTab == nil)
+      #expect(session.tabs.count == 2)
+      session.close(second)
+      #expect(session.keptTabCount == 1)
+      #expect(try await tmux.sessions().count == 2)
+
+      try await connect()
+      try await waitForSessions([try #require(first.tmuxSession)])
+      try await wait(for: "the list to be done") { (try? host.keptTabs.closed.isEmpty) == true }
+      #expect(first.isRunning)
+    }
+  }
+
+  @Test func leavesRunningTabsAloneWhenSwitchedOff() async throws {
+    try await runWithTmux {
+      try await connect()
+      let old = try #require(session.selectedTab)
+      type("here=old\r", in: old)
+      try host.persistentSessions = false
+      session.newTab()
+      let new = try #require(session.selectedTab)
+      try await wait(for: "the new shell") { new.isRunning }
+      #expect(new.tmuxSession == nil)
+      #expect(session.keptTabCount == 1)
+      #expect(session.tmuxForNewTabs == nil)
+      type("echo new-$((1+1))\r", in: new)
+      try await waitForScreen(new, toShow: "new-2")
+      try await lose(session)
+
+      try await connect()
+      #expect(session.notice?.text == "Reconnected. 1 of your 2 tabs kept running.")
+      type("echo is-$here\r", in: old)
+      try await waitForScreen(old, toShow: "is-old")
+      #expect(new.recentText(lines: 200).contains("[new shell]"))
+
+      // Nor does it come back in tmux once its own session is over.
+      try await lose(session)
+      try await tmux.end()
+      try await connect()
+      #expect(old.tmuxSession == nil)
+      #expect(session.keptTabCount == 0)
+    }
+  }
+
+  /// No answer doesn't mean that the session is gone.
+  @Test func remembersTabsWhenItGetsNoAnswer() async throws {
+    try await runWithTmux {
+      try await connect()
+      try await lose(session)
+      // A tmux that takes its time to look for a session.
+      let connection = try await TestServer.connect()
+      defer { connection.close() }
+      let real = try #require(try await tmux.program(over: connection)).path
+      let slow = "/tmp/\(tmux.socket)-slow"
+      let script = """
+        #!/bin/sh
+        case "$*" in *has-session*) sleep 5 ;; *) exec \(real) "$@" ;; esac
+        """
+      _ = try await connection.exec(
+        "echo \(ShellSession.shellQuote(script)) >\(slow); chmod +x \(slow)"
+      )
+      try host.tmuxPath = slow
+      try host.persistentSessions = false
+      let attempt = Task { await session.connect() }
+      try await wait(for: "the look for the session") {
+        session.phase == .connecting("Starting shell…")
+      }
+      try await Task.sleep(for: .seconds(2))
+      #expect(session.phase == .connecting("Starting shell…"))
+      session.disconnect()
+      await attempt.value
+      #expect(try host.keptTabs.count == 1)
+      #expect(session.selectedTab?.tmuxSession != nil)
+      _ = try await connection.exec("rm -f \(slow)")
+    }
+  }
+
+  /// The host may be another server now, or the same one by another name.
+  @Test func looksForItsTabsAtANewAddress() async throws {
+    try await runWithTmux {
+      try await connect()
+      let tab = try #require(session.selectedTab)
+      type("here=still\r", in: tab)
+      let old = try host.address
+      try await lose(session)
+      try host.hostname = "localhost"
+      #expect(try host.address != old)
+      try await connect()
+      type("echo is-$here\r", in: tab)
+      try await waitForScreen(tab, toShow: "is-still")
+      #expect(try host.keptTabs.open.map(\.address) == [host.address])
+
+      try await lose(session)
+      try await tmux.end()
+      try host.hostname = TestServer.host
+      try await connect()
+      try await wait(for: "the note") {
+        lines(of: tab).contains { $0.hasPrefix("[this session isn't at this address") }
+      }
+    }
+  }
+
+  /// Most servers allow 10 shells on a connection, and the rest mustn't keep those from working.
+  @Test func connectsWithMoreTabsThanTheServerAllows() async throws {
+    try await runWithTmux {
+      try await connect()
+      for _ in 0..<11 { session.newTab() }
+      func isSettled() -> Bool {
+        session.tabs.allSatisfy {
+          $0.isRunning || $0.recentText(lines: 9).contains("couldn't open")
+        }
+      }
+      try await wait(for: "the shells", limit: .seconds(30), until: isSettled)
+      #expect(session.tabs.contains { !$0.isRunning })
+      session.disconnect()
+      try await connect()
+      #expect(session.tabs.count == 12)
+      #expect(session.tabs.count(where: \.isRunning) >= 9)
+    }
+  }
+
+  /// The user opens the host while a task is connecting to it, which needs no terminal.
+  @Test func showsItsTabsWhenATaskConnects() async throws {
+    try await runWithTmux {
+      try await connect()
+      session.newTab()
+      try await wait(for: "the second shell") { session.tabs.allSatisfy(\.isRunning) }
+      let names = session.tabs.map(\.tmuxSession)
+      session.disconnect()
+
+      let next = ShellSession(host: try host, context: context, tmuxSocket: tmux.socket)
+      defer { next.disconnect() }
+      let task = Task { await next.connect(openTerminal: false) }
+      try await wait(for: "the start") { next.isBusy }
+      next.openTabs()
+      #expect(next.tabs.isEmpty)
+      await task.value
+      try await wait(for: "the tabs") {
+        next.tabs.count == 2 && next.tabs.allSatisfy(\.isRunning)
+      }
+      #expect(next.tabs.map(\.tmuxSession) == names)
+    }
+  }
+
+  @Test func goesWithoutTmuxWhenThePathIsWrong() async throws {
+    try await runWithTmux {
+      try host.tmuxPath = "/nowhere/tmux"
+      try await connect()
+      let tab = try #require(session.selectedTab)
+      #expect(tab.tmuxSession == nil)
+      #expect(try host.tmux == .wrongPath)
+      type("echo plain-$((1+1))\r", in: tab)
+      try await waitForScreen(tab, toShow: "plain-2")
+      // It's looked for again once the path is another.
+      try host.tmuxPath = ""
+      session.newTab()
+      let next = try #require(session.selectedTab)
+      try await wait(for: "the next shell") { next.isRunning }
+      #expect(next.tmuxSession != nil)
+    }
+  }
+
+  @Test func followsTheSizeOfTheTerminal() async throws {
+    try await runWithTmux {
+      try await connect()
+      let tab = try #require(session.selectedTab)
+      type("stty size\r", in: tab)
+      try await waitForScreen(tab, toShow: "\(tab.rows) \(tab.columns)")
+      let long = String(repeating: "0123456789", count: 12)
+      type("clear; echo '\(long)'; echo long-$((1+1))\r", in: tab)
+      try await waitForScreen(tab, toShow: "long-2")
+      for columns in [97, 31, 60] {
+        let rows = tab.rows
+        resize(tab, columns: columns, rows: rows)
+        // tmux passes on a change that comes soon after another one a little later.
+        try await Task.sleep(for: .milliseconds(400))
+        type("stty size\r", in: tab)
+        try await waitForScreen(tab, toShow: "\(rows) \(columns)")
+        let text = tab.recentText(lines: 200).replacingOccurrences(of: "\0", with: "")
+        #expect(text.contains(long.prefix(columns) + "\n" + long.dropFirst(columns).prefix(5)))
+        try await waitForTheSameScreen(in: tab)
+      }
+      // With the keyboard up and down, at the end of the scrollback and right after a clear.
+      let rows = tab.rows
+      type("for i in $(seq 1 100); do echo line-$i; done\r", in: tab)
+      try await waitForScreen(tab, toShow: "line-100")
+      for count in [rows / 2, rows] {
+        resize(tab, columns: tab.columns, rows: count)
+        try await waitForTheSameScreen(in: tab)
+      }
+      resize(tab, columns: tab.columns, rows: rows / 2)
+      type("\u{C}", in: tab)
+      try await waitForTheSameScreen(in: tab)
+      resize(tab, columns: tab.columns, rows: rows)
+      try await waitForTheSameScreen(in: tab)
+    }
+  }
+
+  /// The main screen behind the program has another size by the time it's back.
+  @Test func turnsBehindAFullScreenProgram() async throws {
+    try await runWithTmux {
+      try await connect()
+      let tab = try #require(session.selectedTab)
+      let terminal = tab.terminalView.getTerminal()
+      let long = String(repeating: "0123456789", count: 12)
+      type("clear; for i in 1 2 3 4 5; do echo \(long); done; echo long-$((1+1))\r", in: tab)
+      try await waitForScreen(tab, toShow: "long-2")
+      type("/usr/bin/vi\r", in: tab)
+      try await waitForScreen(tab, toShow: "~")
+      resize(tab, columns: 97, rows: 20)
+      try await Task.sleep(for: .milliseconds(500))
+      try await waitForTheSameScreen(in: tab)
+      #expect(terminal.isCurrentBufferAlternate)
+      type(":q!\r", in: tab)
+      try await wait(for: "the main screen") { !terminal.isCurrentBufferAlternate }
+      try await waitForTheSameScreen(in: tab)
+      let text = tab.recentText(lines: 200).replacingOccurrences(of: "\0", with: "")
+      #expect(text.contains(long.prefix(97) + "\n" + long.dropFirst(97)))
+    }
+  }
+
+  /// tmux passes on what comes, but its answer to a question is the only one.
+  @Test func answersQuestionsOnce() async throws {
+    try await runWithTmux {
+      try await connect()
+      let tab = try #require(session.selectedTab)
+      type(
+        """
+        bash -c 'stty -echo; printf "\\033[6n"; IFS= read -r -d R -t 5 a; \
+        IFS= read -r -d R -t 1 b; stty echo; echo "got-$((${#a} > 3))-${#b}"'\r
+        """,
+        in: tab
+      )
+      try await waitForScreen(tab, toShow: "got-1-0")
+      // In there it doesn't look like tmux, so the user's own is a command away.
+      type("echo \"in-[$TMUX$TMUX_PANE]-$TERM\"\r", in: tab)
+      try await waitForScreen(tab, toShow: "in-[]-xterm-256color")
+    }
+  }
+
+  @Test func stopsAFloodWithControlC() async throws {
+    try await runWithTmux {
+      try await connect()
+      let tab = try #require(session.selectedTab)
+      type("awk 'BEGIN { while (1) print \"flood\" }'\r", in: tab)
+      try await waitForScreen(tab, toShow: "flood")
+      try await wait(for: "the name of the program") { tab.label == "awk" }
+      try await Task.sleep(for: .milliseconds(500))
+      type("\u{3}", in: tab)
+      type("echo quiet-$((2+2))\r", in: tab)
+      try await waitForScreen(tab, toShow: "quiet-4", limit: .seconds(3))
+      try await wait(for: "the shell") { tab.program == nil }
+    }
+  }
+
+  /// Up to tmux 3.6 the server may crash when a session ends while its client is still behind.
+  @Test(arguments: [nil, "seq 1 3000000; exit\r"])
+  func endsATabInTheMiddleOfAFlood(command: String?) async throws {
+    try await runWithTmux {
+      try await connect()
+      let first = try #require(session.selectedTab)
+      session.newTab()
+      let second = try #require(session.selectedTab)
+      try await wait(for: "the second shell") { second.isRunning }
+      type(command ?? "yes flood\r", in: second)
+      try await Task.sleep(for: .milliseconds(500))
+      if command == nil { session.close(second) }
+      try await wait(for: "the end of the flood", limit: .seconds(30)) { !second.isRunning }
+      // tmux looks after its clients once a second.
+      try await Task.sleep(for: .seconds(3))
+      try await waitForSessions([try #require(first.tmuxSession)])
+      type("echo well-$((1+1))\r", in: first)
+      try await waitForScreen(first, toShow: "well-2")
+    }
+  }
+
+  /// A phone that vanishes stops reading, and its connection may stay open or not.
+  @Test(arguments: [false, true])
+  func letsProgramsRunWhenNobodyReads(isClosed: Bool) async throws {
+    try await runWithTmux {
+      let (stalled, connection) = (try await TestServer.connect(), try await TestServer.connect())
+      defer {
+        stalled.close()
+        connection.close()
+      }
+      let program = try #require(try await tmux.program(over: connection))
+      var server = TmuxServer(path: program.path, socket: tmux.socket)
+      server.checkInterval = 2
+      let command = server.startCommand(session: "tern-stalled", columns: 80, rows: 24)
+      let channel = try await stalled.start(command)
+      defer { channel.close() }
+      try await waitForSessions(["tern-stalled"])
+      let client = try await tmux.run("list-clients -F '#{client_pid}'").output
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      #expect(Int(client) != nil)
+      // Bursts of output, as from a build, with a line for each outside of tmux.
+      let log = "/tmp/\(tmux.socket)-log"
+      let loop = """
+        while :; do head -c 60000 /dev/zero | tr '\\0' x; echo burst >>\(log); done
+        """
+      let target = "-t '=tern-stalled:'"
+      try await tmux.run("send-keys \(target) -l \(ShellSession.shellQuote(loop))")
+      try await tmux.run("send-keys \(target) Enter")
+      func bursts() async throws -> Int {
+        let output = try await connection.exec("grep -c burst \(log)").output
+        return Int(output.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+      }
+      if isClosed {
+        try await Task.sleep(for: .seconds(1))
+        stalled.close()
+      }
+      try await Task.sleep(for: .seconds(7))
+      let before = try await bursts()
+      try await Task.sleep(for: .seconds(1))
+      let after = try await bursts()
+      let screen = try await tmux.run("capture-pane -p \(target)").output
+      #expect(after > before, "\(screen.suffix(600))")
+      #expect(try await tmux.run("list-clients").output.isEmpty)
+      // tmux 3.7 doesn't list a client that is stuck on its way out.
+      #expect(try await connection.exec("kill -0 \(client)").exitStatus != 0)
+      try await tmux.run("kill-session \(target)")
+      _ = try await connection.exec("rm -f \(log)")
+    }
+  }
+
+  /// With signs of life, a tab stays attached for as long as it's open.
+  @Test func staysAttachedWhileTernIsThere() async throws {
+    try await runWithTmux {
+      let connection = try await TestServer.connect()
+      defer { connection.close() }
+      let program = try #require(try await tmux.program(over: connection))
+      var server = TmuxServer(path: program.path, socket: tmux.socket)
+      server.checkInterval = 4
+      func open() async throws -> TmuxChannel {
+        try await TmuxChannel.open(
+          session: "tern-alive",
+          on: server,
+          over: connection,
+          columns: 80,
+          rows: 24
+        )
+      }
+      let shell = try await open()
+      #expect(shell.start == .created)
+      // Two looks at whether Tern is there, and a bit.
+      try await Task.sleep(for: .seconds(9))
+      let clients = try await tmux.run("list-clients").output
+      #expect(clients.split(separator: "\n").count == 1, "\(clients)")
+      // The next one takes over.
+      let next = try await open()
+      #expect(next.start == .attached)
+      let after = try await tmux.run("list-clients").output
+      #expect(after.split(separator: "\n").count == 1, "\(after)")
+      #expect(after != clients)
+      // Nobody can look up what was typed.
+      next.write(Array("secret".utf8)[...])
+      try await Task.sleep(for: .milliseconds(300))
+      #expect(try await !tmux.run("show-messages").output.contains("send-keys"))
+      next.close()
+    }
+  }
+
+  @Test func sendsEverythingInOrder() async throws {
+    try await runWithTmux {
+      try await connect()
+      let tab = try #require(session.selectedTab)
+      // More than fits in one command, and with characters that mean something to tmux and shells.
+      let text = String(repeating: "a;b \\ 'c' \"d\" #{e} é 😀 ~", count: 40)
+      type("cat >/dev/null <<'END'; echo read-$((1+1))\r", in: tab)
+      type("END\r", in: tab)
+      try await waitForScreen(tab, toShow: "read-2")
+      type("wc -c <<'END'\r\(text)\rEND\r", in: tab)
+      try await wait(for: "the count") {
+        lines(of: tab).contains {
+          $0.trimmingCharacters(in: .whitespaces) == "\(text.utf8.count + 1)"
+        }
+      }
+    }
+  }
+}
+
+/// The tmux on the test server, on a socket that no other test uses.
+///
+/// A server that was told to quit takes its time if a client is stuck, and would turn the next test
+/// away. scripts/test.sh ends those that are left, and goes by the start of the socket's name.
+nonisolated struct TmuxTestServer {
+  let socket = "tern-test-\(TestServer.port ?? 0)-\(UUID().uuidString.prefix(8))"
+
+  func program(over connection: SSHConnection) async throws -> TmuxProgram? {
+    let result = try await connection.exec(TmuxDetection.command(customPath: ""))
+    return TmuxDetection(output: result.output, customPath: "")?.found
+  }
+
+  @discardableResult
+  func run(_ command: String) async throws -> SSHExecResult {
+    let connection = try await TestServer.connect()
+    defer { connection.close() }
+    let path = try #require(try await program(over: connection)).path
+    return try await connection.exec("\(path) -L \(socket) \(command)")
+  }
+
+  func end() async throws { try await run("kill-server") }
+
+  func sessions() async throws -> Set<String> {
+    let result = try await run("list-sessions -F '#{session_name}' 2>/dev/null")
+    return Set(result.output.split(whereSeparator: \.isNewline).map(String.init))
+  }
+}

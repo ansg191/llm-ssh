@@ -1,0 +1,121 @@
+import Foundation
+import SwiftData
+import SwiftTerm
+import Testing
+
+@testable import llm_ssh
+
+/// A suite about a session with the test server and the shells in its tabs.
+protocol SessionTesting {
+  var context: ModelContext { get }
+  var session: ShellSession { get }
+  /// The Keychain account of the key that signs in.
+  var account: String { get }
+}
+
+struct TookTooLong: Error { var waitingFor: Comment }
+
+extension SessionTesting {
+  /// Makes a database with a key and a host that signs in with it, and a session for the host.
+  static func makeSession(
+    isPersistent: Bool,
+    tmuxSocket: String = "tern-test"
+  ) throws -> (ModelContext, ShellSession, account: String) {
+    let container = try ModelContainer(
+      for: Schema(AppSchema.models),
+      configurations: ModelConfiguration(isStoredInMemoryOnly: true)
+    )
+    let context = ModelContext(container)
+    let stored = try KeyStore.importKey(try TestServer.parsedKey(), requireUserPresence: false)
+    let identity = IdentityRecord(
+      name: "integration",
+      kind: stored.kind,
+      keyBits: stored.bits,
+      publicKeyBlob: stored.publicBlob,
+      keychainAccount: stored.account,
+      requiresUserPresence: false,
+      wasImported: true
+    )
+    identity.isDefault = true
+    context.insert(identity)
+    let host = HostRecord(
+      name: "box",
+      hostname: TestServer.host,
+      user: TestServer.user,
+      port: TestServer.port ?? 22
+    )
+    host.persistentSessions = isPersistent
+    context.insert(host)
+    try context.save()
+    let session = ShellSession(host: host, context: context, tmuxSocket: tmuxSocket)
+    return (context, session, stored.account)
+  }
+
+  /// Runs the test, then hangs up and forgets the key.
+  func run(
+    _ session: ShellSession? = nil,
+    _ test: () async throws -> Void
+  ) async throws {
+    let session = session ?? self.session
+    defer {
+      session.disconnect()
+      KeyStore.deleteKey(account: account)
+    }
+    try await test()
+  }
+
+  func wait(
+    for what: Comment,
+    limit: Duration = .seconds(10),
+    until isDone: () -> Bool
+  ) async throws {
+    let start = ContinuousClock.now
+    while !isDone() {
+      guard ContinuousClock.now - start < limit else { throw TookTooLong(waitingFor: what) }
+      try await Task.sleep(for: .milliseconds(10))
+    }
+  }
+
+  /// Connects, saying yes to the host key if asked.
+  func connect(_ session: ShellSession? = nil) async throws {
+    let session = session ?? self.session
+    var isDone = false
+    Task {
+      await session.connect()
+      isDone = true
+    }
+    try await wait(for: "the connection", limit: .seconds(20)) {
+      session.answerHostKeyPrompt(trust: true)
+      return isDone
+    }
+    try #require(session.phase == .connected, "\(session.phase)")
+  }
+
+  /// What the terminal view does with the keyboard's input.
+  func type(_ text: String, in tab: ShellTab) {
+    tab.send(source: tab.terminalView, data: Array(text.utf8)[...])
+  }
+
+  func waitForScreen(
+    _ tab: ShellTab,
+    toShow text: String,
+    limit: Duration = .seconds(10)
+  ) async throws {
+    do {
+      try await wait(for: "\(text) on screen", limit: limit) {
+        lines(of: tab).contains { $0.hasPrefix(text) }
+      }
+    } catch {
+      Issue.record("The screen has: \(tab.recentText(lines: 40).debugDescription)")
+      throw error
+    }
+  }
+
+  func lines(of tab: ShellTab) -> [String] {
+    tab.recentText(lines: 600).components(separatedBy: "\n")
+  }
+
+  func isLost(_ session: ShellSession) -> Bool {
+    if case .lost = session.phase { true } else { false }
+  }
+}

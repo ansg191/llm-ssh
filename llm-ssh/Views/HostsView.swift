@@ -132,8 +132,8 @@ struct HostsView: View {
       actions: { host in
         Button("Delete host", role: .destructive) { model.delete(host, in: context) }
       },
-      message: { _ in
-        Text("This only removes it from Tern. Nothing changes on the server.")
+      message: { host in
+        Text(KeptTabsText.deletion(of: host))
       }
     )
   }
@@ -383,6 +383,7 @@ struct HostListRow: View {
 struct HostRow: View {
   let host: HostRecord
   var isLive = false
+  /// Open tabs if it's live, else those that run on without a connection.
   var tabs = 0
 
   var body: some View {
@@ -413,11 +414,14 @@ struct HostRow: View {
         if isLive {
           VStack(alignment: .trailing, spacing: 4) {
             Text("● live").foregroundStyle(Theme.success)
-            Text(tabs == 1 ? "1 tab" : "\(tabs) tabs").foregroundStyle(Theme.textMuted)
+            Text(KeptTabsText.count(tabs)).foregroundStyle(Theme.textMuted)
           }
         } else if let last = host.lastConnectedAt {
-          Text(last, format: .relative(presentation: .numeric, unitsStyle: .abbreviated))
-            .foregroundStyle(Theme.textMuted)
+          VStack(alignment: .trailing, spacing: 4) {
+            Text(last, format: .relative(presentation: .numeric, unitsStyle: .abbreviated))
+            if tabs > 0 { Text("\(KeptTabsText.count(tabs)) kept") }
+          }
+          .foregroundStyle(Theme.textMuted)
         } else {
           Text("New").foregroundStyle(Theme.textMuted)
         }
