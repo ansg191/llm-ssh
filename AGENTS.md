@@ -61,7 +61,7 @@ scripts/test.sh                                   # the UI tests as well
 
 The script starts a throwaway SSH server, in Docker by default. `TERN_TEST_SSH_SERVER=local` uses the Mac's own sshd instead. The header of the script lists the other options.
 
-- **Without the script, tests that need the server skip.** A green `xcodebuild test` doesn't cover SSH.
+- **Without the test server environment, tests that need the server skip.** A green `xcodebuild test` alone doesn't prove SSH coverage.
 - **Docker runs can't overlap,** even from different worktrees: they share a container name. For parallel runs use `local`, each with its own `TERN_TEST_SSH_PORT`.
 - **A single test** needs its parentheses: `'-only-testing:llm-sshTests/ShellSessionTests/name()'`.
 - **If a run hangs before the first test,** suspect the simulator. "Booted" in `simctl` doesn't mean it finished starting. Put a time limit on `simctl` calls, since they can block forever.
