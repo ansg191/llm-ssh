@@ -19,10 +19,11 @@ concurrency:
 
 env:
   DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
-  # The oldest iOS the app supports. Keep the three in step, and in step with ci.yml.
+  # Not the oldest iOS the app supports, for the reason in ci.yml. Keep the three in step, and in
+  # step with ci.yml.
   SIMULATOR: iPhone 18 Pro
-  SIMULATOR_OS: "27.0"
-  DESTINATION: platform=iOS Simulator,name=iPhone 18 Pro,OS=27.0
+  SIMULATOR_OS: "27.2"
+  DESTINATION: platform=iOS Simulator,name=iPhone 18 Pro,OS=27.2
 
 jobs:
   ui:

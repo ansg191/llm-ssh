@@ -15,10 +15,13 @@ concurrency:
 
 env:
   DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
-  # The oldest iOS the app supports. Keep the three in step.
+  # Should be 27.0, the oldest iOS the app supports. But runner image 20261216.0451 can't mount that
+  # runtime properly, and a simulator that runs it overloads the machine until the tests time out.
+  # Go back once the image is fixed: https://github.com/actions/runner-images/issues/15374
+  # Keep the three in step.
   SIMULATOR: iPhone 18 Pro
-  SIMULATOR_OS: "27.0"
-  DESTINATION: platform=iOS Simulator,name=iPhone 18 Pro,OS=27.0
+  SIMULATOR_OS: "27.2"
+  DESTINATION: platform=iOS Simulator,name=iPhone 18 Pro,OS=27.2
   # For Miri, and for the options in rust/rustfmt.toml that only nightly has.
   RUST_NIGHTLY: nightly-2026-11-25
 
@@ -188,17 +191,6 @@ jobs:
           [ -n "$udid" ] || { echo "No $SIMULATOR simulator with iOS $SIMULATOR_OS" >&2; exit 1; }
           xcrun simctl bootstatus "$udid" -b
           echo "DESTINATION=id=$udid" >> "$GITHUB_ENV"
-
-      # A simulator that has just booted starts hundreds of background processes. They have kept the
-      # runner so busy that launching the app alone took eight minutes. This gives up waiting after
-      # eight, and the tests then get their chance anyway.
-      - name: Wait for the simulator to go quiet
-        run: |
-          while [ "$SECONDS" -lt 480 ]; do
-            idle=$(top -l 2 -s 10 -n 0 | awk '/^CPU usage/ { idle = int($7) } END { print idle }')
-            echo "$(date +%T) $idle% idle, load $(sysctl -n vm.loadavg)"
-            [ "$idle" -lt 50 ] || break
-          done
 
       # The load tells a stuck test from a stuck machine if this runs into its limit.
       - name: Test
