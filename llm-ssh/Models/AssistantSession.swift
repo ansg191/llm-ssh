@@ -113,6 +113,10 @@ final class AssistantSession {
   @ObservationIgnored private var usesOnDeviceModel = false
   /// Which backend the current session was built for; a change rebuilds it on the next question.
   @ObservationIgnored private var sessionBackend: String?
+  /// The settings' `apiKeyRevision` when the current session was built.
+  ///
+  /// The session holds on to its key, so a new key needs a new session.
+  @ObservationIgnored private var sessionKeyRevision = 0
   @ObservationIgnored private let safety: SafetyChecker
   /// Streaming state: the reply row being filled, and how much of this turn's text earlier rows
   /// already show.
@@ -385,10 +389,12 @@ final class AssistantSession {
 
   // MARK: Model
 
-  private func languageSession() throws -> LanguageModelSession {
+  /// The session for the next question, rebuilt if the model or an API key changed.
+  func languageSession() throws -> LanguageModelSession {
     let backend = plannedBackend
-    if let session, backend == sessionBackend { return session }
-    // A model change keeps the conversation: the new session starts from the old transcript.
+    let keyRevision = settings.apiKeyRevision
+    if let session, backend == sessionBackend, keyRevision == sessionKeyRevision { return session }
+    // A model or key change keeps the conversation: the new session starts from the old transcript.
     let transcript = session?.transcript
     let bridge = AssistantBridge(self)
     let tools: [any Tool] = [ReadTerminalTool(bridge: bridge), RunCommandTool(bridge: bridge)]
@@ -403,6 +409,7 @@ final class AssistantSession {
     usesOnDeviceModel = onDevice
     self.session = session
     sessionBackend = backend
+    sessionKeyRevision = keyRevision
     return session
   }
 
@@ -429,7 +436,7 @@ final class AssistantSession {
   }
 
   private func describe(_ error: Error) -> String {
-    AIBackend.describe(error)
+    AIBackend.describe(error, provider: settings.provider)
   }
 
   // MARK: Tools
