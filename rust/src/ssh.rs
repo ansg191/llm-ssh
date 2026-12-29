@@ -649,6 +649,19 @@ impl Connection {
         self.start(Program::Command(command))
     }
 
+    /// Runs a command line without a terminal, and leaves its stdin open for `Channel::write`.
+    ///
+    /// It asks for the same language as a shell does, since the command may well start one. Only
+    /// closing the channel ends its stdin.
+    ///
+    /// Dropping the future closes its channel. A command that hasn't left yet doesn't run.
+    pub fn exec_with_input(
+        &self,
+        command: Vec<u8>,
+    ) -> impl Future<Output = Result<Channel>> + Send + 'static {
+        self.start(Program::Conversation(command))
+    }
+
     fn start(&self, program: Program) -> impl Future<Output = Result<Channel>> + Send + 'static {
         let inner = self.0.clone();
         async move {
@@ -694,8 +707,14 @@ impl Drop for Connection {
 // MARK: Channels
 
 enum Program {
-    Shell { columns: u32, rows: u32 },
+    Shell {
+        columns: u32,
+        rows: u32,
+    },
+    /// A command that has nothing to read.
     Command(Vec<u8>),
+    /// A command that reads what is written to its channel.
+    Conversation(Vec<u8>),
 }
 
 impl Inner {
@@ -738,6 +757,10 @@ impl Inner {
                 Program::Command(command) => {
                     // Nothing to type: end stdin, so commands that read it don't wait forever.
                     input = Some(Input::End);
+                    reader.start_command(&writer, command).await
+                }
+                Program::Conversation(command) => {
+                    set_env(&writer, &[LANGUAGE]).await?;
                     reader.start_command(&writer, command).await
                 }
             }
@@ -927,6 +950,22 @@ async fn write_input(
     let _ = writer.close().await;
 }
 
+/// The language that programs start with, which also says that the terminal takes UTF-8.
+const LANGUAGE: (&str, &str) = ("LANG", "en_US.UTF-8");
+
+/// Sets environment variables for the program that is about to start.
+///
+/// Most servers only take LANG and LC_* (AcceptEnv). A refusal does no harm.
+async fn set_env(writer: &ChannelWriteHalf<Msg>, variables: &[(&str, &str)]) -> Result<()> {
+    for (name, value) in variables {
+        writer
+            .set_env(/* want_reply */ false, *name, *value)
+            .await
+            .map_err(|e| translate(&e))?;
+    }
+    Ok(())
+}
+
 struct Reader {
     half: ChannelReadHalf,
     /// Output that came before the answer to a request.
@@ -976,13 +1015,7 @@ impl Reader {
             )
             .await
             .map_err(|e| translate(&e))?;
-        // Most servers only take LANG and LC_* (AcceptEnv). A refusal does no harm.
-        for (name, value) in [("LANG", "en_US.UTF-8"), ("COLORTERM", "truecolor")] {
-            writer
-                .set_env(/* want_reply */ false, name, value)
-                .await
-                .map_err(|e| translate(&e))?;
-        }
+        set_env(writer, &[LANGUAGE, ("COLORTERM", "truecolor")]).await?;
         writer
             .request_shell(/* want_reply */ true)
             .await

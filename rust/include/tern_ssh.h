@@ -822,6 +822,38 @@ struct TernTask *tern_connection_exec(const struct TernConnection *connection,
                                       struct TernChannel **out,
                                       struct TernError **error);
 
+/// Runs a command without a terminal, and leaves its stdin open for `tern_channel_write`. Freeing
+/// the task early closes its channel.
+///
+/// It asks the server for the same `LANG` as a shell gets. Only closing the channel ends the
+/// command's stdin.
+///
+/// # Arguments
+/// - `connection`: the connection to run it on.
+/// - `command`: the command line, which the server hands to the user's shell. It is copied.
+/// - `out`: gets the channel, to free with `tern_channel_free`. Set only on success, which means
+///   that the command was started. NULL if nobody wants it, which closes the channel.
+/// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
+///   nobody wants it.
+///
+/// # Returns
+/// A task to poll with `tern_task_poll` and to free with `tern_task_free`. Never NULL.
+///
+/// # Errors
+/// - `ChannelRefused`: the server refused to open a channel. The detail says why.
+/// - `ExecRefused`: the server refused the command.
+/// - `ConnectionClosed`, or what `tern_connection_wait_closed` reports: the connection ended.
+/// - `Internal`: something in this library went wrong.
+///
+/// # Safety
+/// `connection` must point to a live connection. `command` must be readable, and not change, during
+/// the call. `out` and `error` must each be NULL or valid for writes from any thread until the task
+/// has finished or is freed.
+struct TernTask *tern_connection_exec_with_input(const struct TernConnection *connection,
+                                                 struct TernSlice command,
+                                                 struct TernChannel **out,
+                                                 struct TernError **error);
+
 /// Waits for the next event. The server is only allowed to send as much as gets read, so a slow
 /// reader slows down this channel and no other.
 ///
@@ -843,7 +875,8 @@ struct TernTask *tern_channel_read(const struct TernChannel *channel,
 /// channel is closed, they are dropped.
 ///
 /// # Arguments
-/// - `channel`: the channel of a shell. The stdin of a command has already ended.
+/// - `channel`: the channel of a shell, or of a command from `tern_connection_exec_with_input`. The
+///   stdin of any other command has already ended.
 /// - `data`: the bytes to send. They are copied.
 ///
 /// # Safety

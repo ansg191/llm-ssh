@@ -986,6 +986,31 @@ async fn exec_collects_output_and_status() {
     drop(waiting);
 }
 
+/// This is how Tern talks to tmux: over plain pipes, for as long as the tab is open.
+#[tokio::test]
+async fn exec_with_input_keeps_stdin_open() {
+    let live = live().await;
+    let command = b"wait for input".to_vec();
+    let channel = live.connection.exec_with_input(command).await.unwrap();
+    for word in ["one", "two"] {
+        channel.write(Bytes::from(format!("echo {word}")));
+        assert_eq!(channel.read().await, Output::Bytes(Bytes::from(word)));
+    }
+    let log = live.log.lines();
+    assert!(!log.contains(&"eof".into()), "{log:?}");
+    assert!(!log.iter().any(|line| line.starts_with("pty")), "{log:?}");
+    // The language has to be there before the command starts.
+    let position = |line: &str| log.iter().position(|l| l == line);
+    assert!(position("env LANG=en_US.UTF-8").unwrap() < position("exec wait for input").unwrap());
+
+    channel.close();
+    live.log.wait_for("close").await;
+    assert!(live.connection.is_active());
+
+    let refused = live.connection.exec_with_input(b"refuse".to_vec()).await;
+    assert_eq!(refused.err().unwrap(), TernErrorCode::ExecRefused.into());
+}
+
 #[tokio::test]
 async fn exit_status_after_the_output_ended() {
     let live = live().await;
