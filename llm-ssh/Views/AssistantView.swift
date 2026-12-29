@@ -98,7 +98,7 @@ struct AssistantView: View {
       if assistant.plannedModelName == nil {
         Text(
           """
-          Add an Anthropic API key in Keys → AI provider to use Claude, or turn on the on-device \
+          Add an Anthropic API key in Keys → Provider to use Claude, or turn on the on-device \
           fallback.
           """
         )

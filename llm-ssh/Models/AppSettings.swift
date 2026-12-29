@@ -182,6 +182,9 @@ final class AppSettings {
 
   private(set) var providersWithKeys: Set<LLMProvider> = []
 
+  /// Goes up whenever a key is saved or deleted, so a model session built with an old key can tell.
+  @ObservationIgnored private(set) var apiKeyRevision = 0
+
   init(defaults: UserDefaults = .standard) {
     self.defaults = defaults
     provider = LLMProvider(rawValue: defaults.string(forKey: Key.provider) ?? "") ?? .anthropic
@@ -221,10 +224,12 @@ final class AppSettings {
   func saveAPIKey(_ key: String, for provider: LLMProvider) throws {
     try Keychain.set(Data(key.utf8), service: Self.apiKeyService, account: provider.rawValue)
     providersWithKeys.insert(provider)
+    apiKeyRevision += 1
   }
 
   func deleteAPIKey(for provider: LLMProvider) throws {
     try Keychain.delete(service: Self.apiKeyService, account: provider.rawValue)
     providersWithKeys.remove(provider)
+    apiKeyRevision += 1
   }
 }

@@ -14,7 +14,7 @@ enum AIBackend {
       switch self {
       case .notConfigured:
         """
-        No model is set up. Add an Anthropic API key in Keys → AI provider, or turn on the \
+        No model is set up. Add an Anthropic API key in Keys → Provider, or turn on the \
         on-device fallback.
         """
       case .badEndpoint: "The custom endpoint must be an https:// URL."
@@ -71,10 +71,16 @@ enum AIBackend {
     throw Failure.notConfigured
   }
 
-  static func describe(_ error: Error) -> String {
+  /// What to tell the user about a failed request to the model of `provider`.
+  static func describe(_ error: Error, provider: LLMProvider) -> String {
     if let error = error as? Failure { return error.localizedDescription }
     if case ClaudeError.missingCredential = error {
-      return "Claude needs an API key. Add one in Keys → AI provider."
+      // Despite its name, this is also how the package reports HTTP 401. Here it can only mean
+      // that, because without an Anthropic key `claudeModel` makes no model at all.
+      return switch provider {
+      case .anthropic: "Anthropic rejected the API key. Check or replace it in Keys → Provider."
+      case .custom: "The custom endpoint rejected the sign-in. Check the key in Keys → Provider."
+      }
     }
     if let error = error as? LanguageModelError {
       switch error {

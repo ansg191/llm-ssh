@@ -95,7 +95,7 @@ final class TaskRunner {
       guard AIBackend.hasClaude(settings),
         let model = try AIBackend.claudeModel(settings.model(for: .tasks), settings: settings)
       else {
-        finish(.failed("Tasks need Claude. Add an Anthropic API key in Keys → AI provider."))
+        finish(.failed("Tasks need Claude. Add an Anthropic API key in Keys → Provider."))
         return
       }
       guard try await chooseHosts(using: model) else { return }
@@ -128,7 +128,7 @@ final class TaskRunner {
       guard snapshot.isActive else { return }
       finish(
         Task.isCancelled || error is CancellationError
-          ? .stopped : .failed(AIBackend.describe(error))
+          ? .stopped : .failed(AIBackend.describe(error, provider: settings.provider))
       )
     }
   }

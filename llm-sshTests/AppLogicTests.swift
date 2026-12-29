@@ -1,4 +1,6 @@
+import ClaudeForFoundationModels
 import Foundation
+import FoundationModels
 import SwiftData
 import Testing
 
@@ -115,6 +117,60 @@ struct AppSettingsTests {
     let defaults = freshDefaults()
     defaults.set(ClaudeModelChoice.sonnet55.rawValue, forKey: "settings.claudeModel")
     #expect(AppSettings(defaults: defaults).model(for: .assistant) == .sonnet55)
+  }
+}
+
+@Suite("Rejected and replaced API keys", .serialized)
+struct APIKeyTests {
+  /// The package reports HTTP 401 as a missing credential, but the user did add a key.
+  @Test func aRejectedKeyIsNotCalledMissing() {
+    let error = ClaudeError.missingCredential
+    #expect(
+      AIBackend.describe(error, provider: .anthropic)
+        == "Anthropic rejected the API key. Check or replace it in Keys → Provider."
+    )
+    #expect(AIBackend.describe(error, provider: .custom).hasPrefix("The custom endpoint rejected"))
+  }
+
+  @Test func aNewKeyReachesAnOpenConversation() throws {
+    let name = "tern.tests.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    let settings = AppSettings(defaults: defaults)
+    settings.provider = .custom
+    settings.customEndpoint = "https://tern.invalid"
+
+    // The app under test may have a key of its own. Put it back afterwards.
+    let service = AppSettings.apiKeyService
+    let account = LLMProvider.custom.rawValue
+    let original = try Keychain.get(service: service, account: account)
+    defer {
+      if let original {
+        try? Keychain.set(original, service: service, account: account)
+      } else {
+        try? Keychain.delete(service: service, account: account)
+      }
+    }
+
+    let container = try ModelContainer(
+      for: Schema(AppSchema.models),
+      configurations: ModelConfiguration(isStoredInMemoryOnly: true)
+    )
+    let context = ModelContext(container)
+    let host = HostRecord(name: "box", hostname: "box.invalid", user: "tern", port: 22)
+    context.insert(host)
+    let shell = ShellSession(host: host, context: context)
+    let assistant = AssistantSession(host: host, shell: shell, settings: settings)
+
+    try settings.saveAPIKey("old", for: .custom)
+    let first = try assistant.languageSession()
+    #expect(try assistant.languageSession() === first)
+
+    try settings.saveAPIKey("new", for: .custom)
+    let second = try assistant.languageSession()
+    #expect(second !== first)
+    #expect(second.transcript == first.transcript)
+    #expect(try assistant.languageSession() === second)
   }
 }
 
