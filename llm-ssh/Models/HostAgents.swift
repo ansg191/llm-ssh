@@ -86,10 +86,8 @@ nonisolated struct HostAgents: Codable, Equatable {
 
   /// The agents that Tern knows and that are on the server.
   var found: [Found] {
-    let paths = Dictionary(
-      (programs ?? []).map { ($0.name, $0.path) },
-      uniquingKeysWith: { first, _ in first }
-    )
+    let pairs = (programs ?? []).map { ($0.name, $0.path) }
+    let paths = Dictionary(pairs) { first, _ in first }
     return KnownAgent.all.compactMap { known in
       if let path = paths[known.program] {
         let command = ([Self.quotedIfNeeded(path)] + known.arguments).joined(separator: " ")
@@ -128,6 +126,7 @@ nonisolated struct HostAgents: Codable, Equatable {
   /// - Returns: What the user said, or else that it's on unless it's a production host.
   func isOn(_ id: String, isProd: Bool) -> Bool { switches[id] ?? !isProd }
 
+  /// Turns an agent on or off, also on production hosts.
   mutating func turn(_ id: String, on isOn: Bool) { switches[id] = isOn }
 
   /// Adds an agent, which is on from the start: that's what the user adds it for.
@@ -142,10 +141,19 @@ nonisolated struct HostAgents: Codable, Equatable {
     switches[id] = nil
   }
 
+  /// Quotes a path for the shell, but only one that needs it, since people read it.
+  private static func quotedIfNeeded(_ path: String) -> String {
+    let plainSymbols = "/._-+".unicodeScalars
+    let isPlain = path.unicodeScalars.allSatisfy {
+      $0.properties.isAlphabetic || $0.properties.numericType != nil || plainSymbols.contains($0)
+    }
+    return isPlain ? path : ShellSession.shellQuote(path)
+  }
+
   // MARK: Leftovers
 
   /// Notes that an agent has to be stopped at the next connection to an address.
-  mutating func leave(_ holderID: String, at address: String) {
+  mutating func addLeftover(_ holderID: String, at address: String) {
     guard !leftovers.contains(where: { $0.holderID == holderID }) else { return }
     leftovers.append(Leftover(holderID: holderID, address: address))
   }
@@ -162,16 +170,6 @@ nonisolated struct HostAgents: Codable, Equatable {
     folders.removeAll { $0 == folder }
     folders.insert(folder, at: 0)
     folders = Array(folders.prefix(8))
-  }
-
-  /// Quotes a path for the shell, but only one that needs it, since people read it.
-  private static func quotedIfNeeded(_ path: String) -> String {
-    let isPlain = path.unicodeScalars.allSatisfy {
-      $0.properties.isAlphabetic || $0.properties.numericType != nil
-        || "/._-+".unicodeScalars
-          .contains($0)
-    }
-    return isPlain ? path : ShellSession.shellQuote(path)
   }
 }
 

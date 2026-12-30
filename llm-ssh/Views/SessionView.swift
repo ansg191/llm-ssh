@@ -319,6 +319,9 @@ struct NoticeToast: View {
 
 extension View {
   /// Shows a server's key when Tern connects to it for the first time, and asks about it.
+  ///
+  /// - Parameter session: The session that connects to the server.
+  /// - Returns: The view with the question.
   func hostKeyPrompt(for session: ShellSession) -> some View {
     modifier(HostKeyPromptSheet(session: session))
   }
@@ -536,7 +539,16 @@ struct ConnectionOverlay: View {
     }
   }
 
-  /// A card at the bottom that leaves the terminal readable.
+  /// Returns a card at the bottom that leaves the terminal readable.
+  ///
+  /// - Parameters:
+  ///   - title: The first line.
+  ///   - text: What happened, below the title.
+  ///   - systemImage: The name of the SF Symbol next to them.
+  ///   - color: The color of the symbol.
+  ///   - action: What the button says.
+  ///   - onAction: Runs when the user taps the button.
+  /// - Returns: The card.
   private func bar(
     title: String,
     text: String,

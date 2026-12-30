@@ -1,12 +1,11 @@
 import Foundation
-import SwiftData
 import Testing
 
 @testable import llm_ssh
 
 /// What Rust and Swift tell each other about agents.
 ///
-/// A test in rust/src/agents/changes.rs writes AgentChanges.json, and says how it comes about.
+/// A test in rust/src/agents/conversation.rs writes AgentChanges.json, and says how it comes about.
 @Suite("Changes from agents")
 struct AgentChangeTests {
   private final class Here {}
@@ -38,7 +37,9 @@ struct AgentChangeTests {
     #expect(changes.contains(.usage(AgentUsage(used: 38, size: 200))))
     #expect(
       changes.suffix(3) == [
-        .closed(.exited(status: 1, complaint: "no luck")), .closed(.gone), .closed(.detached),
+        .closed(.exited(status: 1, complaint: "no luck")),
+        .closed(.gone),
+        .closed(.detached),
       ]
     )
 
@@ -82,8 +83,12 @@ struct AgentChangeTests {
   @Test("Rust understands everything that the user can do")
   func encodesActions() throws {
     let actions: [AgentAction] = [
-      .newSession(folder: "/a"), .loadSession(id: "s0", folder: "/a"), .listSessions,
-      .prompt("Hi"), .cancel, .answer(permission: "answer-30", option: "once"),
+      .newSession(folder: "/a"),
+      .loadSession(id: "s0", folder: "/a"),
+      .listSessions,
+      .prompt("Hi"),
+      .cancel,
+      .answer(permission: "answer-30", option: "once"),
       .setOption(id: "model", value: "x"),
     ]
     let examples = try #require(try JSONSerialization.jsonObject(with: data) as? NSDictionary)
@@ -147,9 +152,9 @@ struct HostAgentsTests {
   @Test("Remembers what to stop, and where sessions were started")
   func remembers() {
     var agents = HostAgents()
-    agents.leave("one", at: "a@b")
-    agents.leave("one", at: "a@b")
-    agents.leave("two", at: "a@c")
+    agents.addLeftover("one", at: "a@b")
+    agents.addLeftover("one", at: "a@b")
+    agents.addLeftover("two", at: "a@c")
     #expect(agents.leftovers.map(\.holderID) == ["one", "two"])
     agents.forgetLeftovers(["one"])
     #expect(agents.leftovers.map(\.address) == ["a@c"])
@@ -200,13 +205,13 @@ struct AgentTextTests {
       return AgentText.preview(items: items, permissions: [], phase: phase)
     }
     let plan = AgentItem.Content.plan([
-      AgentPlanEntry(text: "Look", status: .done), AgentPlanEntry(text: "Fix it", status: .running),
+      AgentPlanEntry(text: "Look", status: .done),
+      AgentPlanEntry(text: "Fix it", status: .running),
     ])
     #expect(preview([.user("Hi"), plan], .working) == "Fix it")
     #expect(preview([plan, .user("Hi")], .working) == "Working")
     #expect(
-      preview([.user("Hi"), .tool(tool(.running, command: "make\n test"))], .working)
-        == "make test"
+      preview([.user("Hi"), .tool(tool(.running, command: "make\n test"))], .working) == "make test"
     )
     #expect(preview([.user("Hi"), plan], .ready) == "")
 
@@ -262,7 +267,11 @@ struct AgentTextTests {
     var openChange = change
     openChange.status = .running
     let contents: [AgentItem.Content] = [
-      .user("Hi"), .tool(tool(.done)), .tool(tool(.failed)), .tool(change), .tool(openChange),
+      .user("Hi"),
+      .tool(tool(.done)),
+      .tool(tool(.failed)),
+      .tool(change),
+      .tool(openChange),
       .agent("Done"),
     ]
     let items = contents.enumerated().map { AgentItem(id: $0.offset, content: $0.element) }
@@ -287,8 +296,10 @@ struct AgentTextTests {
     }
     let groups = ResumeAgentView.groups(
       of: [
-        session("undated", nil), session("sunday", "2026-12-27T23:00:00Z"),
-        session("monday", "2026-12-28T01:00:00Z"), session("today", "2026-12-30T11:00:00Z"),
+        session("undated", nil),
+        session("sunday", "2026-12-27T23:00:00Z"),
+        session("monday", "2026-12-28T01:00:00Z"),
+        session("today", "2026-12-30T11:00:00Z"),
         session("old", "2026-12-20T23:00:00Z"),
       ],
       now: now,
@@ -297,7 +308,9 @@ struct AgentTextTests {
     #expect(groups.map(\.title) == ["This week", "Last week", "Earlier"])
     #expect(
       groups.map { $0.sessions.map(\.id) } == [
-        ["today", "monday"], ["sunday"], ["old", "undated"],
+        ["today", "monday"],
+        ["sunday"],
+        ["old", "undated"],
       ]
     )
     let yesterday = now.addingTimeInterval(-86_400)

@@ -202,7 +202,7 @@ final class AppModel {
   }
 
   /// Shows a session in the Agents tab, and gets its agent on the line.
-  func open(_ record: AgentSessionRecord) {
+  func openAgentSession(_ record: AgentSessionRecord) {
     guard let session = agentSession(for: record) else { return }
     show(session)
     session.open()
@@ -252,7 +252,7 @@ final class AppModel {
     if let known {
       isStartingAgent = false
       dropAgentDraft()
-      open(known)
+      openAgentSession(known)
       return
     }
     draft.resume(saved)
@@ -329,7 +329,7 @@ final class AppModel {
     let busy = (host.agentSessions ?? [])
       .filter { $0.phase.isBusy && !$0.holderID.isEmpty && $0.address == shell.currentAddress }
       .sorted { $0.updatedAt > $1.updatedAt }
-    for record in busy.prefix(AgentSession.limit) { agentSession(for: record)?.open() }
+    for record in busy.prefix(AgentSession.maxAttachedCount) { agentSession(for: record)?.open() }
   }
 
   /// Lets go of an agent that has nothing to do if there are too many on a connection.
@@ -340,7 +340,7 @@ final class AppModel {
     let attached = agentSessions.values.filter {
       $0 !== session && $0.shell === session.shell && $0.isAttached
     }
-    guard attached.count >= AgentSession.limit else { return }
+    guard attached.count >= AgentSession.maxAttachedCount else { return }
     let resting = attached.filter {
       $0.state.phase == .ready && $0.queue.isEmpty && $0.id != agentPath.last
     }
@@ -354,7 +354,7 @@ final class AppModel {
     let hostName: String
 
     var errorDescription: String? {
-      "\(AgentSession.limit) agents are busy on \(hostName). Wait for one, or stop it."
+      "\(AgentSession.maxAttachedCount) agents are busy on \(hostName). Wait for one, or stop it."
     }
   }
 

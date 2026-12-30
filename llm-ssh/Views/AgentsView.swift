@@ -5,7 +5,7 @@ import SwiftUI
 /// The Agents tab: sessions with coding agents on all hosts.
 struct AgentsView: View {
   /// Where a session goes in the list.
-  private enum Section: String, CaseIterable {
+  private enum SessionGroup: String, CaseIterable {
     case needsYou = "Needs you"
     case working = "Working"
     case earlier = "Earlier"
@@ -83,20 +83,20 @@ struct AgentsView: View {
 
   @ViewBuilder
   private func sections(at date: Date) -> some View {
-    let bySection = Dictionary(grouping: records, by: section)
-    ForEach(Section.allCases, id: \.self) { section in
-      if let records = bySection[section] {
-        SectionLabel(section.rawValue)
+    let byGroup = Dictionary(grouping: records, by: group)
+    ForEach(SessionGroup.allCases, id: \.self) { group in
+      if let records = byGroup[group] {
+        SectionLabel(group.rawValue)
           .padding(.top, 8)
           .accessibilityAddTraits(.isHeader)
         ForEach(records) { record in
-          AgentSessionRow(record: record, isEarlier: section == .earlier, now: date)
+          AgentSessionRow(record: record, isEarlier: group == .earlier, now: date)
         }
       }
     }
   }
 
-  private func section(of record: AgentSessionRecord) -> Section {
+  private func group(of record: AgentSessionRecord) -> SessionGroup {
     // An agent without tmux ended with its connection, whatever it was doing.
     guard record.isKept || model.isAttached(record) else { return .earlier }
     return switch record.phase {
@@ -160,7 +160,7 @@ private struct AgentSessionRow: View {
 
   var body: some View {
     Button(
-      action: { model.open(record) },
+      action: { model.openAgentSession(record) },
       label: {
         VStack(alignment: .leading, spacing: 7) {
           HStack(alignment: .firstTextBaseline, spacing: 10) {
@@ -256,8 +256,8 @@ extension View {
       message: {
         Text(
           """
-          It's still working on \(record.host?.name ?? "the server"). You can continue this session \
-          later.
+          It's still working on \(record.host?.name ?? "the server"). You can continue this \
+          session later.
           """
         )
       }

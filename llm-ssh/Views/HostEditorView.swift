@@ -353,11 +353,10 @@ struct HostEditorView: View {
     return Section(
       content: {
         if let existing {
-          NavigationLink {
-            HostAgentsView(host: existing)
-          } label: {
-            LabeledContent("Agents", value: summary)
-          }
+          NavigationLink(
+            destination: { HostAgentsView(host: existing) },
+            label: { LabeledContent("Agents", value: summary) }
+          )
         } else {
           LabeledContent("Agents", value: summary)
         }

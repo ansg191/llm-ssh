@@ -13,6 +13,7 @@ pub const METHOD_NOT_FOUND: i64 = -32601;
 
 /// Why a request failed.
 #[derive(Debug, Clone, PartialEq)]
+#[must_use]
 pub struct Failure {
     pub code: i64,
     pub message: String,
@@ -39,6 +40,7 @@ pub enum Message {
 
 impl Message {
     /// Reads a line. `None` if it isn't a message, such as a warning that ended up in between.
+    #[must_use]
     pub fn parse(line: &str) -> Option<Self> {
         let Value::Object(mut message) = serde_json::from_str(line).ok()? else {
             return None;
@@ -64,6 +66,7 @@ impl Message {
 }
 
 /// The line that asks for something.
+#[must_use]
 pub fn request<P>(id: &str, method: &str, params: P) -> String
 where
     P: Serialize,
@@ -72,6 +75,7 @@ where
 }
 
 /// The line that says something without waiting for an answer.
+#[must_use]
 pub fn notification<P>(method: &str, params: P) -> String
 where
     P: Serialize,
@@ -80,6 +84,7 @@ where
 }
 
 /// The line that answers a request.
+#[must_use]
 pub fn response<R>(id: &Value, result: R) -> String
 where
     R: Serialize,
@@ -88,6 +93,7 @@ where
 }
 
 /// The line that turns a request down, because Tern doesn't know what it is.
+#[must_use]
 pub fn unknown_method(id: &Value, method: &str) -> String {
     let error = json!({"code": METHOD_NOT_FOUND, "message": format!("Method not found: {method}")});
     json!({"jsonrpc": "2.0", "id": id, "error": error}).to_string()

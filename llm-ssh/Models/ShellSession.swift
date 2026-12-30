@@ -507,7 +507,7 @@ final class ShellSession {
       endClosedTabs()
       // The user may have come while a task was connecting.
       if wantsTerminal { openTabs() }
-      lookAfterAgents(over: connection)
+      refreshAgents(over: connection)
     } catch {
       guard attempt == generation else { return }
       // This attempt is over. Its host key check may only get to run now, and mustn't ask any more.
@@ -771,11 +771,13 @@ final class ShellSession {
   /// `isLookingForAgents` says when it's done.
   func lookForAgents() async {
     guard phase == .connected, let connection else { return await connect(openTerminal: false) }
-    lookAfterAgents(over: connection)
+    refreshAgents(over: connection)
   }
 
   /// Looks for agents on the server, and stops those that nobody needs any more.
-  private func lookAfterAgents(over connection: SSHConnection) {
+  ///
+  /// - Parameter connection: The connection to do that on.
+  private func refreshAgents(over connection: SSHConnection) {
     let address = address
     agentSearches += 1
     Task {

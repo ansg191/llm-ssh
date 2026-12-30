@@ -5,7 +5,6 @@
 )]
 
 use std::collections::HashMap;
-use std::io::{Read as _, Write as _};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -18,11 +17,11 @@ use russh::server::Handle;
 use tokio::runtime;
 use tokio::sync::watch;
 
-use crate::error::TernErrorCode;
+use crate::error::{Error, TernErrorCode};
 use crate::tests::{self as ssh_tests, Link, Setup};
 
 use super::changes::{Change, Closed, Content, Phase};
-use super::{Action, Agent, Agents, Start};
+use super::{Action, Agent, Agents, Start, command};
 
 /// Longer than anything here takes, also on a busy computer.
 const LIMIT: Duration = Duration::from_secs(15);
@@ -78,6 +77,8 @@ impl Programs {
     }
 
     pub(crate) fn run(&self, channel: ChannelId, command: &str, session: Handle) {
+        use std::io::Read as _;
+
         let mut child = Command::new("/bin/sh")
             .args(["-c", command])
             .current_dir(&self.home.path)
@@ -113,6 +114,8 @@ impl Programs {
     }
 
     pub(crate) fn receive(&self, channel: ChannelId, data: &[u8]) {
+        use std::io::Write as _;
+
         if let Some(input) = self.inputs.lock().unwrap().get_mut(&channel) {
             let _ = input.write_all(data);
         }
@@ -172,7 +175,7 @@ impl Phone {
             let directory = self.programs.home.path.join(".local/state/tern/agents/one");
             fs::remove_file(directory.join("foreground")).unwrap();
             let holder = Command::new("/bin/sh")
-                .args(["-c", super::command::HOLDER, "tern"])
+                .args(["-c", command::HOLDER, "tern"])
                 .arg(&directory)
                 .env("HOME", &self.programs.home.path)
                 .env("SHELL", "/bin/sh")
@@ -274,14 +277,14 @@ async fn talks_to_an_agent() {
 
     let agents = ssh_tests::within(LIMIT, phone.agents.list()).await.unwrap();
     assert_eq!((agents.len(), agents[0].is_running), (1, true));
-    let stopping = phone.agents.stop(&["one".to_owned()]);
+    let stopping = phone.agents.stop(&["one"]);
     ssh_tests::within(LIMIT, stopping).await.unwrap();
     assert!(matches!(
         chat.close_reason().await,
         Closed::Gone | Closed::Exited { .. } | Closed::Detached
     ));
     let agents = ssh_tests::within(LIMIT, phone.agents.list()).await.unwrap();
-    assert!(agents.is_empty());
+    assert!(agents.is_empty(), "{agents:?}");
 }
 
 /// The connection breaks in the middle of a turn, and the agent finishes it.
@@ -309,7 +312,7 @@ async fn an_agent_works_on_without_a_connection() {
     let mut stranger = phone.chat(None).await;
     stranger.read_until_phase(Phase::Ready).await;
     assert_eq!(stranger.texts(), ["slow", "1 2 3 "]);
-    ssh_tests::within(LIMIT, phone.agents.stop(&["one".to_owned()]))
+    ssh_tests::within(LIMIT, phone.agents.stop(&["one"]))
         .await
         .unwrap();
 }
@@ -327,7 +330,7 @@ async fn a_permission_waits_for_the_next_connection() {
     let mut chat = phone.chat(None).await;
     chat.read_until_phase(Phase::NeedsYou).await;
     let permission = chat.changes.iter().find_map(|change| match change {
-        Change::Permissions { permissions } => permissions.first().map(|p| p.id.clone()),
+        Change::Permissions { permissions } => permissions.first().map(|first| first.id.clone()),
         _ => None,
     });
     let answer = Action::Answer {
@@ -337,7 +340,7 @@ async fn a_permission_waits_for_the_next_connection() {
     assert!(chat.agent.act(answer));
     chat.read_until_phase(Phase::Ready).await;
     assert_eq!(chat.texts(), ["ask", "The answer was once."]);
-    ssh_tests::within(LIMIT, phone.agents.stop(&["one".to_owned()]))
+    ssh_tests::within(LIMIT, phone.agents.stop(&["one"]))
         .await
         .unwrap();
 }
@@ -362,7 +365,7 @@ async fn says_why_an_agent_ended_and_loads_its_session() {
     };
     assert_eq!(chat.close_reason().await, expected);
 
-    ssh_tests::within(LIMIT, phone.agents.stop(&["one".to_owned()]))
+    ssh_tests::within(LIMIT, phone.agents.stop(&["one"]))
         .await
         .unwrap();
     phone.start("one", /* is_kept */ false).await;
@@ -378,7 +381,7 @@ async fn says_why_an_agent_ended_and_loads_its_session() {
 #[tokio::test]
 async fn says_what_is_missing() {
     let phone = Phone::new().await;
-    let code = |error: crate::error::Error| error.code;
+    let code = |error: Error| error.code;
     let folder = ssh_tests::within(LIMIT, phone.agents.folder("~/nowhere")).await;
     assert_eq!(folder.map_err(code), Err(TernErrorCode::FolderMissing));
     let folder = ssh_tests::within(LIMIT, phone.agents.folder("~")).await;

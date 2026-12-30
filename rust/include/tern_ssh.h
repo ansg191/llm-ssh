@@ -1239,8 +1239,8 @@ struct TernTask *tern_tmux_occupant(const struct TernConnection *connection,
 /// # Arguments
 /// - `connection`: the connection to look on.
 /// - `names`: the names of the programs as UTF-8, one per line. They are copied.
-/// - `out`: gets those that are there as JSON, a list of objects with a `name` and a `path`, to free
-///   with `tern_buffer_free`. Set only on success. NULL if nobody wants it.
+/// - `out`: gets those that are there as JSON, a list of objects with a `name` and a `path`, to
+///   free with `tern_buffer_free`. Set only on success. NULL if nobody wants it.
 /// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
 ///   nobody wants it.
 ///
@@ -1299,8 +1299,8 @@ struct TernTask *tern_agents_folder(const struct TernConnection *connection,
 ///
 /// # Arguments
 /// - `connection`: the connection to ask on.
-/// - `out`: gets them as JSON, a list of objects with an `id`, `isRunning`, a `name` and a `folder`,
-///   to free with `tern_buffer_free`. Set only on success. NULL if nobody wants it.
+/// - `out`: gets them as JSON, a list of objects with an `id`, `isRunning`, a `name` and a
+///   `folder`, to free with `tern_buffer_free`. Set only on success. NULL if nobody wants it.
 /// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
 ///   nobody wants it.
 ///

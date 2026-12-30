@@ -1,4 +1,3 @@
-import Accessibility
 import Foundation
 import SwiftUI
 
@@ -20,6 +19,7 @@ struct AgentSessionView: View {
   @FocusState private var isWriting: Bool
 
   private var agentName: String { session.agent.name }
+
   private var hostName: String { session.shell.hostName }
 
   var body: some View {
@@ -242,7 +242,9 @@ struct AgentSessionView: View {
           .font(.system(size: 17, weight: .semibold))
           .foregroundStyle(Theme.text)
         Text(
-          "Tell it what to do. It goes on without you\(session.isKept ? "" : ", as long as Tern stays connected")."
+          session.isKept
+            ? "Tell it what to do. It goes on without you."
+            : "Tell it what to do. It goes on without you, as long as Tern stays connected."
         )
         .font(.system(size: 14))
         .foregroundStyle(Theme.textSecondary)
@@ -264,8 +266,7 @@ struct AgentSessionView: View {
       switch session.state.phase {
       case .starting: return "Starting \(agentName)…"
       case .opening:
-        return session.currentSessionID == nil
-          ? "Starting a session…" : "Loading the conversation…"
+        return session.currentSessionID == nil ? "Starting a session…" : "Loading the conversation…"
       default: return nil
       }
     }
@@ -467,7 +468,7 @@ private struct StopAlert: ViewModifier {
 }
 
 /// Says what's wrong with a session, and offers a way out.
-struct AgentBanner: View {
+private struct AgentBanner: View {
   let title: String
   let text: String
   let systemImage: String
@@ -512,6 +513,7 @@ private struct AgentSignInView: View {
   private var model
 
   private var name: String { session.agent.name }
+
   private var hostName: String { session.shell.hostName }
 
   /// The command that signs in, if anybody knows one.

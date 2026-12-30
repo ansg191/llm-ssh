@@ -7,7 +7,7 @@ nonisolated struct AgentStart: Sendable {
   var id: String
   /// The agent's name, for people.
   var name: String
-  /// Where it works. `~` is the user's home.
+  /// Where it works, with `~` for the user's home.
   var folder: String
   /// The command line that speaks ACP.
   var command: String
@@ -167,6 +167,7 @@ nonisolated final class SSHAgent: Sendable {
   ///
   /// What comes of it is among the changes.
   ///
+  /// - Parameter action: What the user wants.
   /// - Returns: False if that isn't possible right now. Then nothing happens.
   func act(_ action: AgentAction) -> Bool {
     guard let json = try? JSONEncoder().encode(action) else { return false }
@@ -185,6 +186,9 @@ nonisolated extension TernBuffer {
   /// Takes the bytes as JSON.
   ///
   /// Call this once, as with `take`.
+  ///
+  /// - Returns: The value.
+  /// - Throws: A `DecodingError` if they aren't JSON for such a value.
   fileprivate consuming func takeJSON<Value: Decodable>() throws -> Value {
     let data = unsafe take { unsafe Data($0) }
     return try JSONDecoder().decode(Value.self, from: data)

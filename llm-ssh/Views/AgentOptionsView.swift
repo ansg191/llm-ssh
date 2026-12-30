@@ -151,8 +151,11 @@ struct AgentOptionsView: View {
     ForEach(choices, id: \.value) { choice in Text(choice.name).tag(choice.value) }
   }
 
-  /// The choices by group, in the agent's order.
-  static func groups(
+  /// Groups choices, in the agent's order.
+  ///
+  /// - Parameter choices: The choices of an option.
+  /// - Returns: The groups with their names.
+  private static func groups(
     of choices: [AgentOption.Choice]
   ) -> [(name: String, choices: [AgentOption.Choice])] {
     var groups: [(name: String, choices: [AgentOption.Choice])] = []

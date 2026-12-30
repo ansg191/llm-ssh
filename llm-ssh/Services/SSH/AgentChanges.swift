@@ -1,7 +1,7 @@
 import Foundation
 
-// What Rust says about a conversation with a coding agent, and what Tern can do in it. The format is
-// that of rust/src/agents/changes.rs, and `AgentChanges.json` in the tests has examples from there.
+// What Rust says about a conversation with a coding agent, and what Tern can do in it. The format
+// is that of rust/src/agents/changes.rs, and `AgentChanges.json` in the tests has examples of it.
 
 /// Something new in a conversation.
 ///
@@ -19,7 +19,9 @@ nonisolated enum AgentChange: Equatable, Sendable {
   case commands([AgentCommand])
   /// How many tokens the model has in view, and how many it can have.
   case usage(AgentUsage)
-  /// More of the agent's saved sessions. The first of them replace those from before.
+  /// More of the agent's saved sessions.
+  ///
+  /// The first of them replace those from before.
   case sessions([SavedAgentSession], isFirst: Bool, isLast: Bool)
   case state(AgentState)
   /// All that happened before Tern attached has been said by now.
@@ -62,7 +64,10 @@ nonisolated struct AgentPlanEntry: Decodable, Equatable, Sendable {
 
 /// How far something has come.
 nonisolated enum AgentStatus: String, Decodable, Sendable {
-  case pending, running, done, failed
+  case pending
+  case running
+  case done
+  case failed
   /// The turn ended before this did.
   case stopped
 }
@@ -84,13 +89,22 @@ nonisolated struct AgentTool: Decodable, Equatable, Sendable {
   /// The file it's about, relative to the session's folder if it's in there.
   var path: String?
   var output: String
-  /// How many lines came out of it in all. `output` may have less.
+  /// How many lines came out of it in all.
+  ///
+  /// `output` may have less.
   var lineCount: Int
   var diffs: [AgentDiff]
 
   private enum CodingKeys: String, CodingKey {
     case kind = "tool"
-    case status, title, command, folder, path, output, lineCount, diffs
+    case status
+    case title
+    case command
+    case folder
+    case path
+    case output
+    case lineCount
+    case diffs
   }
 }
 
@@ -108,7 +122,9 @@ nonisolated struct AgentDiff: Decodable, Equatable, Sendable {
   var path: String
   /// Whether there was no such file before.
   var isNew: Bool
+  /// How many lines were added.
   var added: Int
+  /// How many lines were removed.
   var removed: Int
   /// The changes with a few lines around them.
   var hunks: [[Line]]
@@ -120,7 +136,10 @@ nonisolated struct AgentDiff: Decodable, Equatable, Sendable {
 nonisolated struct AgentPermission: Decodable, Equatable, Identifiable, Sendable {
   struct Option: Decodable, Equatable, Identifiable, Sendable {
     enum Kind: String, Decodable, Sendable {
-      case allowOnce, allowAlways, rejectOnce, rejectAlways
+      case allowOnce
+      case allowAlways
+      case rejectOnce
+      case rejectAlways
       /// One that this version of Tern doesn't know.
       case other
     }
@@ -173,8 +192,11 @@ nonisolated struct AgentCommand: Decodable, Equatable, Sendable {
   var hint: String?
 }
 
+/// How full the model's context is.
 nonisolated struct AgentUsage: Decodable, Equatable, Sendable {
+  /// How many tokens the model has in view.
   var used: Int
+  /// How many it can have.
   var size: Int
 }
 
@@ -254,18 +276,30 @@ nonisolated struct AgentState: Decodable, Equatable, Sendable {
   var signIn: [SignIn] = []
 
   private enum CodingKeys: String, CodingKey {
-    case phase, problem, title, folder, agentName, agentVersion, canLoad, canList, signIn
+    case phase
+    case problem
     case sessionID = "sessionId"
+    case title
+    case folder
+    case agentName
+    case agentVersion
+    case canLoad
+    case canList
+    case signIn
   }
 }
 
 /// Why there is nothing more to read from an agent.
 nonisolated enum AgentClosing: Equatable, Sendable {
-  /// The agent has ended. The last line that it wrote to stderr may say why.
+  /// The agent has ended.
+  ///
+  /// The last line that it wrote to stderr may say why.
   case exited(status: Int?, complaint: String)
   /// There is no such agent on the server any more.
   case gone
-  /// The channel or the whole connection was closed. The agent may still be there.
+  /// The channel or the whole connection was closed.
+  ///
+  /// The agent may still be there.
   case detached
 }
 
@@ -330,9 +364,7 @@ nonisolated extension AgentChange: Decodable {
       )
     case .state: self = .state(try AgentState(from: decoder))
     case .caughtUp:
-      self = .caughtUp(
-        quietSeconds: try container.decodeIfPresent(Int.self, forKey: .quietSeconds)
-      )
+      self = .caughtUp(quietSeconds: try container.decodeIfPresent(Int.self, forKey: .quietSeconds))
     case .closed: self = .closed(try AgentClosing(from: decoder))
     }
   }
@@ -414,6 +446,10 @@ nonisolated extension AgentAction: Encodable {
 
 nonisolated extension KeyedDecodingContainer {
   /// Decodes a value whose type is clear from where it goes.
+  ///
+  /// - Parameter key: The key that the value is stored at.
+  /// - Returns: The value.
+  /// - Throws: A `DecodingError` if there's no such value.
   fileprivate func decode<Value: Decodable>(forKey key: Key) throws -> Value {
     try decode(Value.self, forKey: key)
   }

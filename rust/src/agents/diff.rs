@@ -22,8 +22,9 @@ pub struct Diff {
     pub path: String,
     /// There was no such file before.
     pub is_new: bool,
-    /// How many lines are new, and how many are gone.
+    /// How many lines are new.
     pub added: usize,
+    /// How many lines are gone.
     pub removed: usize,
     /// The changes with a few lines around them. Those that are close together are one hunk.
     pub hunks: Vec<Vec<Line>>,
@@ -31,6 +32,7 @@ pub struct Diff {
     pub is_cut: bool,
 }
 
+/// Which of the two files a line is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum LineKind {
@@ -51,6 +53,7 @@ pub struct Line {
 
 impl Diff {
     /// Compares two versions of a file. Without an old one, the file is new.
+    #[must_use]
     pub fn new(path: String, old: Option<&str>, new: &str) -> Self {
         let diff = TextDiff::configure()
             .timeout(TIME_LIMIT)
@@ -90,8 +93,8 @@ impl Diff {
             }
         }
         let is_cut = line_count > LINE_LIMIT;
-        if is_cut {
-            hunks.last_mut().map(Vec::pop);
+        if is_cut && let Some(hunk) = hunks.last_mut() {
+            hunk.pop();
         }
         Self {
             path,
@@ -110,7 +113,7 @@ mod tests {
 
     #[test]
     fn numbers_the_lines_of_both_files() {
-        let old = (1..=20).map(|n| format!("{n}\n")).collect::<String>();
+        let old: String = (1..=20).map(|n| format!("{n}\n")).collect();
         let new = old.replace("\n5\n", "\nfive\nand a half\n");
         let diff = Diff::new("a".to_owned(), Some(&old), &new);
         assert_eq!((diff.added, diff.removed, diff.is_new), (2, 1, false));

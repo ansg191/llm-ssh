@@ -12,8 +12,8 @@ use std::mem;
 
 use agent_client_protocol_schema::ProtocolVersion;
 use agent_client_protocol_schema::v1::{
-    AuthCapabilities, AuthMethod, AvailableCommandInput, ClientCapabilities, ContentChunk,
-    Implementation, InitializeRequest, InitializeResponse, ListSessionsResponse,
+    AuthCapabilities, AuthMethod, AvailableCommandInput, ClientCapabilities, ContentBlock,
+    ContentChunk, Implementation, InitializeRequest, InitializeResponse, ListSessionsResponse,
     LoadSessionResponse, NewSessionResponse, PermissionOption as AcpPermissionOption,
     PermissionOptionKind, PlanEntryStatus, SessionConfigKind, SessionConfigOption,
     SessionConfigOptionCategory, SessionConfigSelectOption, SessionConfigSelectOptions,
@@ -21,7 +21,7 @@ use agent_client_protocol_schema::v1::{
     ToolCallUpdate,
 };
 use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::changes::{
     Action, Category, Change, Choice, Command, ConfigOption, Content, Item, Permission,
@@ -64,7 +64,23 @@ enum Request {
     SetOption,
 }
 
+/// A message to the agent that may not have arrived.
+#[derive(Debug)]
+struct Unconfirmed {
+    key: String,
+    message: String,
+}
+
+/// A permission that the agent waits for.
+#[derive(Debug, PartialEq)]
+struct Waiting {
+    permission: Permission,
+    /// The ID of the agent's request.
+    request_id: Value,
+}
+
 /// A request that Tern can't do anything with, but has to answer.
+#[derive(Debug)]
 struct Unknown {
     key: String,
     id: Value,
@@ -72,6 +88,7 @@ struct Unknown {
 }
 
 /// The conversation with one agent, over any number of connections.
+#[derive(Debug)]
 pub struct Conversation {
     /// Starts the IDs of this Tern's requests, so that no other's are the same.
     prefix: String,
@@ -80,8 +97,7 @@ pub struct Conversation {
     is_caught_up: bool,
     /// The keys of all messages to the agent that counted already.
     keys: HashSet<String>,
-    /// What may not have arrived, with its key.
-    unconfirmed: Vec<(String, String)>,
+    unconfirmed: Vec<Unconfirmed>,
     /// Lines for the server.
     outgoing: String,
     requests: HashMap<String, Request>,
@@ -102,7 +118,7 @@ pub struct Conversation {
     plan: Option<usize>,
     /// The items of the tools, by the agent's IDs.
     tools: HashMap<String, usize>,
-    permissions: Vec<(Permission, String)>,
+    permissions: Vec<Waiting>,
     options: Vec<ConfigOption>,
 
     // What the app doesn't know yet.
@@ -126,11 +142,12 @@ where
 
 impl Conversation {
     /// Starts to read a conversation. `prefix` has to be random.
+    #[must_use]
     pub fn new(prefix: String) -> Self {
         Self {
             prefix,
             request_count: 0,
-            log: Log::new(),
+            log: Log::default(),
             is_caught_up: false,
             keys: HashSet::new(),
             unconfirmed: Vec::new(),
@@ -161,6 +178,7 @@ impl Conversation {
     // MARK: The server
 
     /// Gets ready for a new connection, and returns the offset to attach at.
+    #[must_use]
     pub fn attach(&mut self) -> u64 {
         self.is_caught_up = false;
         self.outgoing.clear();
@@ -172,17 +190,17 @@ impl Conversation {
         for piece in self.log.receive(bytes) {
             match piece {
                 Piece::Sent { key, message } => {
-                    self.unconfirmed.retain(|(sent, _)| *sent != key);
+                    self.unconfirmed.retain(|sent| sent.key != key);
                     self.count(&key, &message);
                 }
                 Piece::Line(line) => {
                     if let Some(message) = Message::parse(&line) {
-                        self.take(message);
+                        self.handle(message);
                     }
                 }
                 Piece::CaughtUp { quiet_for } => {
                     self.is_caught_up = true;
-                    for (key, message) in &self.unconfirmed {
+                    for Unconfirmed { key, message } in &self.unconfirmed {
                         self.outgoing += &format!("{key} {message}\n");
                     }
                     self.caught_up = Some(Change::CaughtUp {
@@ -197,11 +215,13 @@ impl Conversation {
     }
 
     /// Why the server closed the connection to the agent, if it said so.
+    #[must_use]
     pub fn end(&self) -> Option<End> {
         self.log.end()
     }
 
-    /// The lines to send to the server.
+    /// Takes the lines to send to the server.
+    #[must_use]
     pub fn take_outgoing(&mut self) -> String {
         mem::take(&mut self.outgoing)
     }
@@ -215,7 +235,8 @@ impl Conversation {
             }
         }
         if !self.is_initialized {
-            let is_asked = self.requests.values().any(|r| *r == Request::Initialize);
+            let mut requests = self.requests.values();
+            let is_asked = requests.any(|request| *request == Request::Initialize);
             if !is_asked && self.state.problem.is_none() {
                 self.initialize();
             }
@@ -234,7 +255,7 @@ impl Conversation {
         if self.is_caught_up {
             self.outgoing += &format!("{key} {message}\n");
         }
-        self.unconfirmed.push((key, message));
+        self.unconfirmed.push(Unconfirmed { key, message });
     }
 
     fn request(&mut self, method: &str, params: Value) {
@@ -247,6 +268,7 @@ impl Conversation {
     // MARK: The user
 
     /// Does what the user wants. False if that isn't possible right now.
+    #[must_use]
     pub fn act(&mut self, action: Action) -> bool {
         match action {
             Action::NewSession { .. } | Action::LoadSession { .. } => {
@@ -270,8 +292,12 @@ impl Conversation {
                 if !self.is_working() {
                     return false;
                 }
-                for (permission, id) in self.permissions.clone() {
-                    self.answer(permission.id, &id, &json!({"outcome": "cancelled"}));
+                let waiting = self.permissions.iter();
+                let waiting: Vec<_> = waiting
+                    .map(|waiting| (waiting.permission.id.clone(), waiting.request_id.clone()))
+                    .collect();
+                for (key, request_id) in waiting {
+                    self.answer(key, &request_id, &json!({"outcome": "cancelled"}));
                 }
                 self.request_count += 1;
                 let key = format!("{}-{}", self.prefix, self.request_count);
@@ -279,15 +305,18 @@ impl Conversation {
                 self.send(key, rpc::notification(CANCEL, params));
             }
             Action::Answer { permission, option } => {
-                let known = self.permissions.iter().find(|(p, _)| p.id == permission);
-                let Some((known, id)) = known.cloned() else {
+                let mut waiting = self.permissions.iter();
+                let Some(waiting) = waiting.find(|waiting| waiting.permission.id == permission)
+                else {
                     return false;
                 };
-                if !known.options.iter().any(|known| known.id == option) {
+                let mut options = waiting.permission.options.iter();
+                if !options.any(|known| known.id == option) {
                     return false;
                 }
+                let request_id = waiting.request_id.clone();
                 let outcome = json!({"outcome": "selected", "optionId": option});
-                self.answer(permission, &id, &outcome);
+                self.answer(permission, &request_id, &outcome);
             }
             Action::SetOption { id, value } => return self.set_option(&id, &value),
         }
@@ -297,10 +326,9 @@ impl Conversation {
         true
     }
 
-    /// Answers the agent's request with the ID `id`, which is JSON.
-    fn answer(&mut self, key: String, id: &str, outcome: &Value) {
-        let id: Value = serde_json::from_str(id).unwrap_or_default();
-        self.send(key, rpc::response(&id, json!({"outcome": outcome})));
+    /// Answers a permission request of the agent.
+    fn answer(&mut self, key: String, request_id: &Value, outcome: &Value) {
+        self.send(key, rpc::response(request_id, json!({"outcome": outcome})));
     }
 
     fn set_option(&mut self, id: &str, value: &str) -> bool {
@@ -396,7 +424,7 @@ impl Conversation {
                 self.state.problem = None;
                 let parts = params["prompt"].as_array().into_iter().flatten();
                 let texts: Vec<_> = parts
-                    .filter_map(|part| parse(part.clone()))
+                    .filter_map(|part| parse::<ContentBlock>(part.clone()))
                     .map(|part| tool::text(&part))
                     .collect();
                 self.add(Content::User {
@@ -420,22 +448,22 @@ impl Conversation {
         self.tools.clear();
     }
 
-    /// A permission is no longer needed.
+    /// Removes a permission that is no longer needed.
     fn settle(&mut self, key: &str) {
         let count = self.permissions.len();
         self.permissions
-            .retain(|(permission, _)| permission.id != key);
+            .retain(|waiting| waiting.permission.id != key);
         self.permissions_changed |= self.permissions.len() != count;
     }
 
     // MARK: Messages from the agent
 
-    fn take(&mut self, message: Message) {
+    fn handle(&mut self, message: Message) {
         match message {
             Message::Response { id, result } => {
                 let request = id.as_str().and_then(|id| self.requests.remove(id));
                 if let Some(id) = id.as_str() {
-                    self.unconfirmed.retain(|(key, _)| key != id);
+                    self.unconfirmed.retain(|sent| sent.key != id);
                 }
                 if let Some(request) = request {
                     self.finish(request, result);
@@ -493,7 +521,8 @@ impl Conversation {
             }
             (Request::Initialize, Err(failure)) => self.state.problem = Some(failure.into()),
             (Request::List { page: Some(page) }, result) => {
-                self.take_sessions(page, result.ok().and_then(parse));
+                let response = result.ok().and_then(parse::<ListSessionsResponse>);
+                self.receive_sessions(page, response);
             }
             (Request::Prompt, result) => self.end_turn(result),
             (Request::SetMode(mode), Ok(_)) => self.set_mode(&mode),
@@ -537,15 +566,15 @@ impl Conversation {
         self.state.sign_in = sign_in.collect();
     }
 
-    fn take_sessions(&mut self, page: usize, response: Option<ListSessionsResponse>) {
+    fn receive_sessions(&mut self, page: usize, response: Option<ListSessionsResponse>) {
         let response = response.unwrap_or_else(|| ListSessionsResponse::new(Vec::new()));
-        let is_subagent = |meta: &Option<serde_json::Map<String, Value>>| {
-            let child = meta.as_ref().and_then(|m| m.get("opencode/child-session"));
+        let is_subagent = |meta: Option<&Map<String, Value>>| {
+            let child = meta.and_then(|meta| meta.get("opencode/child-session"));
             child.is_some_and(|child| !matches!(child, Value::Null | Value::Bool(false)))
         };
         let sessions = response.sessions.into_iter();
-        let sessions = sessions
-            .filter(|session| !is_subagent(&session.meta))
+        let sessions: Vec<_> = sessions
+            .filter(|session| !is_subagent(session.meta.as_ref()))
             .map(|session| Session {
                 id: session.session_id.0.to_string(),
                 folder: session.cwd.to_string_lossy().into_owned(),
@@ -592,7 +621,7 @@ impl Conversation {
         }
     }
 
-    /// Nothing goes on after the end of a turn, whatever the agent said last.
+    /// Marks what still runs as stopped, since nothing goes on after the end of a turn.
     fn stop_tools(&mut self) {
         for item in &mut self.items {
             if let Content::Tool(tool) = &mut item.content
@@ -629,7 +658,8 @@ impl Conversation {
         let options = params.get_mut("options").and_then(Value::as_array_mut);
         let options = options.map(mem::take);
         for mut option in options.unwrap_or_default() {
-            let kind = match parse::<AcpPermissionOption>(option.clone()).map(|o| o.kind) {
+            let kind = match parse::<AcpPermissionOption>(option.clone()).map(|option| option.kind)
+            {
                 Some(PermissionOptionKind::AllowOnce) => PermissionKind::AllowOnce,
                 Some(PermissionOptionKind::AllowAlways) => PermissionKind::AllowAlways,
                 Some(PermissionOptionKind::RejectOnce) => PermissionKind::RejectOnce,
@@ -659,7 +689,10 @@ impl Conversation {
                 permission.tool.update(call.fields, folder);
             }
         }
-        self.permissions.push((permission, id.to_string()));
+        self.permissions.push(Waiting {
+            permission,
+            request_id: id.clone(),
+        });
         self.permissions_changed = true;
     }
 
@@ -677,15 +710,19 @@ impl Conversation {
             SessionUpdate::AgentThoughtChunk(chunk) => {
                 self.add_text(&chunk, |text| Content::Thought { text });
             }
-            SessionUpdate::ToolCall(call) => drop(self.update_tool(call.into())),
-            SessionUpdate::ToolCallUpdate(call) => drop(self.update_tool(call)),
+            SessionUpdate::ToolCall(call) => {
+                self.update_tool(call.into());
+            }
+            SessionUpdate::ToolCallUpdate(call) => {
+                self.update_tool(call);
+            }
             SessionUpdate::Plan(plan) => {
                 let entries = plan.entries.into_iter().map(|entry| PlanEntry {
                     text: entry.content,
                     status: match entry.status {
                         PlanEntryStatus::InProgress => Status::Running,
                         PlanEntryStatus::Completed => Status::Done,
-                        _ => Status::Pending,
+                        PlanEntryStatus::Pending | _ => Status::Pending,
                     },
                 });
                 let content = Content::Plan {
@@ -709,7 +746,7 @@ impl Conversation {
                     },
                 });
                 self.changes
-                    .retain(|c| !matches!(c, Change::Commands { .. }));
+                    .retain(|change| !matches!(change, Change::Commands { .. }));
                 self.changes.push(Change::Commands {
                     commands: commands.collect(),
                 });
@@ -724,13 +761,22 @@ impl Conversation {
                 }
             }
             SessionUpdate::UsageUpdate(update) => {
-                self.changes.retain(|c| !matches!(c, Change::Usage { .. }));
+                self.changes
+                    .retain(|change| !matches!(change, Change::Usage { .. }));
                 self.changes.push(Change::Usage {
                     used: update.used,
                     size: update.size,
                 });
             }
-            _ => {}
+            SessionUpdate::PlanUpdate(_)
+            | SessionUpdate::PlanRemoved(_)
+            | SessionUpdate::Notice(_)
+            | SessionUpdate::CompactionUpdate(_)
+            | SessionUpdate::CompactionSummaryChunk(_)
+            | SessionUpdate::SubagentUpdate(_)
+            | SessionUpdate::SessionMessage(_)
+            | SessionUpdate::SessionMessageChunk(_)
+            | _ => {}
         }
     }
 
@@ -788,7 +834,8 @@ impl Conversation {
     ) {
         let options = options.unwrap_or_default();
         self.options = options.into_iter().filter_map(config_option).collect();
-        let has_mode = self.options.iter().any(|o| o.category == Category::Mode);
+        let mut known = self.options.iter();
+        let has_mode = known.any(|option| option.category == Category::Mode);
         // Agents that know both send the modes for older clients.
         if let Some(modes) = modes.filter(|_| !has_mode) {
             let choices = modes.available_modes.into_iter().map(|mode| Choice {
@@ -822,7 +869,8 @@ impl Conversation {
     // MARK: The app
 
     fn is_working(&self) -> bool {
-        self.requests.values().any(|r| *r == Request::Prompt)
+        let mut requests = self.requests.values();
+        requests.any(|request| *request == Request::Prompt)
     }
 
     fn phase(&self) -> Phase {
@@ -842,8 +890,11 @@ impl Conversation {
         }
     }
 
-    /// What the app doesn't know yet. Nothing until the past is read: what the agent waited for
-    /// then may have been answered long ago.
+    /// Takes what the app doesn't know yet.
+    ///
+    /// That is nothing until the past is read: what the agent waited for then may have been
+    /// answered long ago.
+    #[must_use]
     pub fn take_changes(&mut self) -> Vec<Change> {
         if !self.is_caught_up {
             return Vec::new();
@@ -855,8 +906,10 @@ impl Conversation {
         let items = mem::take(&mut self.changed_items);
         changes.extend(items.iter().map(|&id| Change::Item(self.items[id].clone())));
         if mem::take(&mut self.permissions_changed) {
-            let permissions = self.permissions.iter().map(|(p, _)| p.clone()).collect();
-            changes.push(Change::Permissions { permissions });
+            let waiting = self.permissions.iter();
+            changes.push(Change::Permissions {
+                permissions: waiting.map(|waiting| waiting.permission.clone()).collect(),
+            });
         }
         if mem::take(&mut self.options_changed) {
             changes.push(Change::Options {
@@ -906,7 +959,13 @@ fn config_option(option: SessionConfigOption) -> Option<ConfigOption> {
         Some(SessionConfigOptionCategory::Mode) => Category::Mode,
         Some(SessionConfigOptionCategory::Model) => Category::Model,
         Some(SessionConfigOptionCategory::ThoughtLevel) => Category::Effort,
-        _ => Category::Other,
+        Some(
+            SessionConfigOptionCategory::ModelConfig
+            | SessionConfigOptionCategory::Speed
+            | SessionConfigOptionCategory::Other(_)
+            | _,
+        )
+        | None => Category::Other,
     };
     let choice = |option: SessionConfigSelectOption, group: Option<&str>| Choice {
         value: option.value.0.to_string(),
@@ -955,11 +1014,19 @@ mod tests {
     use super::super::command;
     use super::*;
 
+    /// A message from Tern that the server keeps.
+    struct Sent {
+        /// How long the output was at the time.
+        size: usize,
+        key: String,
+        message: String,
+    }
+
     /// What the server keeps for an agent.
     #[derive(Default)]
     struct Server {
         out: String,
-        sent: Vec<(usize, String, String)>,
+        sent: Vec<Sent>,
     }
 
     impl Server {
@@ -967,7 +1034,7 @@ mod tests {
         fn transcript(&self, offset: u64) -> String {
             let sent = self.sent.iter();
             let sent: String = sent
-                .map(|(size, key, message)| format!("{size} {key} {message}\n"))
+                .map(|sent| format!("{} {} {}\n", sent.size, sent.key, sent.message))
                 .collect();
             let size = self.out.len();
             let rest = &self.out[usize::try_from(offset).unwrap()..];
@@ -978,18 +1045,31 @@ mod tests {
         fn take(&mut self, lines: &str) {
             for line in lines.lines() {
                 let (key, message) = line.split_once(' ').unwrap();
-                if self.sent.iter().all(|(_, known, _)| known != key) {
-                    let message = message.to_owned();
-                    self.sent.push((self.out.len(), key.to_owned(), message));
+                if self.sent.iter().all(|sent| sent.key != key) {
+                    self.sent.push(Sent {
+                        size: self.out.len(),
+                        key: key.to_owned(),
+                        message: message.to_owned(),
+                    });
                 }
             }
         }
 
         fn requests(&self, method: &str) -> Vec<Value> {
-            let messages = self.sent.iter();
-            let messages = messages.map(|(_, _, m)| serde_json::from_str::<Value>(m).unwrap());
-            messages.filter(|m| m["method"] == method).collect()
+            let sent = self.sent.iter();
+            sent.map(|sent| -> Value { serde_json::from_str(&sent.message).unwrap() })
+                .filter(|message| message["method"] == method)
+                .collect()
         }
+    }
+
+    /// All that the app sees.
+    #[derive(Debug, PartialEq)]
+    struct View {
+        items: Vec<Item>,
+        permissions: Vec<Permission>,
+        options: Vec<ConfigOption>,
+        state: State,
     }
 
     /// Tern with an agent that is on a server.
@@ -1074,7 +1154,7 @@ mod tests {
         }
 
         /// All that the app sees, however it came to that.
-        fn view(&self) -> (Vec<Item>, Vec<Permission>, Vec<ConfigOption>, State) {
+        fn view(&self) -> View {
             let mut items: Vec<Item> = Vec::new();
             let mut permissions = Vec::new();
             let mut options = Vec::new();
@@ -1096,11 +1176,16 @@ mod tests {
                     _ => {}
                 }
             }
-            (items, permissions, options, state)
+            View {
+                items,
+                permissions,
+                options,
+                state,
+            }
         }
 
         fn texts(&self) -> Vec<String> {
-            let items = self.view().0.into_iter();
+            let items = self.view().items.into_iter();
             items
                 .map(|item| match item.content {
                     Content::User { text } => format!("user: {text}"),
@@ -1181,7 +1266,7 @@ mod tests {
                 "availableModes": [{"id": "ask", "name": "Ask"}, {"id": "code", "name": "Code"}],
             }}),
         );
-        let (_, _, options, state) = chat.view();
+        let View { options, state, .. } = chat.view();
         assert_eq!(state.phase, Phase::Ready);
         assert_eq!(state.agent_name.as_deref(), Some("OpenCode"));
         assert_eq!(state.sign_in[0].arguments, ["login"]);
@@ -1190,9 +1275,13 @@ mod tests {
         // An agent that only knows modes gets them as an option.
         let set = json!({"type": "setOption", "id": options[0].id, "value": "code"});
         assert!(chat.acts(&set));
-        assert_eq!(chat.view().2[0].value, "ask", "until the agent agrees");
+        assert_eq!(
+            chat.view().options[0].value,
+            "ask",
+            "until the agent agrees"
+        );
         chat.answers(SET_MODE, &json!({}));
-        assert_eq!(chat.view().2[0].value, "code");
+        assert_eq!(chat.view().options[0].value, "code");
     }
 
     #[test]
@@ -1208,7 +1297,7 @@ mod tests {
             "tool: Pending",
         ];
         assert_eq!(chat.texts(), expected);
-        let (_, permissions, _, _) = chat.view();
+        let permissions = chat.view().permissions;
         let [permission] = &permissions[..] else {
             panic!("{permissions:?}");
         };
@@ -1222,7 +1311,7 @@ mod tests {
         assert!(chat.acts(&answer("once")));
         assert!(!chat.acts(&answer("no")), "only one answer counts");
         assert_eq!(chat.phase(), Phase::Working);
-        let (_, _, last) = chat.server.sent.last().unwrap();
+        let last = &chat.server.sent.last().unwrap().message;
         assert_eq!(
             serde_json::from_str::<Value>(last).unwrap(),
             json!({
@@ -1262,7 +1351,7 @@ mod tests {
         let transcript = chat.server.transcript(0);
         for split in (0..=transcript.len()).step_by(splits) {
             let mut again = Conversation::new("b".to_owned());
-            again.attach();
+            let _ = again.attach();
             let (first, second) = transcript.as_bytes().split_at(split);
             again.receive(first);
             let mut changes = again.take_changes();
@@ -1280,7 +1369,7 @@ mod tests {
         // The same, after the connection was lost in the middle.
         for lost in (0..chat.server.out.len()).step_by(losses) {
             let mut again = Conversation::new("b".to_owned());
-            again.attach();
+            let _ = again.attach();
             let end = transcript.len() - chat.server.out.len() + lost;
             again.receive(&transcript.as_bytes()[..end]);
             let mut changes = again.take_changes();
@@ -1299,7 +1388,8 @@ mod tests {
     #[test]
     fn sends_again_what_did_not_arrive() {
         let mut chat = Chat::ready();
-        let prompt = serde_json::from_value(json!({"type": "prompt", "text": "Hello"})).unwrap();
+        let prompt: Action =
+            serde_json::from_value(json!({"type": "prompt", "text": "Hello"})).unwrap();
         assert!(chat.tern.act(prompt));
         let lost = chat.tern.take_outgoing();
         assert!(!lost.is_empty());
@@ -1323,13 +1413,15 @@ mod tests {
         );
         turn(&mut chat);
         assert!(chat.acts(&json!({"type": "cancel"})));
-        let sent = chat.server.sent.iter().rev().map(|(_, _, message)| message);
-        let sent: Vec<Value> = sent.map(|m| serde_json::from_str(m).unwrap()).collect();
+        let sent = chat.server.sent.iter().rev();
+        let sent: Vec<Value> = sent
+            .map(|sent| serde_json::from_str(&sent.message).unwrap())
+            .collect();
         assert_eq!(sent[0]["method"], CANCEL);
         assert_eq!(sent[1]["result"]["outcome"]["outcome"], "cancelled");
         chat.answers(PROMPT, &json!({"stopReason": "cancelled"}));
         assert_eq!(chat.texts().last().unwrap(), "stopped: Cancelled");
-        assert!(chat.view().1.is_empty());
+        assert!(chat.view().permissions.is_empty());
     }
 
     #[test]
@@ -1345,7 +1437,7 @@ mod tests {
         chat.updates(&json!({"sessionUpdate": "session_info_update", "title": "Greetings"}));
         chat.answers(LOAD_SESSION, &Value::Null);
         assert_eq!(chat.texts(), ["user: Hi", "agent: Hello", "tool: Stopped"]);
-        assert_eq!(chat.view().3.title.as_deref(), Some("Greetings"));
+        assert_eq!(chat.view().state.title.as_deref(), Some("Greetings"));
         assert_eq!(chat.phase(), Phase::Ready);
     }
 
@@ -1369,13 +1461,13 @@ mod tests {
             chat.answers(INITIALIZE, &capabilities());
             chat.acts(&json!({"type": "loadSession", "id": "s1", "folder": "/a"}));
             chat.fails(LOAD_SESSION, &error);
-            assert_eq!(chat.problem(), Some(kind));
-            assert_eq!(chat.phase(), Phase::Idle);
+            assert_eq!(chat.problem(), Some(kind), "{error}");
+            assert_eq!(chat.phase(), Phase::Idle, "{error}");
             assert!(
                 chat.acts(&json!({"type": "newSession", "folder": "/a"})),
                 "try again"
             );
-            assert_eq!(chat.problem(), None);
+            assert_eq!(chat.problem(), None, "{error}");
         }
         let mut chat = Chat::new();
         chat.answers(INITIALIZE, &json!({"protocolVersion": 2}));
@@ -1429,7 +1521,8 @@ mod tests {
         });
         let expected: [(Vec<&str>, bool, bool); 2] =
             [(vec!["1"], true, false), (vec!["2"], false, true)];
-        assert_eq!(pages.collect::<Vec<_>>(), expected);
+        let pages: Vec<_> = pages.collect();
+        assert_eq!(pages, expected);
     }
 
     #[test]
@@ -1438,7 +1531,7 @@ mod tests {
         chat.says(&json!("nonsense"));
         chat.updates(&json!({"sessionUpdate": "hologram", "content": 1}));
         chat.says(&json!({"jsonrpc": "2.0", "id": 7, "method": "fs/read", "params": {}}));
-        let (_, _, answer) = chat.server.sent.last().unwrap().clone();
+        let answer = &chat.server.sent.last().unwrap().message;
         assert!(
             answer.contains("-32601"),
             "or the agent would wait for good: {answer}"
@@ -1465,17 +1558,17 @@ mod tests {
         turn(&mut chat);
         for round in 0..3 {
             assert_eq!(chat.phase(), Phase::NeedsYou, "round {round}");
-            let (_, permissions, _, _) = chat.view();
+            let permissions = chat.view().permissions;
             let answer =
                 json!({"type": "answer", "permission": permissions[0].id, "option": "once"});
             assert!(chat.acts(&answer));
-            assert_eq!(chat.phase(), Phase::Working);
+            assert_eq!(chat.phase(), Phase::Working, "round {round}");
             chat.says(&permission_request(&json!(0)));
         }
         chat.says(&json!({"jsonrpc": "2.0", "id": 7, "method": "fs/read", "params": {}}));
         chat.says(&json!({"jsonrpc": "2.0", "id": 7, "method": "fs/read", "params": {}}));
 
-        let keys: Vec<_> = chat.server.sent.iter().map(|(_, key, _)| key).collect();
+        let keys: Vec<_> = chat.server.sent.iter().map(|sent| &sent.key).collect();
         let unique: HashSet<_> = keys.iter().collect();
         assert_eq!(
             unique.len(),
@@ -1488,7 +1581,7 @@ mod tests {
         // Another Tern comes to the same keys, so it doesn't answer again.
         let transcript = chat.server.transcript(0);
         let mut again = Conversation::new("b".to_owned());
-        again.attach();
+        let _ = again.attach();
         again.receive(transcript.as_bytes());
         assert_eq!(again.take_outgoing(), "");
         assert_eq!(again.permissions, chat.tern.permissions);
@@ -1510,7 +1603,7 @@ mod tests {
                 "jsonrpc": "2.0", "id": 1, "method": REQUEST_PERMISSION, "params": params,
             }));
             assert_eq!(chat.phase(), Phase::NeedsYou, "{params}");
-            assert_eq!(chat.view().1[0].options, [], "{params}");
+            assert_eq!(chat.view().permissions[0].options, [], "{params}");
         }
     }
 
@@ -1522,7 +1615,8 @@ mod tests {
         chat.answers(INITIALIZE, &capabilities());
         chat.acts(&json!({"type": "listSessions"}));
         let session = json!({
-            "sessionId": "s0", "cwd": "/home/a", "title": "Old", "updatedAt": "2026-12-30T12:13:02Z",
+            "sessionId": "s0", "cwd": "/home/a", "title": "Old",
+            "updatedAt": "2026-12-30T12:13:02Z",
         });
         chat.answers(LIST_SESSIONS, &json!({"sessions": [session]}));
         chat.acts(&json!({"type": "newSession", "folder": "/home/a/project"}));

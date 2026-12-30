@@ -251,10 +251,7 @@ struct TernUITests {
     #expect(row.label == "Agents, 3 on")
     row.tap()
     let toggle = app.switches.matching(NSPredicate(format: "label BEGINSWITH 'goose'")).firstMatch
-    #expect(
-      toggle.waitForExistence(timeout: Self.patience),
-      "The page shows: \(screenText(app))"
-    )
+    #expect(toggle.waitForExistence(timeout: Self.patience), "The page shows: \(screenText(app))")
     // Claude Code is there, but not its adapter.
     #expect(text(containing: "Needs adapter", in: app).exists)
     toggle.switches.firstMatch.tap()

@@ -15,13 +15,14 @@ use super::diff::Diff;
 const OUTPUT_LIMIT: usize = 32 * 1024;
 
 /// Text in place of what Tern doesn't show.
+#[must_use]
 pub fn text(content: &ContentBlock) -> String {
     match content {
         ContentBlock::Text(content) => content.text.clone(),
         ContentBlock::ResourceLink(link) => format!("[{}]({})", link.name, link.uri),
         ContentBlock::Image(_) => "[image]".to_owned(),
         ContentBlock::Audio(_) => "[audio]".to_owned(),
-        _ => "[file]".to_owned(),
+        ContentBlock::Resource(_) | _ => "[file]".to_owned(),
     }
 }
 
@@ -118,7 +119,7 @@ impl Tool {
                     let diff = Diff::new(path, diff.old_text.as_deref(), &diff.new_text);
                     self.diffs.push(diff);
                 }
-                _ => {}
+                ToolCallContent::Terminal(_) | ToolCallContent::Session(_) | _ => {}
             }
         }
         self.set_output(&texts.join("\n"));
@@ -126,7 +127,8 @@ impl Tool {
 
     fn set_output(&mut self, output: &str) {
         self.line_count = output.lines().count();
-        self.output = shortened(output, self.kind == ToolKind::Execute).to_owned();
+        let keeps_end = self.kind == ToolKind::Execute;
+        self.output = shortened(output, keeps_end).to_owned();
     }
 }
 
@@ -142,7 +144,7 @@ impl From<AcpToolKind> for ToolKind {
             AcpToolKind::Think => Self::Think,
             AcpToolKind::Fetch => Self::Fetch,
             AcpToolKind::SwitchMode => Self::SwitchMode,
-            _ => Self::Other,
+            AcpToolKind::Other | _ => Self::Other,
         }
     }
 }
@@ -153,7 +155,7 @@ impl From<ToolCallStatus> for Status {
             ToolCallStatus::InProgress => Self::Running,
             ToolCallStatus::Completed => Self::Done,
             ToolCallStatus::Failed => Self::Failed,
-            _ => Self::Pending,
+            ToolCallStatus::Pending | _ => Self::Pending,
         }
     }
 }
@@ -167,7 +169,7 @@ mod tests {
     fn tool(updates: &[Value]) -> Tool {
         let mut tool = Tool::default();
         for update in updates {
-            let fields = serde_json::from_value(update.clone()).unwrap();
+            let fields: ToolCallUpdateFields = serde_json::from_value(update.clone()).unwrap();
             tool.update(fields, Some("/home/a/project"));
         }
         tool
@@ -214,7 +216,7 @@ mod tests {
             ("b.rs", "b.rs"),
         ] {
             let tool = tool(&[json!({"kind": "read", "locations": [{"path": path}]})]);
-            assert_eq!(tool.path.as_deref(), Some(expected));
+            assert_eq!(tool.path.as_deref(), Some(expected), "{path}");
         }
         let tool = tool(&[json!({"kind": "edit", "rawInput": {"filePath": "b.rs"}})]);
         assert_eq!(tool.path.as_deref(), Some("b.rs"));
@@ -222,7 +224,10 @@ mod tests {
 
     #[test]
     fn keeps_the_part_of_a_long_output_that_matters() {
-        let output = format!("start{}end", "é\n".repeat(OUTPUT_LIMIT));
+        // Long lines, since there is one step per line, and Miri takes its time for each.
+        let line = "é".repeat(499) + "\n";
+        let count = OUTPUT_LIMIT / 500;
+        let output = format!("start{}end", line.repeat(count));
         let update = |kind: &str| {
             json!({"kind": kind, "content": [
                 {"type": "content", "content": {"type": "text", "text": output}},
@@ -230,7 +235,7 @@ mod tests {
         };
         let command = tool(&[update("execute")]);
         assert!(command.output.ends_with("end") && command.output.len() <= OUTPUT_LIMIT);
-        assert_eq!(command.line_count, OUTPUT_LIMIT + 1);
+        assert_eq!(command.line_count, count + 1);
         assert!(tool(&[update("read")]).output.starts_with("start"));
     }
 }

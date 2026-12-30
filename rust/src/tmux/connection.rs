@@ -9,7 +9,7 @@ use tokio::sync::oneshot;
 use tokio::time::{self, Instant};
 
 use crate::error::{Error, Result, TernErrorCode};
-use crate::remote::{Answer, run};
+use crate::remote::{self, Answer};
 use crate::ssh::Connection;
 use crate::task;
 
@@ -56,7 +56,7 @@ impl Tmux {
         let command = command::find(custom_path);
         let connection = self.connection.clone();
         async move {
-            let answer = run(&connection, command, limit).await?;
+            let answer = remote::run(&connection, command, limit).await?;
             Ok(command::search_result(&answer.output).unwrap_or_default())
         }
     }
@@ -110,7 +110,7 @@ impl Tmux {
         let command = server.list_command();
         let connection = self.connection.clone();
         async move {
-            let answer = run(&connection, command, ANSWER_TIME).await?;
+            let answer = remote::run(&connection, command, ANSWER_TIME).await?;
             answer.names()
         }
     }
@@ -138,7 +138,7 @@ impl Tmux {
             };
             turn.check()?;
             loop {
-                match run(&connection, command.clone(), turn.limit(ANSWER_TIME)).await {
+                match remote::run(&connection, command.clone(), turn.limit(ANSWER_TIME)).await {
                     // At its limit of channels, a server takes the command once the client is gone.
                     Err(e)
                         if e.code == TernErrorCode::ChannelRefused
@@ -177,7 +177,7 @@ impl Tmux {
         let command = server.occupant_command(session);
         let connection = self.connection.clone();
         async move {
-            let answer = run(&connection, command, SHORT_TIME).await?;
+            let answer = remote::run(&connection, command, SHORT_TIME).await?;
             command::occupant(answer.trusted_output()?).ok_or_else(|| answer.failure())
         }
     }

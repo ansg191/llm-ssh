@@ -64,7 +64,8 @@ struct NewAgentSessionView: View {
       }
       .navigationDestination(for: Route.self) { route in
         switch route {
-        case .resume: if let draft { ResumeAgentView(draft: draft) }
+        case .resume:
+          if let draft { ResumeAgentView(draft: draft) }
         case .browse:
           if let draft {
             FolderBrowser(draft: draft, start: folder) { chosen in
@@ -72,7 +73,8 @@ struct NewAgentSessionView: View {
               path = []
             }
           }
-        case .agents: if let host { HostAgentsView(host: host) }
+        case .agents:
+          if let host { HostAgentsView(host: host) }
         }
       }
     }
@@ -86,14 +88,14 @@ struct NewAgentSessionView: View {
 
   // MARK: Choosing
 
-  /// The host of the last session, or else the last one with agents.
+  /// The host with agents that was used last, or else the one that was used last of all.
   private var suggestedHost: HostRecord? {
     let withAgents = hosts.filter { !$0.enabledAgents.isEmpty }
-    let recent = withAgents.max { last(of: $0) < last(of: $1) }
-    return recent ?? hosts.max { last(of: $0) < last(of: $1) }
+    let recent = withAgents.max { lastUse(of: $0) < lastUse(of: $1) }
+    return recent ?? hosts.max { lastUse(of: $0) < lastUse(of: $1) }
   }
 
-  private func last(of host: HostRecord) -> Date {
+  private func lastUse(of host: HostRecord) -> Date {
     (host.agentSessions ?? []).map(\.createdAt).max() ?? host.lastConnectedAt ?? .distantPast
   }
 
@@ -176,17 +178,8 @@ struct NewAgentSessionView: View {
           Text("Looking for agents on \(host.name)…")
         }
       } else {
-        Text(
-          agents.all.isEmpty
-            ? """
-            Tern hasn't found an agent on \(host.name). Install one there, such as opencode or fx, \
-            or add one by its command.
-            """
-            : host.effectiveIsProd
-              ? "\(host.name) is a production host. Agents stay off there until you turn them on."
-              : "All agents on \(host.name) are off."
-        )
-        .fixedSize(horizontal: false, vertical: true)
+        Text(reasonWithoutAgents(on: host))
+          .fixedSize(horizontal: false, vertical: true)
         Button("Agents on \(host.name)") { path.append(.agents) }
           .buttonStyle(.tern(.secondary))
       }
@@ -196,6 +189,19 @@ struct NewAgentSessionView: View {
     .padding(14)
     .frame(maxWidth: .infinity, alignment: .leading)
     .card(radius: 14)
+  }
+
+  private func reasonWithoutAgents(on host: HostRecord) -> String {
+    if host.agents.all.isEmpty {
+      return """
+        Tern hasn't found an agent on \(host.name). Install one there, such as opencode or fx, \
+        or add one by its command.
+        """
+    }
+    if host.effectiveIsProd {
+      return "\(host.name) is a production host. Agents stay off there until you turn them on."
+    }
+    return "All agents on \(host.name) are off."
   }
 
   // MARK: Folder
@@ -249,7 +255,10 @@ struct NewAgentSessionView: View {
   /// Offers the sessions that the agent has saved, if it can go on with them.
   @ViewBuilder
   private func resumeRow(_ agent: CodingAgent, on host: HostRecord) -> some View {
-    if let draft, draft.isAttached, draft.state.canList, draft.state.canLoad,
+    if let draft,
+      draft.isAttached,
+      draft.state.canList,
+      draft.state.canLoad,
       !(draft.hasAllSavedSessions && draft.savedSessions.isEmpty)
     {
       let count = draft.savedSessions.count
@@ -349,8 +358,8 @@ struct NewAgentSessionView: View {
       if let host, let agent {
         Label(
           """
-          \(agent.name) works as \(host.user) with its own login. It decides what to ask you about. \
-          Tern's safety check doesn't review its commands.
+          \(agent.name) works as \(host.user) with its own login. It decides what to ask you \
+          about. Tern's safety check doesn't review its commands.
           """,
           systemImage: "hand.raised"
         )
@@ -468,7 +477,10 @@ private struct FolderBrowser: View {
     #endif
     .toolbar {
       ToolbarItem(placement: .confirmationAction) {
-        Button("Choose") { if let folder { onChoose(folder.path) } }.disabled(folder == nil)
+        Button("Choose") {
+          if let folder { onChoose(folder.path) }
+        }
+        .disabled(folder == nil)
       }
     }
     .task {

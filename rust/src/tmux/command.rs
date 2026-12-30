@@ -2,8 +2,7 @@
 //!
 //! The `remote` module says what keeps the scripts readable for every shell.
 
-use crate::error;
-use crate::remote::script;
+use crate::{error, remote};
 
 use super::server::{Program, Search, Server, Size};
 
@@ -250,7 +249,7 @@ exit 0
 /// The command line that looks for tmux, also at a path that the user gave.
 #[must_use]
 pub fn find(custom_path: &str) -> String {
-    script(FIND, &[custom_path]) + " </dev/null"
+    remote::script(FIND, &[custom_path]) + " </dev/null"
 }
 
 impl Server {
@@ -291,7 +290,7 @@ impl Server {
     }
 
     fn script(&self, text: &str, arguments: &[&str]) -> String {
-        script(
+        remote::script(
             text,
             &[&[self.path.as_str(), &self.socket], arguments].concat(),
         )
@@ -374,8 +373,6 @@ mod tests {
     use std::{env, thread};
 
     use super::*;
-    use crate::remote::quote;
-    use crate::remote::tests::{assert_portable, assert_readable};
 
     fn program(path: &str, version: &str) -> Option<Program> {
         Some(Program {
@@ -441,13 +438,13 @@ mod tests {
 
     #[test]
     fn scripts_have_nothing_that_fish_reads_differently() {
-        assert_portable(&[FIND, START, SHELL, LIST, END, OCCUPANT]);
+        remote::tests::assert_portable(&[FIND, START, SHELL, LIST, END, OCCUPANT]);
     }
 
     #[test]
     #[cfg_attr(miri, ignore = "runs a shell")]
     fn every_shell_can_read_the_scripts() {
-        assert_readable(&[FIND, START, SHELL, LIST, END, OCCUPANT]);
+        remote::tests::assert_readable(&[FIND, START, SHELL, LIST, END, OCCUPANT]);
     }
 
     #[test]
@@ -643,7 +640,7 @@ mod tests {
             let output = run(&format!("name-{name}"), &stand_in, |server| {
                 let tmux = Path::new(&server.path);
                 unix::fs::symlink(tmux, tmux.with_file_name("ps")).unwrap();
-                let directory = quote(tmux.parent().unwrap().to_str().unwrap());
+                let directory = remote::quote(tmux.parent().unwrap().to_str().unwrap());
                 let command = server.occupant_command("tern-1");
                 format!("PATH={directory}:$PATH {command} 2>&1")
             });

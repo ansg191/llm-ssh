@@ -163,7 +163,13 @@ struct ResumeAgentView: View {
     .accessibilityElement(children: .combine)
   }
 
-  /// The sessions by when they were last used, the latest first.
+  /// Groups sessions by when they were last used, the latest first.
+  ///
+  /// - Parameters:
+  ///   - sessions: The sessions to group.
+  ///   - now: The time that "This week" is about.
+  ///   - calendar: The calendar that says when a week starts.
+  /// - Returns: The groups that have sessions, with their titles.
   static func groups(
     of sessions: [SavedAgentSession],
     now: Date,
@@ -181,7 +187,13 @@ struct ResumeAgentView: View {
     return groups.filter { !$0.1.isEmpty }.map { ($0.0, $0.1.map(\.session)) }
   }
 
-  /// When a session was last used, such as "Yesterday", "Monday" or "Dec 24".
+  /// Says when a session was last used, such as "Yesterday", "Monday" or "Dec 24".
+  ///
+  /// - Parameters:
+  ///   - date: When it was last used.
+  ///   - now: The time to compare with.
+  ///   - calendar: The calendar that says when a day starts.
+  /// - Returns: The time for today, or else the day.
   static func day(of date: Date, now: Date, calendar: Calendar = .current) -> String {
     let days =
       calendar.dateComponents(

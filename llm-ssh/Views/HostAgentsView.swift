@@ -9,7 +9,7 @@ struct HostAgentsView: View {
   private var context
   @State private var isAdding = false
 
-  /// The names of agents that are there without what makes them speak ACP.
+  /// The agents that are there without what makes them speak ACP.
   private var withoutAdapter: [HostAgents.Found] { host.agents.found.filter { $0.agent == nil } }
 
   var body: some View {
@@ -42,7 +42,9 @@ struct HostAgentsView: View {
           }
           .onDelete { offsets in
             let ids = offsets.map { agents.added[$0].id }
-            change { agents in for id in ids { agents.remove(id) } }
+            change { agents in
+              for id in ids { agents.remove(id) }
+            }
           }
           Button("Add agent") { isAdding = true }
         },
@@ -104,6 +106,11 @@ struct HostAgentsView: View {
 
 /// Adds an agent that Tern doesn't know by the command that starts it.
 private struct AddAgentView: View {
+  private enum Verdict: Equatable {
+    case answered(canLoad: Bool)
+    case failed(String)
+  }
+
   let host: HostRecord
   let onAdd: (_ name: String, _ command: String) -> Void
   @Environment(AppModel.self)
@@ -117,11 +124,6 @@ private struct AddAgentView: View {
   /// The agent that is being tried.
   @State private var trial: AgentSession?
   @State private var verdict: Verdict?
-
-  private enum Verdict: Equatable {
-    case answered(canLoad: Bool)
-    case failed(String)
-  }
 
   private var trimmedName: String { name.trimmingCharacters(in: .whitespaces) }
 

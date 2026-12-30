@@ -32,6 +32,9 @@ struct AgentSessionTests: SessionTesting {
   // MARK: Helpers
 
   /// Runs the test, then stops all agents that it started.
+  ///
+  /// - Parameter test: The test to run.
+  /// - Throws: What `test` throws, or else why the agents couldn't be stopped.
   private func runWithAgents(_ test: () async throws -> Void) async throws {
     try await run {
       do {
@@ -58,6 +61,11 @@ struct AgentSessionTests: SessionTesting {
   }
 
   /// Waits, and trusts the server meanwhile.
+  ///
+  /// - Parameters:
+  ///   - what: What it waits for, for the message if it takes too long.
+  ///   - isDone: Whether it's there.
+  /// - Throws: `TookTooLong` if it doesn't come.
   private func wait(for what: Comment, until isDone: () -> Bool) async throws {
     try await wait(for: what, limit: .seconds(25)) {
       session.answerHostKeyPrompt(trust: true)
@@ -66,6 +74,9 @@ struct AgentSessionTests: SessionTesting {
   }
 
   /// Starts an agent as the sheet for a new session does.
+  ///
+  /// - Returns: The draft, once the agent has listed its saved sessions.
+  /// - Throws: `TookTooLong`, or an `ExpectationFailedError` if the host has no agent.
   private func makeDraft() async throws -> AgentSession {
     let agent = try #require(host.enabledAgents.first)
     model.draftAgentSession(with: agent, on: host)
@@ -101,8 +112,12 @@ struct AgentSessionTests: SessionTesting {
     }
   }
 
-  /// The agents that are on the server of those that this test started.
-  private func running(_ holderID: String) async throws -> Bool {
+  /// Returns whether an agent is on the server.
+  ///
+  /// - Parameter holderID: What it was started as.
+  /// - Returns: Whether the server lists it.
+  /// - Throws: An error if the test server can't be reached.
+  private func isRunning(_ holderID: String) async throws -> Bool {
     let connection = try await TestServer.connect()
     defer { connection.close() }
     return try await connection.agents().contains { $0.id == holderID }
@@ -127,7 +142,7 @@ struct AgentSessionTests: SessionTesting {
       try await wait(for: "both answers") { words(of: agent).count == 4 }
       #expect(words(of: agent) == ["> One", "You said: One", "> Two", "You said: Two"])
       try await wait(for: "the end of the turn") { agent.state.phase == .ready }
-      #expect(agent.usage == AgentUsage(used: 38000, size: 200_000))
+      #expect(agent.usage == AgentUsage(used: 38_000, size: 200_000))
 
       let record = try #require(try context.fetch(FetchDescriptor<AgentSessionRecord>()).first)
       #expect(record.title == "One")
@@ -241,7 +256,7 @@ struct AgentSessionTests: SessionTesting {
 
       let other = AppModel(settings: AppSettings(), context: context)
       other.shellSession(for: host).tmuxSocket = tmux.socket
-      other.open(record)
+      other.openAgentSession(record)
       let same = try #require(other.agentSession(for: record))
       try await wait(for: "the conversation") { same.isAttached && same.state.phase == .ready }
       #expect(words(of: same) == ["> Hello", "You said: Hello"])
@@ -275,7 +290,7 @@ struct AgentSessionTests: SessionTesting {
       #expect(agent.record?.holderID != first)
       #expect(agent.currentSessionID == sessionID)
       #expect(words(of: agent) == ["> Hello", "You said: Hello"])
-      #expect(try await !running(first))
+      #expect(try await !isRunning(first))
     }
   }
 
@@ -304,12 +319,12 @@ struct AgentSessionTests: SessionTesting {
     try await runWithAgents {
       let agent = try await makeAgent()
       let holderID = try #require(agent.record?.holderID)
-      #expect(try await running(holderID))
+      #expect(try await isRunning(holderID))
       await agent.stop()
       #expect(agent.link == .off)
       #expect(!agent.isRunning)
       try await wait(for: "the end of the agent") { host.agents.leftovers.isEmpty }
-      #expect(try await !running(holderID))
+      #expect(try await !isRunning(holderID))
       #expect(session.usedHolderIDs.isEmpty)
     }
   }
@@ -323,10 +338,10 @@ struct AgentSessionTests: SessionTesting {
       try await lose()
       await agent.stop()
       #expect(host.agents.leftovers.map(\.holderID) == [holderID])
-      #expect(try await running(holderID))
+      #expect(try await isRunning(holderID))
       await session.connect(openTerminal: false)
       try await wait(for: "the end of the agent") { host.agents.leftovers.isEmpty }
-      #expect(try await !running(holderID))
+      #expect(try await !isRunning(holderID))
     }
   }
 
@@ -335,10 +350,10 @@ struct AgentSessionTests: SessionTesting {
     try await runWithAgents {
       _ = try await makeDraft()
       let holderID = try #require(host.agents.leftovers.first?.holderID)
-      #expect(try await running(holderID))
+      #expect(try await isRunning(holderID))
       model.dropAgentDraft()
       try await wait(for: "the end of the agent") { host.agents.leftovers.isEmpty }
-      #expect(try await !running(holderID))
+      #expect(try await !isRunning(holderID))
       #expect(try context.fetch(FetchDescriptor<AgentSessionRecord>()).isEmpty)
     }
   }

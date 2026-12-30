@@ -17,8 +17,8 @@
 //!
 //! The unsafe code of this crate is here and in the `object` module, apart from the tests. It has
 //! no safe equivalent: C has no lifetimes or ownership, so Rust has to take the caller's word for
-//! every pointer. Everything behind it (`ssh`, `keys`, `tmux`, `agents`, `transport`, `task`) is safe
-//! Rust.
+//! every pointer. Everything behind it (`ssh`, `keys`, `remote`, `tmux`, `agents`, `transport`,
+//! `task`) is safe Rust.
 //!
 //! # Examples
 //! Making a key and reading its size. From C it is the same without `unsafe`.
@@ -1857,8 +1857,8 @@ where
 /// # Arguments
 /// - `connection`: the connection to look on.
 /// - `names`: the names of the programs as UTF-8, one per line. They are copied.
-/// - `out`: gets those that are there as JSON, a list of objects with a `name` and a `path`, to free
-///   with `tern_buffer_free`. Set only on success. NULL if nobody wants it.
+/// - `out`: gets those that are there as JSON, a list of objects with a `name` and a `path`, to
+///   free with `tern_buffer_free`. Set only on success. NULL if nobody wants it.
 /// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
 ///   nobody wants it.
 ///
@@ -1888,13 +1888,16 @@ pub unsafe extern "C" fn tern_agents_find(
     // SAFETY: the caller passes a live connection, and `names` is valid during this call.
     let finding = unsafe {
         let names = names.to_text();
-        (*connection)
-            .agents
-            .find(&names.lines().collect::<Vec<_>>())
+        let names: Vec<_> = names.lines().collect();
+        (*connection).agents.find(&names)
     };
     // SAFETY: both stay valid for as long as the task exists.
     let (out, error) = unsafe { (Out::new(out), Out::new(error)) };
-    task(async move { finding.await.map(|p| json(&p)) }, out, error)
+    task(
+        async move { finding.await.map(|programs| json(&programs)) },
+        out,
+        error,
+    )
 }
 
 /// Looks into a folder on the server.
@@ -1935,15 +1938,19 @@ pub unsafe extern "C" fn tern_agents_folder(
     let looking = unsafe { (*connection).agents.folder(&path.to_text()) };
     // SAFETY: both stay valid for as long as the task exists.
     let (out, error) = unsafe { (Out::new(out), Out::new(error)) };
-    task(async move { looking.await.map(|f| json(&f)) }, out, error)
+    task(
+        async move { looking.await.map(|folder| json(&folder)) },
+        out,
+        error,
+    )
 }
 
 /// Lists the agents on the server that Tern started, on this phone or another.
 ///
 /// # Arguments
 /// - `connection`: the connection to ask on.
-/// - `out`: gets them as JSON, a list of objects with an `id`, `isRunning`, a `name` and a `folder`,
-///   to free with `tern_buffer_free`. Set only on success. NULL if nobody wants it.
+/// - `out`: gets them as JSON, a list of objects with an `id`, `isRunning`, a `name` and a
+///   `folder`, to free with `tern_buffer_free`. Set only on success. NULL if nobody wants it.
 /// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
 ///   nobody wants it.
 ///
@@ -1972,7 +1979,11 @@ pub unsafe extern "C" fn tern_agents_list(
     let listing = unsafe { &*connection }.agents.list();
     // SAFETY: both stay valid for as long as the task exists.
     let (out, error) = unsafe { (Out::new(out), Out::new(error)) };
-    task(async move { listing.await.map(|a| json(&a)) }, out, error)
+    task(
+        async move { listing.await.map(|agents| json(&agents)) },
+        out,
+        error,
+    )
 }
 
 /// What it takes to start an agent. All of it is UTF-8, and borrowed during the call.
@@ -2045,7 +2056,10 @@ pub unsafe extern "C" fn tern_agents_start(
     };
     // SAFETY: both stay valid for as long as the task exists.
     let (out, error) = unsafe { (Out::new(out), Out::new(error)) };
-    let folder = async move { starting.await.map(|f| TernBuffer::new(f.into_bytes())) };
+    let folder = async move {
+        let folder = starting.await?;
+        Ok(TernBuffer::new(folder.into_bytes()))
+    };
     task(folder, out, error)
 }
 
@@ -2082,7 +2096,8 @@ pub unsafe extern "C" fn tern_agents_stop(
 ) -> NonNull<TernTask> {
     // SAFETY: the caller passes a live connection, and `ids` is valid during this call.
     let stopping = unsafe {
-        let ids: Vec<_> = ids.to_text().lines().map(str::to_owned).collect();
+        let ids = ids.to_text();
+        let ids: Vec<_> = ids.lines().collect();
         (*connection).agents.stop(&ids)
     };
     // SAFETY: there is no result to write, and `error` stays valid for as long as the task exists.

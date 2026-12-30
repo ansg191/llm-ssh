@@ -42,15 +42,17 @@ pub enum End {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 enum Stage {
     /// Before the first line that is from the script.
+    #[default]
     Greeting,
     Sent,
     Output,
     Ended(End),
 }
 
+#[derive(Debug)]
 struct Sent {
     /// How long the output was at the time.
     size: u64,
@@ -59,6 +61,7 @@ struct Sent {
 }
 
 /// The position in an agent's output, over any number of connections.
+#[derive(Debug, Default)]
 pub struct Log {
     /// Where the next line of the output starts.
     offset: u64,
@@ -76,30 +79,19 @@ pub struct Log {
 }
 
 impl Log {
-    pub fn new() -> Self {
-        Self {
-            offset: 0,
-            last_start: 0,
-            stage: Stage::Greeting,
-            buffer: Vec::new(),
-            searched: 0,
-            sent: VecDeque::new(),
-            goal: None,
-            quiet_for: None,
-        }
-    }
-
     /// Gets ready for a new connection, and returns the offset to attach at.
+    #[must_use]
     pub fn attach(&mut self) -> u64 {
         *self = Self {
             offset: self.offset,
             last_start: self.offset,
-            ..Self::new()
+            ..Self::default()
         };
         self.offset
     }
 
     /// Takes what came over the connection.
+    #[must_use]
     pub fn receive(&mut self, bytes: &[u8]) -> Vec<Piece> {
         self.buffer.extend_from_slice(bytes);
         let mut pieces = Vec::new();
@@ -118,7 +110,7 @@ impl Log {
             let size = end + 1 - start;
             start = end + 1;
             self.searched = 0;
-            self.take_line(line, size as u64, &mut pieces);
+            self.receive_line(line, size as u64, &mut pieces);
         }
         self.buffer.drain(..start);
 
@@ -133,7 +125,7 @@ impl Log {
         pieces
     }
 
-    fn take_line(&mut self, line: String, size: u64, pieces: &mut Vec<Piece>) {
+    fn receive_line(&mut self, line: String, size: u64, pieces: &mut Vec<Piece>) {
         let marked = command::marked(&line);
         if marked == Some("gone") {
             self.stage = Stage::Ended(End::Gone);
@@ -168,13 +160,13 @@ impl Log {
     /// Reads how the agent ended, and goes back to where the output has to go on, if at all.
     fn exit(&mut self, numbers: &str, pieces: &mut Vec<Piece>) {
         let mut numbers = numbers.split(' ');
-        let status = numbers.next().and_then(|status| status.parse().ok());
-        let size = numbers.next().and_then(|size| size.parse().ok());
+        let status: Option<i32> = numbers.next().and_then(|status| status.parse().ok());
+        let size: Option<u64> = numbers.next().and_then(|size| size.parse().ok());
         // The line break before this line is from the script. Without it, the last line may be only
         // the start of one.
         let read = self.offset.saturating_sub(1);
         self.offset = self.last_start;
-        let is_complete = size.is_none_or(|size: u64| read >= size);
+        let is_complete = size.is_none_or(|size| read >= size);
         if is_complete {
             self.give_sent(u64::MAX, pieces);
             // All of it may have come at once.
@@ -202,6 +194,7 @@ impl Log {
 
     /// Why nothing more comes, once the connection to the script is closed. `None` if the script
     /// didn't say.
+    #[must_use]
     pub fn end(&self) -> Option<End> {
         let Stage::Ended(end) = &self.stage else {
             return None;
@@ -263,14 +256,18 @@ mod tests {
         ];
         // In two parts, split anywhere, also in the middle of a character.
         for split in 0..=TRANSCRIPT.len() {
-            let mut log = Log::new();
+            let mut log = Log::default();
             assert_eq!(log.attach(), 0);
             let (first, second) = TRANSCRIPT.as_bytes().split_at(split);
             let mut pieces = log.receive(first);
             pieces.extend(log.receive(second));
             let is_caught_up = |piece: &Piece| matches!(piece, Piece::CaughtUp { .. });
             // When the end was in sight depends on the split.
-            assert_eq!(pieces.iter().filter(|piece| is_caught_up(piece)).count(), 1);
+            assert_eq!(
+                pieces.iter().filter(|piece| is_caught_up(piece)).count(),
+                1,
+                "split at {split}"
+            );
             let lines = |pieces: &[Piece]| -> Vec<_> {
                 let lines = pieces
                     .iter()
@@ -285,9 +282,9 @@ mod tests {
 
     #[test]
     fn goes_on_after_the_last_whole_line() {
-        let mut log = Log::new();
-        log.attach();
-        log.receive(b"__TERN_AGENT__ sent\n__TERN_AGENT__ out 0\none\ntw");
+        let mut log = Log::default();
+        let _ = log.attach();
+        let _ = log.receive(b"__TERN_AGENT__ sent\n__TERN_AGENT__ out 0\none\ntw");
         assert_eq!(log.end(), None, "the connection was lost");
         assert_eq!(log.attach(), 4);
         let pieces = log.receive(b"__TERN_AGENT__ sent\n0 k m\n__TERN_AGENT__ out 8\ntwo\n");
@@ -302,28 +299,30 @@ mod tests {
             is_complete,
             complaint: complaint.to_owned(),
         };
-        let mut log = Log::new();
-        log.attach();
-        log.receive(b"__TERN_AGENT__ sent\n__TERN_AGENT__ out 0\none\ntw");
-        log.receive(b"\n__TERN_AGENT__ exit 3 6\nfirst\nno luck\n\n");
-        assert_eq!(log.end(), Some(exited(true, "no luck")));
+        let mut log = Log::default();
+        let _ = log.attach();
+        let _ = log.receive(b"__TERN_AGENT__ sent\n__TERN_AGENT__ out 0\none\ntw");
+        let _ = log.receive(b"\n__TERN_AGENT__ exit 3 6\nfirst\nno luck\n\n");
+        assert_eq!(log.end(), Some(exited(/* is_complete */ true, "no luck")));
 
         // The script had to stop before it had passed on everything.
-        let mut log = Log::new();
-        log.attach();
-        log.receive(b"__TERN_AGENT__ sent\n__TERN_AGENT__ out 0\none\ntw");
-        log.receive(b"\n__TERN_AGENT__ exit 3 8\n");
-        assert_eq!(log.end(), Some(exited(false, "")));
+        let mut log = Log::default();
+        let _ = log.attach();
+        let _ = log.receive(b"__TERN_AGENT__ sent\n__TERN_AGENT__ out 0\none\ntw");
+        let _ = log.receive(b"\n__TERN_AGENT__ exit 3 8\n");
+        assert_eq!(log.end(), Some(exited(/* is_complete */ false, "")));
         assert_eq!(
             log.attach(),
             4,
             "where the line starts that wasn't complete"
         );
-        log.receive(b"__TERN_AGENT__ sent\n__TERN_AGENT__ out 8\ntwo\n\n__TERN_AGENT__ exit 3 8\n");
-        assert_eq!(log.end(), Some(exited(true, "")));
+        let _ = log.receive(
+            b"__TERN_AGENT__ sent\n__TERN_AGENT__ out 8\ntwo\n\n__TERN_AGENT__ exit 3 8\n",
+        );
+        assert_eq!(log.end(), Some(exited(/* is_complete */ true, "")));
 
-        let mut log = Log::new();
-        log.attach();
+        let mut log = Log::default();
+        let _ = log.attach();
         assert_eq!(log.receive(b"motd\n__TERN_AGENT__ gone\n"), []);
         assert_eq!(log.end(), Some(End::Gone));
     }

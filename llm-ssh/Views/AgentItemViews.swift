@@ -4,8 +4,9 @@ import SwiftUI
 /// A part of a conversation as it's shown: an item, or what the agent did in a row.
 enum AgentSegment: Identifiable, Equatable {
   case item(AgentItem)
+  /// What the agent did in a row, which is at least one step.
   case tools([Step])
-  /// Changes to files that are done.
+  /// Changes to files that are done, with the ID of their item.
   case changes(id: Int, AgentTool)
 
   /// Something that the agent did, with its item ID.
@@ -23,6 +24,9 @@ enum AgentSegment: Identifiable, Equatable {
   }
 
   /// Puts a conversation together for the screen.
+  ///
+  /// - Parameter items: The items of the conversation, in order.
+  /// - Returns: The segments, with what the agent did in a row in one.
   static func all(of items: [AgentItem]) -> [AgentSegment] {
     var segments: [AgentSegment] = []
     for item in items {
@@ -378,7 +382,7 @@ private struct AgentToolDetails: View {
 }
 
 /// A change to a file, line by line.
-struct AgentDiffView: View {
+private struct AgentDiffView: View {
   let diff: AgentDiff
 
   var body: some View {
@@ -482,9 +486,7 @@ struct AgentPermissionCard: View {
     self.onAnswer = onAnswer
     // If nothing else says what this is about, that does.
     let tool = permission.tool
-    _showInput = State(
-      initialValue: tool.command == nil && tool.path == nil && tool.diffs.isEmpty
-    )
+    _showInput = State(initialValue: tool.command == nil && tool.path == nil && tool.diffs.isEmpty)
   }
 
   private var tool: AgentTool { permission.tool }
@@ -516,13 +518,15 @@ struct AgentPermissionCard: View {
     return fields != nil && fields == tool.command.map { ["command": $0] } ? nil : input
   }
 
-  /// The two answers with buttons of their own.
+  /// The answer that says no this once, which has a button of its own.
   private var reject: AgentPermission.Option? {
     permission.options.first { $0.kind == .rejectOnce }
   }
 
+  /// The answer that says yes this once, which has a button of its own.
   private var allow: AgentPermission.Option? { permission.options.first { $0.kind == .allowOnce } }
 
+  /// The answers that are listed below those two.
   private var others: [AgentPermission.Option] {
     permission.options.filter { $0.id != reject?.id && $0.id != allow?.id }
   }

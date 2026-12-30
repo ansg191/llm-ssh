@@ -55,6 +55,7 @@ pub struct Item {
     pub content: Content,
 }
 
+/// What an item shows.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Content {
@@ -74,6 +75,7 @@ pub enum Content {
     Failed { message: String },
 }
 
+/// A step of the agent's plan.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PlanEntry {
     pub text: String,
@@ -93,6 +95,7 @@ pub enum Status {
     Stopped,
 }
 
+/// Why the agent stopped before it was done.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum StopReason {
@@ -105,6 +108,7 @@ pub enum StopReason {
     Other,
 }
 
+/// What a tool does, which decides how the app shows it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ToolKind {
@@ -154,6 +158,7 @@ pub struct Permission {
     pub options: Vec<PermissionOption>,
 }
 
+/// An answer that the user can give.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PermissionOption {
     pub id: String,
@@ -161,6 +166,7 @@ pub struct PermissionOption {
     pub kind: PermissionKind,
 }
 
+/// What an answer allows, and for how long.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PermissionKind {
@@ -197,6 +203,7 @@ pub enum Category {
     Other,
 }
 
+/// A value that an option can have.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Choice {
     pub value: String,
@@ -226,6 +233,7 @@ pub struct Session {
     pub updated_at: Option<String>,
 }
 
+/// Where the conversation stands, and what the agent can do.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct State {
@@ -246,6 +254,7 @@ pub struct State {
     pub sign_in: Vec<SignIn>,
 }
 
+/// What the agent is doing, or waits for.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Phase {
@@ -263,6 +272,7 @@ pub enum Phase {
     NeedsYou,
 }
 
+/// Why there is no session, or why it can't go on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Problem {
     pub kind: ProblemKind,
@@ -270,6 +280,7 @@ pub struct Problem {
     pub message: String,
 }
 
+/// What the user can do about a problem.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ProblemKind {

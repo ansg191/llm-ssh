@@ -5,11 +5,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::error::{Error, Result, TernErrorCode};
-use crate::remote::{Answer, run};
+use crate::remote::{self, Answer};
 use crate::ssh::Connection;
 
 use super::agent::Agent;
-use super::command::{self, Folder, Held, Program, Start};
+use super::command::{self, Folder, Held, Program, Start, StartFailure};
 
 /// How long the server may take for something. The search starts the user's shell, which can be
 /// slow.
@@ -43,7 +43,7 @@ impl Agents {
         let command = command::folders(path);
         let connection = self.connection.clone();
         async move {
-            let answer = run(&connection, command, ANSWER_TIME).await?;
+            let answer = remote::run(&connection, command, ANSWER_TIME).await?;
             command::folder(&answer.output).ok_or_else(|| {
                 let is_missing = answer.exit_status == Some(1);
                 if is_missing {
@@ -69,11 +69,13 @@ impl Agents {
             if !is_valid {
                 return Err(TernErrorCode::Internal.into());
             }
-            let answer = run(&connection, command, ANSWER_TIME).await?;
-            command::started(&answer.output).map_err(|reason| match reason {
-                None => TernErrorCode::FolderMissing.into(),
-                Some(reason) if reason.is_empty() => failure(&answer),
-                Some(reason) => Error::new(TernErrorCode::AgentFailed, reason),
+            let answer = remote::run(&connection, command, ANSWER_TIME).await?;
+            command::started(&answer.output).map_err(|error| match error {
+                StartFailure::FolderMissing => TernErrorCode::FolderMissing.into(),
+                StartFailure::Explained { reason } => {
+                    Error::new(TernErrorCode::AgentFailed, reason)
+                }
+                StartFailure::Unexplained => failure(&answer),
             })
         }
     }
@@ -97,9 +99,9 @@ impl Agents {
     }
 
     /// Ends agents, and deletes what the server kept of them. The agents' own sessions stay.
-    pub fn stop(&self, ids: &[String]) -> impl Future<Output = Result<()>> + Send + use<> {
-        let ids: Vec<_> = ids.iter().filter(|id| command::is_valid_id(id)).collect();
-        let ids: Vec<_> = ids.into_iter().cloned().collect();
+    pub fn stop(&self, ids: &[&str]) -> impl Future<Output = Result<()>> + Send + use<> {
+        let ids = ids.iter().copied();
+        let ids: Vec<_> = ids.filter(|id| command::is_valid_id(id)).collect();
         let has_stopped = |output: &str| command::have_stopped(output).then_some(());
         self.ask(command::stop(&ids), STOP_TIME, has_stopped)
     }
@@ -116,7 +118,7 @@ impl Agents {
     {
         let connection = self.connection.clone();
         async move {
-            let answer = run(&connection, command, limit).await?;
+            let answer = remote::run(&connection, command, limit).await?;
             read(&answer.output).ok_or_else(|| failure(&answer))
         }
     }

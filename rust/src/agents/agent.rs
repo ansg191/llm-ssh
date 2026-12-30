@@ -4,7 +4,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
-use aws_lc_rs::rand::{SecureRandom, SystemRandom};
+use aws_lc_rs::rand::SystemRandom;
 use bytes::Bytes;
 use tokio::sync::Notify;
 use tokio::time;
@@ -168,6 +168,7 @@ impl Agent {
     }
 
     /// Does what the user wants. False if that isn't possible right now.
+    #[must_use]
     pub fn act(&self, action: Action) -> bool {
         let is_possible = self.converse(|conversation| conversation.act(action));
         self.has_acted.notify_one();
@@ -205,6 +206,8 @@ async fn give_signs(agent: Weak<Agent>) {
 
 /// Something that no other Tern starts the IDs of its messages with.
 fn random_prefix() -> Result<String> {
+    use aws_lc_rs::rand::SecureRandom as _;
+
     let mut bytes = [0; 8];
     SystemRandom::new()
         .fill(&mut bytes)

@@ -13,8 +13,7 @@
 
 use serde::Serialize;
 
-use crate::error;
-use crate::remote::script;
+use crate::{error, remote};
 
 /// Starts a line that is from a script, not from an agent or from the user's startup files.
 pub const MARKER: &str = "__TERN_AGENT__";
@@ -290,19 +289,19 @@ exit $status
 
 /// The time between two signs of life. The server gives up after a few that didn't come.
 pub(super) const SECONDS_BETWEEN_SIGNS: u64 = 25;
-/// How long the server waits for one.
+/// How many seconds the server waits for one.
 const PATIENCE: u64 = 90;
 
 /// The command line that looks for programs with these names.
 #[must_use]
 pub fn find(names: &[&str]) -> String {
-    script(FIND, names) + " </dev/null"
+    remote::script(FIND, names) + " </dev/null"
 }
 
 /// The command line that lists what is in a folder.
 #[must_use]
 pub fn folders(path: &str) -> String {
-    script(FOLDERS, &[path]) + " </dev/null"
+    remote::script(FOLDERS, &[path]) + " </dev/null"
 }
 
 /// What it takes to start an agent.
@@ -358,7 +357,7 @@ impl Start {
             None => ("", ""),
         };
         let command = launch_command(&self.command);
-        script(
+        remote::script(
             &format!("{}{START}", COMMON.trim_end()),
             &[
                 path,
@@ -380,7 +379,7 @@ pub fn attach(id: &str, offset: u64) -> String {
 }
 
 fn attach_for(id: &str, offset: u64, patience: u64) -> String {
-    script(
+    remote::script(
         &format!("{}{ATTACH}", COMMON.trim_end()),
         &[
             id,
@@ -394,14 +393,13 @@ fn attach_for(id: &str, offset: u64, patience: u64) -> String {
 /// The command line that lists the agents.
 #[must_use]
 pub fn list() -> String {
-    script(&format!("{}{LIST}", COMMON.trim_end()), &[]) + " </dev/null"
+    remote::script(&format!("{}{LIST}", COMMON.trim_end()), &[]) + " </dev/null"
 }
 
 /// The command line that ends agents and deletes what they left.
 #[must_use]
-pub fn stop(ids: &[String]) -> String {
-    let ids: Vec<_> = ids.iter().map(String::as_str).collect();
-    script(&format!("{}{STOP}", COMMON.trim_end()), &ids) + " </dev/null"
+pub fn stop(ids: &[&str]) -> String {
+    remote::script(&format!("{}{STOP}", COMMON.trim_end()), ids) + " </dev/null"
 }
 
 /// What follows the marker in a line from a script.
@@ -453,21 +451,36 @@ pub fn folder(output: &str) -> Option<Folder> {
     })
 }
 
-/// How a start went: the full path of the folder, or why it failed.
-///
-/// The reason is empty if there is none, and `None` stands for a folder that isn't there.
-pub fn started(output: &str) -> Result<String, Option<String>> {
+/// Why an agent didn't start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use]
+pub enum StartFailure {
+    /// There is no such folder, or the user may not enter it.
+    FolderMissing,
+    /// The server says why.
+    Explained { reason: String },
+    /// The server doesn't say why, or the script didn't get to its end.
+    Unexplained,
+}
+
+/// Reads how a start went, and returns the full path of the folder.
+pub fn started(output: &str) -> Result<String, StartFailure> {
     let mut reason = String::new();
-    for line in output.lines().filter_map(marked) {
+    let lines = output.lines().filter_map(marked);
+    for line in lines {
         if let Some(folder) = line.strip_prefix("started ") {
             return Ok(folder.to_owned());
         } else if line == "no-folder" {
-            return Err(None);
+            return Err(StartFailure::FolderMissing);
         } else if let Some(failure) = line.strip_prefix("failed ") {
             reason = error::printable(failure);
         }
     }
-    Err(Some(reason))
+    Err(if reason.is_empty() {
+        StartFailure::Unexplained
+    } else {
+        StartFailure::Explained { reason }
+    })
 }
 
 /// An agent that Tern started on the server.
@@ -510,14 +523,13 @@ pub fn have_stopped(output: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{Read as _, Write as _};
     use std::path::{Path, PathBuf};
     use std::process::{Child, ChildStdin, Command, Stdio};
+    use std::sync::mpsc::{self, Receiver};
     use std::time::{Duration, Instant};
     use std::{env, fs, process, thread};
 
     use super::*;
-    use crate::remote::tests::{assert_portable, assert_readable};
 
     /// Answers every line, and says so when its input ends.
     const ECHO: &str =
@@ -578,6 +590,8 @@ mod tests {
         }
 
         fn attach(&self, offset: u64, patience: u64) -> Attached {
+            use std::io::Read as _;
+
             let mut child = self
                 .shell(&attach_for("one", offset, patience))
                 .stdin(Stdio::piped())
@@ -585,7 +599,7 @@ mod tests {
                 .spawn()
                 .unwrap();
             let mut output = child.stdout.take().unwrap();
-            let (sender, received) = std::sync::mpsc::channel();
+            let (sender, received) = mpsc::channel();
             thread::spawn(move || {
                 let mut buffer = [0; 4096];
                 while let Ok(count @ 1..) = output.read(&mut buffer) {
@@ -606,7 +620,7 @@ mod tests {
     impl Drop for Home {
         fn drop(&mut self) {
             // A test that fails would leave its agent running.
-            self.run(&stop(&["one".to_owned()]));
+            self.run(&stop(&["one"]));
             fs::remove_dir_all(&self.0).unwrap();
         }
     }
@@ -614,12 +628,14 @@ mod tests {
     struct Attached {
         child: Child,
         input: Option<ChildStdin>,
-        received: std::sync::mpsc::Receiver<Vec<u8>>,
+        received: Receiver<Vec<u8>>,
         output: String,
     }
 
     impl Attached {
         fn send(&mut self, text: &str) {
+            use std::io::Write as _;
+
             let input = self.input.as_mut().unwrap();
             input.write_all(text.as_bytes()).unwrap();
         }
@@ -668,14 +684,16 @@ mod tests {
     #[test]
     fn scripts_have_nothing_that_fish_reads_differently() {
         let scripts = scripts();
-        assert_portable(&scripts.iter().map(String::as_str).collect::<Vec<_>>());
+        let scripts: Vec<_> = scripts.iter().map(String::as_str).collect();
+        remote::tests::assert_portable(&scripts);
     }
 
     #[test]
     #[cfg_attr(miri, ignore = "runs a shell")]
     fn every_shell_can_read_the_scripts() {
         let scripts = scripts();
-        assert_readable(&scripts.iter().map(String::as_str).collect::<Vec<_>>());
+        let scripts: Vec<_> = scripts.iter().map(String::as_str).collect();
+        remote::tests::assert_readable(&scripts);
     }
 
     #[test]
@@ -747,8 +765,12 @@ mod tests {
             };
             started(&home.run(&start.command_line()))
         };
-        assert_eq!(start("~/nowhere", "tmux"), Err(None));
-        let reason = start("~", "/nowhere/tmux").unwrap_err().unwrap();
+        let missing = start("~/nowhere", "tmux");
+        assert_eq!(missing, Err(StartFailure::FolderMissing));
+        let failure = start("~", "/nowhere/tmux");
+        let Err(StartFailure::Explained { reason }) = failure else {
+            panic!("{failure:?}");
+        };
         assert!(reason.contains("/nowhere/tmux"), "{reason}");
         assert!(!home.directory().exists(), "a failure leaves nothing");
     }
@@ -775,7 +797,8 @@ mod tests {
         let size = format!("got {message}\ngot two\n").len();
         let start = format!("__TERN_AGENT__ out {size} ");
         let seconds = lines[4].strip_prefix(&start).unwrap();
-        assert!(seconds.parse::<u32>().unwrap() < 20, "{seconds}");
+        let quiet_for: u32 = seconds.parse().unwrap();
+        assert!(quiet_for < 20, "{output}");
         assert_eq!(lines[5..], [message, "got two"], "from the offset on");
         second.send("k2 two\nk3 three\n");
         let output = second.wait_for("got three\n");
@@ -791,7 +814,8 @@ mod tests {
         };
         assert_eq!(agents, [expected]);
 
-        assert!(have_stopped(&home.run(&stop(&["one".to_owned()]))));
+        let output = home.run(&stop(&["one"]));
+        assert!(have_stopped(&output), "{output}");
         assert!(holder.wait().unwrap().success());
         assert!(!home.directory().exists());
         assert_eq!(held(&home.run(&list())), Some(vec![]));
@@ -826,7 +850,7 @@ mod tests {
         for connection in connections {
             connection.let_go();
         }
-        home.run(&stop(&["one".to_owned()]));
+        home.run(&stop(&["one"]));
         holder.wait().unwrap();
     }
 
@@ -843,7 +867,7 @@ mod tests {
             "{output}"
         );
         assert!(holder.try_wait().unwrap().is_none(), "the agent goes on");
-        home.run(&stop(&["one".to_owned()]));
+        home.run(&stop(&["one"]));
         holder.wait().unwrap();
     }
 
@@ -867,8 +891,9 @@ mod tests {
             output.ends_with("bye\n\n__TERN_AGENT__ exit 0 12\n"),
             "{output}"
         );
-        home.run(&stop(&["one".to_owned()]));
-        assert!(home.attach(0, 60).end().ends_with("__TERN_AGENT__ gone\n"));
+        home.run(&stop(&["one"]));
+        let output = home.attach(0, 60).end();
+        assert!(output.ends_with("__TERN_AGENT__ gone\n"), "{output}");
     }
 
     #[test]
@@ -883,7 +908,8 @@ mod tests {
         connection.wait_for("__TERN_AGENT__ out 0 ");
         wait_until(|| home.directory().join("pid").exists());
         fs::remove_dir_all(home.directory()).unwrap();
-        assert!(connection.end().ends_with("__TERN_AGENT__ gone\n"));
+        let output = connection.end();
+        assert!(output.ends_with("__TERN_AGENT__ gone\n"), "{output}");
         assert!(witness.exists());
     }
 
@@ -897,7 +923,8 @@ mod tests {
             output.ends_with("half\nline\n__TERN_AGENT__ exit 3 9\nno luck\n"),
             "{output}"
         );
-        assert!(!held(&home.run(&list())).unwrap()[0].is_running);
+        let agents = held(&home.run(&list())).unwrap();
+        assert!(!agents[0].is_running, "{agents:?}");
     }
 
     /// Some don't listen when their input ends.
@@ -906,7 +933,8 @@ mod tests {
     fn a_stubborn_agent_ends_as_well() {
         let home = Home::new("stubborn");
         let mut holder = home.start_in_background("sleep 60");
-        assert!(have_stopped(&home.run(&stop(&["one".to_owned()]))));
+        let output = home.run(&stop(&["one"]));
+        assert!(have_stopped(&output), "{output}");
         holder.wait().unwrap();
         assert!(!Path::new(&home.directory()).exists());
     }
@@ -917,10 +945,13 @@ mod tests {
             started("motd\n__TERN_AGENT__ started /a b\n"),
             Ok("/a b".to_owned())
         );
-        assert_eq!(started("motd\n"), Err(Some(String::new())));
+        assert_eq!(started("motd\n"), Err(StartFailure::Unexplained));
+        let expected = StartFailure::Explained {
+            reason: "no  server".to_owned(),
+        };
         assert_eq!(
             started("__TERN_AGENT__ failed no\u{1b} server\n"),
-            Err(Some("no  server".to_owned()))
+            Err(expected)
         );
     }
 }

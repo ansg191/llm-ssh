@@ -5,8 +5,12 @@ import SwiftData
 /// Every SwiftData model the app stores.
 enum AppSchema {
   static let models: [any PersistentModel.Type] = [
-    HostRecord.self, HostGroupRecord.self, IdentityRecord.self, KnownHostRecord.self,
-    TaskRecord.self, AgentSessionRecord.self,
+    HostRecord.self,
+    HostGroupRecord.self,
+    IdentityRecord.self,
+    KnownHostRecord.self,
+    TaskRecord.self,
+    AgentSessionRecord.self,
   ]
 }
 
