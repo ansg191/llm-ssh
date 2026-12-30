@@ -55,14 +55,17 @@ echo TERN_TMUX_DONE=1
 ///
 /// Up to tmux 3.6 the server crashes, and takes all sessions with it, if a session starts or ends,
 /// or a client goes away, just when a client in control mode connects. So an old client has to be
-/// gone before the new one starts, and clients start and sessions end one after the other.
+/// gone before the new one starts, and clients start and sessions end one after the other. If it
+/// doesn't go, the start fails, and the session stays as it is.
 ///
 /// Only the clients in the first list are old. One that comes later may belong to a start that has
-/// overtaken this one.
+/// overtaken this one. Without a list, for example because the user has too many processes, nobody
+/// knows, and the start fails as well.
 ///
 /// A busy server may cut an answer short, so an ID at the end of a line shows that it's complete.
-/// It may also cut short the name of the new session, and then makes one without a name. That one
-/// is of no use to anybody, so the next start of a new session ends it.
+/// Only tmux 3.7 and later do that, so it's safe to attach if no list was complete. They may also
+/// cut short the name of the new session, and then make one without a name. That one is of no use
+/// to anybody, so the next start of a new session ends it.
 ///
 /// The style is what tmux answers programs that ask for the terminal's colors. It isn't drawn.
 /// Without the limit on messages, tmux would keep a log of everything that was typed, passwords
@@ -72,16 +75,17 @@ echo TERN_TMUX_DONE=1
 /// windows crashes tmux 3.3 to 3.5. With a fixed size, attaching doesn't shrink it.
 const START: &str = r##"
 unset TMUX TMUX_PANE
-start=created
+start=created left=
 if "$1" -L "$2" has-session -t "=$3" 2>/dev/null; then
   start=attached
   n=0 old=none
   while [ $n -lt 40 ]; do
-    now=" $("$1" -L "$2" list-clients -t "=$3" \
-      -F "#{client_control_mode}:#{client_pid}" 2>/dev/null | sed "s/^\$/cut:/" | tr "\n" " ")"
+    now=" $({ "$1" -L "$2" list-clients -t "=$3" \
+      -F "#{client_control_mode}:#{client_pid}" 2>/dev/null && echo all; } |
+      sed "s/^\$/cut:/" | tr "\n" " ")"
     case $now in
     *": "*) ;;
-    *)
+    *" all ")
       if [ "$old" = none ]; then
         old=
         for c in $now; do
@@ -93,6 +97,9 @@ if "$1" -L "$2" has-session -t "=$3" 2>/dev/null; then
         case $now in *" $c "*) left=1 ;; esac
       done
       [ -n "$left" ] || break ;;
+    *)
+      left=1
+      if ! "$1" -L "$2" has-session -t "=$3" 2>/dev/null; then left=; break; fi ;;
     esac
     n=$((n+1))
     sleep 0.05 2>/dev/null || sleep 1
@@ -103,6 +110,8 @@ else
     "$1" -L "$2" kill-session -t "${s#:}" 2>/dev/null
   done
 fi
+echo; echo "__TERN_TMUX__ $start"
+if [ -n "$left" ]; then echo "an old client may still be attached"; exit 1; fi
 (
   me=$(exec sh -c "echo \$PPID")
   last=none
@@ -124,7 +133,6 @@ fi
     last=$now
   done
 ) </dev/null >/dev/null 2>&1 &
-echo; echo "__TERN_TMUX__ $start"
 if [ $start = attached ]; then
   exec "$1" -L "$2" -N -u -C attach-session -t "=$3"
 fi
@@ -155,6 +163,7 @@ esac
 /// Prints the names of all sessions.
 ///
 /// Fails if tmux doesn't say, but not if there's nothing to say because its server isn't running.
+/// A server that is there but out of reach, for example for lack of permission, is a failure.
 /// A session that is missing here counts as gone, so if a busy server cuts a line short, it's asked
 /// again. The last line keeps the shell from dropping empty ones before it. What comes on the
 /// standard error isn't part of the list: some systems print a warning for every program. So only a
@@ -172,7 +181,7 @@ while [ $n -lt 5 ]; do
     fi
   else
     a=$("$1" -L "$2" list-sessions 2>&1) || case $a in
-    *"no server running"*|*"error connecting"*) exit 0 ;;
+    *"no server running"*|*"error connecting"*"No such file"*) exit 0 ;;
     *) exit 1 ;;
     esac
   fi
@@ -183,17 +192,23 @@ exit 1
 
 /// Ends the sessions from `$3` on, and prints the names of those that were there.
 ///
-/// Fails if tmux itself can't run.
+/// Fails if one of them may still be there, after it has tried them all.
 const END: &str = r##"
 echo
 unset TMUX
-t=$1 l=$2
-"$t" -V >/dev/null 2>&1 || exit 1
+t=$1 l=$2 status=0
 shift 2
 for s; do
-  "$t" -L "$l" kill-session -t "=$s" 2>/dev/null && echo "$s"
+  if e=$("$t" -L "$l" kill-session -t "=$s" 2>&1); then
+    echo "$s"
+  else
+    case $e in
+    *"find session: $s"*|*"no server running"*|*"error connecting"*"No such file"*) ;;
+    *) status=1 ;;
+    esac
+  fi
 done
-exit 0
+exit $status
 "##;
 
 /// Finds out which program has the terminal of the session `$3`.
@@ -357,6 +372,7 @@ mod tests {
     use std::fs::{self, Permissions};
     use std::os::unix::fs::PermissionsExt as _;
     use std::process::{self, Child, Command, Output};
+    use std::thread;
     use std::time::Duration;
 
     use super::*;
@@ -397,6 +413,18 @@ mod tests {
         let output = sh.args(["-c", &command(&server)]).output().unwrap();
         fs::remove_dir_all(&directory).unwrap();
         output
+    }
+
+    fn start_command(server: &Server) -> String {
+        let server = Server {
+            check_interval: Duration::from_secs(1),
+            ..server.clone()
+        };
+        let size = Size {
+            columns: 80,
+            rows: 24,
+        };
+        server.start_command("tern-1", size)
     }
 
     #[test]
@@ -474,17 +502,7 @@ mod tests {
             terminal = terminal.id(),
             new = new.id(),
         );
-        let size = Size {
-            columns: 80,
-            rows: 24,
-        };
-        let output = run("start", &stand_in, |server| {
-            let server = Server {
-                check_interval: Duration::from_secs(1),
-                ..server.clone()
-            };
-            server.start_command("tern-1", size)
-        });
+        let output = run("start", &stand_in, start_command);
         let mut children = [old, terminal, new];
         let have_ended = children
             .each_mut()
@@ -496,6 +514,54 @@ mod tests {
         assert_eq!(have_ended, [true, false, false]);
         let text = String::from_utf8(output.stdout).unwrap();
         assert_eq!(text, format!("\n{MARKER} attached\n4 lists\n"));
+    }
+
+    /// Up to tmux 3.6, that could crash the server.
+    #[test]
+    #[cfg_attr(miri, ignore = "runs a script")]
+    fn a_start_never_joins_an_old_client() {
+        let start = |name: &str, lists: &str| {
+            let stand_in = format!(
+                "case $3 in\n\
+                has-session) [ '{name}' != gone ] || [ ${{n:-0}} = 0 ] ;;\n\
+                list-clients) {lists} ;;\n\
+                -N) echo joined ;;\n\
+                esac"
+            );
+            let output = run(&format!("start-{name}"), &stand_in, start_command);
+            let text = String::from_utf8(output.stdout).unwrap();
+            let text = text.strip_prefix(&format!("\n{MARKER} attached\n"));
+            (output.status.success(), text.unwrap().to_owned())
+        };
+        let mut old = Command::new("sleep").arg("60").spawn().unwrap();
+        let client = format!("echo 1:{}", old.id());
+        // What was complete last still counts.
+        let once = |then: &str| format!("if [ $n = 1 ]; then {client}; else {then}; fi");
+        let (cut, fails) = (once("echo"), once("exit 1"));
+        // Each of them waits as long as it can.
+        let results = thread::scope(|scope| {
+            let start = &start;
+            [
+                ("stays", &*client),
+                ("stays-cut", &cut),
+                ("stays-fails", &fails),
+                ("fails", "exit 1"),
+                ("gone", "exit 1"),
+                ("cut", "echo"),
+            ]
+            .map(|(name, lists)| scope.spawn(move || start(name, lists)))
+            .map(|start| start.join().unwrap())
+        });
+        old.wait().unwrap();
+        let failure = || (false, "an old client may still be attached\n".to_owned());
+        let joined = || (true, "joined\n".to_owned());
+        let [stays, stays_cut, stays_fails, fails, gone, cut] = results;
+        assert_eq!(
+            [stays, stays_cut, stays_fails, fails],
+            [(); 4].map(|()| failure())
+        );
+        // Without a session, tmux says so. And one that cuts its lists short doesn't crash.
+        assert_eq!([gone, cut], [joined(), joined()]);
     }
 
     #[test]
@@ -524,15 +590,55 @@ mod tests {
 
         for nothing in [
             "no server running on /tmp/tern",
-            "error connecting to /tmp/tern",
+            "error connecting to /tmp/tern (No such file or directory)",
         ] {
             let stand_in = format!("{warning}\necho '{nothing}' >&2; exit 1");
             assert_eq!(list("nothing", &stand_in), Some(vec![]), "{nothing}");
         }
         assert_eq!(list("broken", &format!("{warning}\nexit 1")), None);
+        let refusal = "echo 'error connecting to /tmp/tern (Permission denied)' >&2; exit 1";
+        assert_eq!(list("refused", refusal), None);
         // The server starts just after the first try.
         let late = format!("if [ $n = 1 ]; then echo 'no server running' >&2; exit 1; fi\n{both}");
         assert_eq!(list("late", &late), expected);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "runs a script")]
+    fn an_end_fails_if_a_session_may_still_be_there() {
+        let sessions = ["tern-1", "tern-2", "tern-3"].map(str::to_owned);
+        let end = |name: &str, failure: &str| {
+            let stand_in = format!("[ \"$5\" = '=tern-2' ] || exit 0\n{failure}\nexit 1");
+            let output = run(name, &stand_in, |server| server.end_command(&sessions));
+            let ended = names(&String::from_utf8(output.stdout).unwrap());
+            // It doesn't stop there.
+            assert_eq!(ended, ["tern-1", "tern-3"], "{failure}");
+            output.status.success()
+        };
+        for gone in [
+            "can\\'t find session: tern-2",
+            "no server running on /tmp/tern",
+            "error connecting to /tmp/tern \\(No such file or directory\\)",
+        ] {
+            assert!(end("gone", &format!("echo {gone} >&2")), "{gone}");
+        }
+        for unclear in [
+            "echo 'error connecting to /tmp/tern (Permission denied)' >&2",
+            "echo 'server exited unexpectedly' >&2",
+            "",
+        ] {
+            assert!(!end("unclear", unclear), "{unclear}");
+        }
+        // Nothing is there to run.
+        let output = run("missing", "", |server| {
+            let path = "/nowhere/tmux".to_owned();
+            let server = Server {
+                path,
+                ..server.clone()
+            };
+            server.end_command(&sessions)
+        });
+        assert!(!output.status.success());
     }
 
     #[test]
@@ -568,6 +674,7 @@ mod tests {
             ("ambiguous option:", true),
             ("duplicate session: ", true),
             ("can't find session: tern-1", true),
+            ("an old client may still be attached", false),
             ("can't find session: tern-2", false),
             ("invalid option: message-limit", false),
             ("no space for a new pane", false),
