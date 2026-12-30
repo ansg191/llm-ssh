@@ -234,6 +234,28 @@ jobs:
         timeout-minutes: 2
         run: cat build/load.txt
 
+      # Ten minutes after the simulator starts, something takes 2 GB of memory and stops everything for
+      # minutes. To be removed once we know what.
+      - name: Save the logs of the simulator and the Mac
+        if: always() && matrix.part == 'tabs'
+        timeout-minutes: 6
+        continue-on-error: true
+        run: |
+          xcrun simctl spawn "${DESTINATION#id=}" log show --last 14m --info --style compact --predicate \
+            'process CONTAINS "Poster" OR process IN {"SpringBoard", "runningboardd", "backboardd"}' |
+            gzip > build/simulator-log.gz &
+          sudo log show --last 14m --info --style compact --predicate \
+            'process IN {"loginwindow", "WindowServer", "WallpaperAgent", "ScreenSaverEngine", "SimMetalHost"} OR (process == "kernel" AND eventMessage CONTAINS[c] "memorystatus")' |
+            gzip > build/mac-log.gz &
+          wait
+
+      - uses: actions/upload-artifact@v7.0.2
+        if: always() && matrix.part == 'tabs'
+        with:
+          name: logs-${{ matrix.part }}
+          path: build/*-log.gz
+          retention-days: 3
+
       - name: Upload test results
         if: failure()
         uses: actions/upload-artifact@v7.0.2
