@@ -41,7 +41,7 @@ struct SessionView: View {
           model.hostEditor = .edit(host)
         }
       }
-      .overlay(alignment: .bottom) { notice }
+      .overlay(alignment: .bottom) { NoticeToast(notice: session.notice) }
       #if os(iOS)
         bottomBars
       #else
@@ -99,17 +99,7 @@ struct SessionView: View {
       .toolbar(.hidden, for: .tabBar)
       .toolbarBackground(Theme.background, for: .navigationBar)
     #endif
-    .sheet(
-      item: $session.hostKeyPrompt,
-      onDismiss: {
-        session.answerHostKeyPrompt(trust: false)
-      },
-      content: { prompt in
-        HostKeyPromptView(prompt: prompt) { trust in
-          session.answerHostKeyPrompt(trust: trust)
-        }
-      }
-    )
+    .hostKeyPrompt(for: session)
     .alert(
       "Close this tab?",
       isPresented: Binding(
@@ -135,32 +125,6 @@ struct SessionView: View {
     }
     .onChange(of: session.phase) {
       if session.phase == .connected, !showAssistant { session.selectedTab?.focus() }
-    }
-  }
-
-  /// Says for a moment that tabs kept running.
-  private var notice: some View {
-    Group {
-      if let notice = session.notice {
-        Label(
-          title: { Text(notice.text).foregroundStyle(Theme.text) },
-          icon: { Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.success) }
-        )
-        .font(.system(size: 13, weight: .medium))
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .glassEffect(in: .capsule)
-        .padding(.horizontal, 16)
-        .padding(.bottom, 12)
-        .transition(.opacity)
-        .accessibilityElement(children: .combine)
-      }
-    }
-    .animation(.default, value: session.notice)
-    .allowsHitTesting(false)
-    .onChange(of: session.notice) {
-      guard let notice = session.notice else { return }
-      AccessibilityNotification.Announcement(notice.text).post()
     }
   }
 
@@ -323,6 +287,57 @@ struct SessionView: View {
   }
 }
 
+/// Says something good for a moment, such as that tabs kept running.
+struct NoticeToast: View {
+  let notice: ShellSession.Notice?
+
+  var body: some View {
+    Group {
+      if let notice {
+        Label(
+          title: { Text(notice.text).foregroundStyle(Theme.text) },
+          icon: { Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.success) }
+        )
+        .font(.system(size: 13, weight: .medium))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .glassEffect(in: .capsule)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 12)
+        .transition(.opacity)
+        .accessibilityElement(children: .combine)
+      }
+    }
+    .animation(.default, value: notice)
+    .allowsHitTesting(false)
+    .onChange(of: notice) {
+      guard let notice else { return }
+      AccessibilityNotification.Announcement(notice.text).post()
+    }
+  }
+}
+
+extension View {
+  /// Shows a server's key when Tern connects to it for the first time, and asks about it.
+  func hostKeyPrompt(for session: ShellSession) -> some View {
+    modifier(HostKeyPromptSheet(session: session))
+  }
+}
+
+private struct HostKeyPromptSheet: ViewModifier {
+  @Bindable var session: ShellSession
+
+  func body(content: Content) -> some View {
+    content.sheet(
+      item: $session.hostKeyPrompt,
+      onDismiss: { session.answerHostKeyPrompt(trust: false) },
+      content: { prompt in
+        HostKeyPromptView(prompt: prompt) { trust in session.answerHostKeyPrompt(trust: trust) }
+      }
+    )
+  }
+}
+
 extension View {
   /// Hides a view without removing it, so its state (and a text field's focus) survives.
   fileprivate func collapsed(_ isCollapsed: Bool) -> some View {
@@ -447,7 +462,17 @@ struct ConnectionOverlay: View {
     } else {
       switch session.phase {
       case .connected:
-        EmptyView()
+        if let reason = session.reasonWithoutTerminal {
+          bar(
+            title: "No terminal",
+            text: "\(reason) The connection stays for your coding agents.",
+            systemImage: "terminal",
+            color: Theme.textMuted,
+            action: "New terminal"
+          ) {
+            session.reopenTerminal()
+          }
+        }
       case .connecting(let step):
         card {
           ProgressView().tint(Theme.accent)
@@ -500,22 +525,42 @@ struct ConnectionOverlay: View {
   }
 
   private func disconnected(_ reason: String) -> some View {
+    bar(
+      title: "Disconnected",
+      text: reason,
+      systemImage: "bolt.horizontal.circle",
+      color: Theme.danger,
+      action: "Reconnect"
+    ) {
+      Task { await session.connect() }
+    }
+  }
+
+  /// A card at the bottom that leaves the terminal readable.
+  private func bar(
+    title: String,
+    text: String,
+    systemImage: String,
+    color: SwiftUI.Color,
+    action: String,
+    onAction: @escaping () -> Void
+  ) -> some View {
     VStack {
       Spacer()
       HStack(spacing: 12) {
-        Image(systemName: "bolt.horizontal.circle")
-          .foregroundStyle(Theme.danger)
+        Image(systemName: systemImage)
+          .foregroundStyle(color)
         VStack(alignment: .leading, spacing: 2) {
-          Text("Disconnected")
+          Text(title)
             .font(.system(size: 14, weight: .semibold))
             .foregroundStyle(Theme.text)
-          Text(reason)
+          Text(text)
             .font(.system(size: 12.5))
             .foregroundStyle(Theme.textMuted)
             .fixedSize(horizontal: false, vertical: true)
         }
         Spacer()
-        Button("Reconnect") { Task { await session.connect() } }
+        Button(action, action: onAction)
           .buttonStyle(.tern(.primary, height: 36, radius: 10, expand: false))
       }
       .padding(14)
