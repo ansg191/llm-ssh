@@ -207,8 +207,15 @@ jobs:
             jq -r --arg runtime "com.apple.CoreSimulator.SimRuntime.iOS-${SIMULATOR_OS//./-}" --arg name "$SIMULATOR" \
               '.devices[$runtime][]? | select(.name == $name) | .udid' | head -n 1)
           [ -n "$udid" ] || { echo "No $SIMULATOR simulator with iOS $SIMULATOR_OS" >&2; exit 1; }
+          echo "BOOTED=$(date +%s)" >> "$GITHUB_ENV"
           xcrun simctl bootstatus "$udid" -b
           echo "DESTINATION=id=$udid" >> "$GITHUB_ENV"
+
+      # Ten minutes after it starts, iOS draws all wallpapers in advance. That takes 2 GB of memory and
+      # stops everything for minutes. This service starts such tasks.
+      - name: Turn off background tasks in the simulator
+        if: matrix.part == 'tabs'
+        run: xcrun simctl spawn "${DESTINATION#id=}" launchctl bootout user/foreground/com.apple.dasd
 
       # The load tells a stuck test from a stuck machine if this runs into its limit. On a bad day it
       # takes the app almost five minutes to start.
@@ -234,23 +241,22 @@ jobs:
         timeout-minutes: 2
         run: cat build/load.txt
 
-      # Ten minutes after the simulator starts, something takes 2 GB of memory and stops everything for
-      # minutes. To be removed once we know what.
-      - name: Save the logs of the simulator and the Mac
-        if: always() && matrix.part == 'tabs'
-        timeout-minutes: 6
+      # Compares the simulators with and without background tasks. To be removed once that is settled.
+      - name: Record the memory until 15 minutes after the start
+        if: always()
+        timeout-minutes: 20
         continue-on-error: true
         run: |
-          xcrun simctl spawn "${DESTINATION#id=}" log show --last 14m --info --style compact --predicate \
-            'process CONTAINS "Poster" OR process IN {"SpringBoard", "runningboardd", "backboardd"}' |
-            gzip > build/simulator-log.gz &
-          sudo log show --last 14m --info --style compact --predicate \
-            'process IN {"loginwindow", "WindowServer", "WallpaperAgent", "ScreenSaverEngine", "SimMetalHost"} OR (process == "kernel" AND eventMessage CONTAINS[c] "memorystatus")' |
-            gzip > build/mac-log.gz &
-          wait
+          while [ $(($(date +%s) - BOOTED)) -lt 900 ]; do
+            echo "$(($(date +%s) - BOOTED)) s $(top -l 1 -n 0 | grep -E 'Load|PhysMem' | tr '\n' ' ')"
+            sleep 10
+          done
+          xcrun simctl spawn "${DESTINATION#id=}" log show --last 17m --info --style compact --predicate \
+            'process CONTAINS "Poster" OR process == "dasd" OR process == "SpringBoard" AND category == "Wallpaper"' |
+            gzip > build/simulator-log.gz
 
       - uses: actions/upload-artifact@v7.0.2
-        if: always() && matrix.part == 'tabs'
+        if: always()
         with:
           name: logs-${{ matrix.part }}
           path: build/*-log.gz
