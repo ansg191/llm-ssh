@@ -135,8 +135,9 @@ struct AgentSessionTests: SessionTesting {
     let connection = try await TestServer.connect()
     defer { connection.close() }
     // The parent of what reads the agent's output is the script at the other end of the channel.
+    // Only `tail` itself: the script mentions it too, and its parent is the whole connection.
     let processes = "(ps -A -o ppid,args 2>/dev/null || ps -o ppid,args)"
-    let find = "\(processes) | grep '[t]ail -c .*\(holderID)' | awk '{ print $1 }'"
+    let find = "\(processes) | awk '$2 ~ /(^|\\/)tail$/ && /\(holderID)/ { print $1 }'"
     let result = try await connection.exec("p=$(\(find)); pkill -P $p; kill $p")
     try #require(result.exitStatus == 0, "\(result.output)")
   }
@@ -310,6 +311,8 @@ struct AgentSessionTests: SessionTesting {
       let sessionID = agent.currentSessionID
       try await lose()
       try await wait(for: "the agent to notice") { !agent.isAttached }
+      // The agent ends a little later than its connection. That's no crash.
+      try await Task.sleep(for: .seconds(4))
       await session.connect(openTerminal: false)
       try await wait(for: "the agent to be back") {
         agent.isAttached && agent.state.phase == .ready
