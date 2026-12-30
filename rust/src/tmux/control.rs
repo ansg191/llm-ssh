@@ -15,27 +15,33 @@ const LINE_COST: usize = 64;
 
 /// Something that tmux said. It borrows from the parser, or from what the parser is reading.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Message<'a> {
+pub enum Message<'parser> {
     /// What the program in a pane wrote.
-    Output { pane: &'a [u8], bytes: &'a [u8] },
+    Output {
+        pane: &'parser [u8],
+        bytes: &'parser [u8],
+    },
     /// The answer to one command.
     Reply {
         /// False for the commands that tmux was started with, rather than one that came later.
         is_requested: bool,
         succeeded: bool,
         /// What the command printed. Every line ends with a newline.
-        lines: &'a [u8],
+        lines: &'parser [u8],
     },
     /// tmux holds back the pane's output, because it wasn't read for too long.
-    Paused { pane: &'a [u8] },
+    Paused { pane: &'parser [u8] },
     /// The client has its session now.
     Attached,
     /// A format that the client subscribed to has a new value.
-    Value { name: &'a [u8], value: &'a [u8] },
+    Value {
+        name: &'parser [u8],
+        value: &'parser [u8],
+    },
     /// tmux ended the conversation. The reason is empty if it gave none.
-    Exit { reason: &'a [u8] },
+    Exit { reason: &'parser [u8] },
     /// A line that isn't part of the protocol, such as why tmux can't start.
-    Text(&'a [u8]),
+    Text(&'parser [u8]),
 }
 
 /// A reply whose end hasn't come yet.
@@ -71,6 +77,7 @@ impl Parser {
     }
 
     /// The next message, or `None` if the rest of it hasn't arrived yet.
+    #[must_use]
     pub fn next_message(&mut self) -> Option<Message<'_>> {
         loop {
             let unsearched = &self.input[self.searched..];
@@ -104,11 +111,10 @@ impl Parser {
                 block.line_count += 1;
                 continue;
             }
-            if line.is_empty() {
-                continue;
-            }
-            if line[0] != b'%' {
-                return Some(Message::Text(line));
+            match line.first() {
+                None => continue,
+                Some(b'%') => {}
+                Some(_) => return Some(Message::Text(line)),
             }
             match name {
                 b"%output" => {
@@ -210,7 +216,7 @@ fn octal(digits: [u8; 3]) -> Option<u8> {
 /// Whether a client sent the command, going by the flags at the end of the block's arguments.
 fn is_requested(arguments: &[u8]) -> bool {
     let flags = arguments.rsplit(|&byte| byte == b' ').next();
-    let flags = flags.and_then(|flags| str::from_utf8(flags).ok()?.parse::<u32>().ok());
+    let flags: Option<u32> = flags.and_then(|flags| str::from_utf8(flags).ok()?.parse().ok());
     flags.is_some_and(|flags| flags & 1 != 0)
 }
 
@@ -297,16 +303,22 @@ lost server
     #[test]
     fn reads_pieces_of_any_size() {
         let expected = [
-            reply(false, true, ""),
+            reply(/* is_requested */ false, /* succeeded */ true, ""),
             output("%0", b"a\\b\x1b[1mc\r\n d"),
             reply(
-                true,
-                true,
+                /* is_requested */ true,
+                /* succeeded */ true,
                 "first line\n\n%end of something else\n%end 1766900000 280 1\n\
                  %output %9 not output\n",
             ),
-            reply(true, false, "can't find pane: %5\n"),
-            reply(true, true, "\n"),
+            reply(
+                /* is_requested */ true,
+                /* succeeded */ false,
+                "can't find pane: %5\n",
+            ),
+            reply(
+                /* is_requested */ true, /* succeeded */ true, "\n",
+            ),
             output("%0", b"late : text"),
             Message::Value {
                 name: b"program",
@@ -364,7 +376,8 @@ lost server
         }
         parser.feed(b"%\n%output\n%begin\n%end\n%end \n");
         assert_eq!(parser.next_message(), Some(output("", b"")));
-        assert_eq!(parser.next_message(), Some(reply(false, true, "")));
+        let empty = reply(/* is_requested */ false, /* succeeded */ true, "");
+        assert_eq!(parser.next_message(), Some(empty));
         assert_eq!(parser.next_message(), None);
     }
 

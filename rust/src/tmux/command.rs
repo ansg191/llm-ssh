@@ -6,7 +6,7 @@
 
 use crate::error;
 
-use super::{Program, Search, Server, Size};
+use super::server::{Program, Search, Server, Size};
 
 /// Comes on a line of its own before anything from tmux, followed by `attached` or `created`.
 ///
@@ -244,6 +244,7 @@ fi
 "##;
 
 /// Single-quotes a string, for a shell or for tmux itself.
+#[must_use]
 pub fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
@@ -252,20 +253,19 @@ pub fn quote(text: &str) -> String {
 fn script(script: &str, arguments: &[&str]) -> String {
     let words = ["/bin/sh", "-c", &quote(script.trim_ascii()), "tern"].map(str::to_owned);
     let arguments = arguments.iter().map(|argument| quote(argument));
-    words
-        .into_iter()
-        .chain(arguments)
-        .collect::<Vec<_>>()
-        .join(" ")
+    let words: Vec<_> = words.into_iter().chain(arguments).collect();
+    words.join(" ")
 }
 
 /// The command line that looks for tmux, also at a path that the user gave.
+#[must_use]
 pub fn find(custom_path: &str) -> String {
     script(FIND, &[custom_path]) + " </dev/null"
 }
 
 impl Server {
     /// The command line of a client in control mode for a session.
+    #[must_use]
     pub fn start_command(&self, session: &str, size: Size) -> String {
         let style = format!("fg=#{:06x},bg=#{:06x}", self.foreground, self.background);
         self.script(
@@ -282,17 +282,20 @@ impl Server {
     }
 
     /// The command line that lists the sessions, for [`names`] to read.
+    #[must_use]
     pub fn list_command(&self) -> String {
         self.script(LIST, &[])
     }
 
     /// The command line that ends sessions and what runs in them, for [`names`] to read.
+    #[must_use]
     pub fn end_command(&self, sessions: &[String]) -> String {
         let sessions: Vec<_> = sessions.iter().map(String::as_str).collect();
         self.script(END, &sessions)
     }
 
     /// The command line that asks about the program in a session, for [`occupant`] to read.
+    #[must_use]
     pub fn occupant_command(&self, session: &str) -> String {
         self.script(OCCUPANT, &[session])
     }
@@ -308,6 +311,7 @@ impl Server {
 /// Reads what the search for tmux printed. `None` if it didn't get to its end.
 ///
 /// Other lines are ignored.
+#[must_use]
 pub fn search_result(output: &str) -> Option<Search> {
     let value = |name: &str| {
         output.lines().rev().find_map(|line| {
@@ -334,11 +338,13 @@ pub fn search_result(output: &str) -> Option<Search> {
 ///
 /// Then a name in [`START`] came out empty: that of an option, or that of the session, which is
 /// missed afterwards.
+#[must_use]
 pub fn is_cut_short(failure: &str, session: &str) -> bool {
     failure.trim_end().ends_with(':') || failure == format!("can't find session: {session}")
 }
 
 /// The names of sessions in what a command printed.
+#[must_use]
 pub fn names(output: &str) -> Vec<String> {
     let lines = output.lines().filter(|line| !line.is_empty());
     lines.map(str::to_owned).collect()
@@ -354,6 +360,7 @@ pub enum Occupant {
 }
 
 /// Reads who has a terminal. `None` if the output doesn't say.
+#[must_use]
 pub fn occupant(output: &str) -> Option<Occupant> {
     let mut lines = output.lines().filter(|line| !line.is_empty());
     // The name after "busy" can be anything, even "idle".
@@ -370,10 +377,9 @@ pub fn occupant(output: &str) -> Option<Occupant> {
 #[cfg(test)]
 mod tests {
     use std::fs::{self, Permissions};
-    use std::os::unix::fs::PermissionsExt as _;
     use std::process::{self, Child, Command, Output};
-    use std::thread;
     use std::time::Duration;
+    use std::{env, thread};
 
     use super::*;
 
@@ -398,7 +404,9 @@ mod tests {
     ///
     /// The script finds in `$n` how often it was asked for a list.
     fn run(name: &str, stand_in: &str, command: impl Fn(&Server) -> String) -> Output {
-        let directory = std::env::temp_dir().join(format!("tern-{}-{name}", process::id()));
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let directory = env::temp_dir().join(format!("tern-{}-{name}", process::id()));
         fs::create_dir(&directory).unwrap();
         let path = directory.join("tmux");
         let count = "case \"$3\" in list-*) echo >>\"$0.lists\" ;; esac\n\
@@ -455,7 +463,8 @@ mod tests {
     #[cfg_attr(miri, ignore = "runs a shell")]
     fn every_shell_can_read_the_scripts() {
         let shells = ["sh", "bash", "dash", "zsh", "ksh"].map(|name| format!("/bin/{name}"));
-        for shell in shells.iter().filter(|shell| fs::exists(shell).unwrap()) {
+        let installed = shells.iter().filter(|shell| fs::exists(shell).unwrap());
+        for shell in installed {
             for script in [FIND, START, SHELL, LIST, END, OCCUPANT] {
                 let output = Command::new(shell)
                     .args(["-n", "-c", script])
@@ -560,8 +569,11 @@ mod tests {
             [stays, stays_cut, stays_fails, fails],
             [(); 4].map(|()| failure())
         );
-        // Without a session, tmux says so. And one that cuts its lists short doesn't crash.
-        assert_eq!([gone, cut], [joined(), joined()]);
+        assert_eq!(
+            [gone, cut],
+            [joined(), joined()],
+            "without a session, tmux says so, and one that cuts its lists short doesn't crash"
+        );
     }
 
     #[test]
@@ -611,8 +623,7 @@ mod tests {
             let stand_in = format!("[ \"$5\" = '=tern-2' ] || exit 0\n{failure}\nexit 1");
             let output = run(name, &stand_in, |server| server.end_command(&sessions));
             let ended = names(&String::from_utf8(output.stdout).unwrap());
-            // It doesn't stop there.
-            assert_eq!(ended, ["tern-1", "tern-3"], "{failure}");
+            assert_eq!(ended, ["tern-1", "tern-3"], "goes on after {failure:?}");
             output.status.success()
         };
         for gone in [
@@ -655,8 +666,11 @@ mod tests {
             custom: program("/opt/a=b/tmux", "3.5a"),
         };
         assert_eq!(search_result(output), Some(expected));
-        // Cut off before the end, so there may be more.
-        assert_eq!(search_result(&output[..output.len() - 18]), None);
+        assert_eq!(
+            search_result(&output[..output.len() - 18]),
+            None,
+            "cut off before the end, so there may be more"
+        );
         assert_eq!(search_result(""), None);
         // Something else with that name.
         let other = "TERN_TMUX_FOUND=/bin/tmux\nTERN_TMUX_FOUND_VERSION=\nTERN_TMUX_DONE=1\n";

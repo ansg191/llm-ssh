@@ -640,7 +640,7 @@ impl Connection {
         self.start(Program::Command(command))
     }
 
-    /// Runs a command line without a terminal, and leaves its stdin open for `Channel::write`.
+    /// Runs a command line without a terminal, and leaves its stdin open for [`Channel::write`].
     ///
     /// It asks for the same language as a shell does, since the command may well start one. Only
     /// closing the channel ends its stdin.

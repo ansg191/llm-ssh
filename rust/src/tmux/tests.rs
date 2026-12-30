@@ -2,12 +2,27 @@
 //!
 //! What a real one does is up to the end-to-end tests in Swift. These are about time, turns and
 //! connections, where a real one takes too long or doesn't do what a test needs.
+#![expect(
+    clippy::unwrap_used,
+    reason = "clippy.toml allows it in tests, but clippy misses `all(test, not(miri))`"
+)]
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::AtomicBool;
+use std::mem;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use super::*;
-use crate::tmux::{Event, Occupant, Program, Search, Shell, Size, Tmux};
+use russh::{ChannelId, server};
+use tokio::sync::watch;
+use tokio::task;
+use tokio::time::{self, Instant};
+
+use crate::error::{Error, TernErrorCode};
+use crate::ssh::Connection;
+use crate::tests::{self as ssh_tests, Link, Log, SOON, Server, ServerError, Setup};
+
+use super::{Event, Occupant, Program, Search, Shell, Size, Tmux};
 
 // MARK: Server
 
@@ -19,12 +34,18 @@ pub struct FakeTmux {
     pub is_deaf: AtomicBool,
     /// The sessions that are there.
     sessions: Mutex<Vec<String>>,
-    /// What the search for tmux prints, and its exit status if it ends.
-    search: Mutex<(String, Option<u32>)>,
+    search: Mutex<SearchAnswer>,
     /// What the next clients say instead of having a session.
     complaints: Mutex<VecDeque<String>>,
     /// The clients by channel, each with the start of a line that it hasn't finished sending.
     clients: Mutex<HashMap<ChannelId, Client>>,
+}
+
+/// What the search for tmux prints, and its exit status if it ends.
+#[derive(Clone)]
+struct SearchAnswer {
+    output: String,
+    exit_status: Option<u32>,
 }
 
 #[derive(Default)]
@@ -41,7 +62,10 @@ impl Default for FakeTmux {
             hangs: AtomicBool::default(),
             is_deaf: AtomicBool::default(),
             sessions: Mutex::default(),
-            search: Mutex::new((search.to_owned(), Some(0))),
+            search: Mutex::new(SearchAnswer {
+                output: search.to_owned(),
+                exit_status: Some(0),
+            }),
             complaints: Mutex::default(),
             clients: Mutex::default(),
         }
@@ -73,9 +97,12 @@ impl FakeTmux {
         let hangs = self.hangs.load(Ordering::SeqCst);
         let mut sessions = self.sessions.lock().unwrap();
         if script.contains("report FOUND") {
-            let (output, status) = self.search.lock().unwrap().clone();
+            let SearchAnswer {
+                output,
+                exit_status,
+            } = self.search.lock().unwrap().clone();
             log.push("tmux find".to_owned());
-            match status {
+            match exit_status {
                 Some(status) => answer(session, &output, status)?,
                 None => session.data(channel, output.into_bytes())?,
             }
@@ -118,16 +145,16 @@ impl FakeTmux {
         } else if script.contains("kill-session") {
             log.push(format!("tmux end {}", arguments[2..].join(" ")));
             if !hangs {
-                let (ended, others) = mem::take(&mut *sessions)
+                let (ended, others): (Vec<_>, Vec<_>) = mem::take(&mut *sessions)
                     .into_iter()
-                    .partition::<Vec<_>, _>(|name| arguments[2..].contains(&name.as_str()));
+                    .partition(|name| arguments[2..].contains(&name.as_str()));
                 *sessions = others;
-                answer(session, &("\n".to_owned() + &ended.join("\n") + "\n"), 0)?;
+                answer(session, &format!("\n{}\n", ended.join("\n")), 0)?;
             }
         } else if script.contains("list-sessions") {
             log.push("tmux list".to_owned());
             if !hangs {
-                let output = "\n".to_owned() + &sessions.join("\n") + "\n";
+                let output = format!("\n{}\n", sessions.join("\n"));
                 answer(session, &output, 0)?;
             }
         } else if script.contains("pane_pid") {
@@ -241,8 +268,8 @@ impl Test {
     }
 }
 
-fn server() -> crate::tmux::Server {
-    crate::tmux::Server {
+fn server() -> super::Server {
+    super::Server {
         path: "/bin/tmux".to_owned(),
         socket: "tern".to_owned(),
         foreground: 0xff_ffff,
@@ -264,8 +291,8 @@ where
 {
     let mut rounds_after = 0;
     for _ in 0..100_000 {
-        assert!(poll_once(future).await.is_none());
-        tokio::task::yield_now().await;
+        assert!(ssh_tests::poll_once(future).await.is_none());
+        task::yield_now().await;
         if log.lines().iter().any(|line| line == run) {
             rounds_after += 1;
         }
@@ -281,7 +308,7 @@ where
 #[tokio::test]
 async fn a_new_shell_types_resizes_and_closes() {
     let test = Test::new().await;
-    let shell = within(SOON, test.open("tern-1")).await.unwrap();
+    let shell = ssh_tests::within(SOON, test.open("tern-1")).await.unwrap();
     assert!(!shell.is_returning());
     assert!(shell.is_active());
     shell.write(b"ls\r");
@@ -292,7 +319,7 @@ async fn a_new_shell_types_resizes_and_closes() {
     });
     test.log.wait_for("resize-window -t %0 -x 80 -y 20").await;
     shell.redraw();
-    let event = within(SOON, shell.read()).await;
+    let event = ssh_tests::within(SOON, shell.read()).await;
     assert!(
         matches!(
             event,
@@ -309,7 +336,7 @@ async fn a_new_shell_types_resizes_and_closes() {
         exit_status: None,
         connection_lost: false,
     };
-    assert_eq!(within(SOON, shell.read()).await, closed);
+    assert_eq!(ssh_tests::within(SOON, shell.read()).await, closed);
     test.log.wait_for("close").await;
     assert!(!shell.is_active());
     assert!(test.connection.is_active());
@@ -319,11 +346,11 @@ async fn a_new_shell_types_resizes_and_closes() {
 async fn a_shell_that_was_there_brings_its_screen() {
     let test = Test::new().await;
     test.fake.sessions.lock().unwrap().push("tern-1".to_owned());
-    let shell = within(SOON, test.open("tern-1")).await.unwrap();
+    let shell = ssh_tests::within(SOON, test.open("tern-1")).await.unwrap();
     assert!(shell.is_returning());
     let Event::Screen {
         output, is_redraw, ..
-    } = within(SOON, shell.read()).await
+    } = ssh_tests::within(SOON, shell.read()).await
     else {
         panic!("not a screen")
     };
@@ -339,7 +366,7 @@ async fn a_shell_that_was_there_brings_its_screen() {
 #[tokio::test(start_paused = true)]
 async fn a_shell_shows_signs_of_life_until_it_closes() {
     let test = Test::new().await;
-    let server = crate::tmux::Server {
+    let server = super::Server {
         check_interval: Duration::from_secs(6),
         ..server()
     };
@@ -366,11 +393,17 @@ async fn a_shell_shows_signs_of_life_until_it_closes() {
 async fn a_failure_says_why() {
     let test = Test::new().await;
     test.complain("no space left on device");
-    let error = within(SOON, test.open("tern-1")).await.err().unwrap();
+    let error = ssh_tests::within(SOON, test.open("tern-1"))
+        .await
+        .err()
+        .unwrap();
     let reason = "no space left on device";
     assert_eq!(error, Error::new(TernErrorCode::TmuxFailed, reason));
     test.complain("%begin 1 1 0\nduplicate session\n%error 1 1 0");
-    let error = within(SOON, test.open("tern-1")).await.err().unwrap();
+    let error = ssh_tests::within(SOON, test.open("tern-1"))
+        .await
+        .err()
+        .unwrap();
     let reason = "duplicate session";
     assert_eq!(error, Error::new(TernErrorCode::TmuxFailed, reason));
     assert_eq!(test.runs().len(), 2, "another start wouldn't help");
@@ -453,28 +486,32 @@ async fn a_lost_connection_is_not_tmuxs_fault() {
         test.log.wait_for("tmux start tern-1").await;
         test.link.send_replace(Link::Cut);
     };
-    let (first, second, ()) = within(SOON, async { tokio::join!(first, second, cut) }).await;
+    let (first, second, ()) =
+        ssh_tests::within(SOON, async { tokio::join!(first, second, cut) }).await;
     assert_eq!(code(first), Some(TernErrorCode::ConnectionClosed));
     assert_eq!(code(second), Some(TernErrorCode::ConnectionClosed));
 
     let test = Test::new().await;
-    let shell = within(SOON, test.open("tern-1")).await.unwrap();
+    let shell = ssh_tests::within(SOON, test.open("tern-1")).await.unwrap();
     test.link.send_replace(Link::Cut);
     let closed = Event::Closed {
         exit_status: None,
         connection_lost: true,
     };
-    assert_eq!(within(SOON, shell.read()).await, closed);
+    assert_eq!(ssh_tests::within(SOON, shell.read()).await, closed);
 
     // Half a search says nothing about tmux.
     let test = Test::new().await;
-    *test.fake.search.lock().unwrap() = ("TERN_TMUX_FOUND=/bin/tmux\n".to_owned(), None);
+    *test.fake.search.lock().unwrap() = SearchAnswer {
+        output: "TERN_TMUX_FOUND=/bin/tmux\n".to_owned(),
+        exit_status: None,
+    };
     let cut = async {
         test.log.wait_for("tmux find").await;
         test.link.send_replace(Link::Cut);
     };
     let search = test.tmux.find("", SOON * 2);
-    let (search, ()) = within(SOON, async { tokio::join!(search, cut) }).await;
+    let (search, ()) = ssh_tests::within(SOON, async { tokio::join!(search, cut) }).await;
     assert_eq!(code(search), Some(TernErrorCode::ConnectionClosed));
 }
 
@@ -493,11 +530,14 @@ async fn one_at_a_time_in_the_order_of_the_calls() {
     let third = tokio::spawn(third);
     let ending = tokio::spawn(ending);
     let second = tokio::spawn(second);
-    tokio::task::yield_now().await;
-    let first = within(SOON, first).await.unwrap();
-    let second = within(SOON, second).await.unwrap().unwrap();
-    assert_eq!(within(SOON, ending).await.unwrap().unwrap(), ["a"]);
-    let third = within(SOON, third).await.unwrap().unwrap();
+    task::yield_now().await;
+    let first = ssh_tests::within(SOON, first).await.unwrap();
+    let second = ssh_tests::within(SOON, second).await.unwrap().unwrap();
+    assert_eq!(
+        ssh_tests::within(SOON, ending).await.unwrap().unwrap(),
+        ["a"]
+    );
+    let third = ssh_tests::within(SOON, third).await.unwrap().unwrap();
     assert_eq!(
         test.runs(),
         [
@@ -512,7 +552,7 @@ async fn one_at_a_time_in_the_order_of_the_calls() {
 async fn a_hung_tmux_only_costs_time_once() {
     let test = Test::new().await;
     test.fake.hangs.store(true, Ordering::SeqCst);
-    let start = time::Instant::now();
+    let start = Instant::now();
     let (first, second, ending) = (test.open("a"), test.open("b"), test.end(&["c"], None));
     let (first, second, ending) = tokio::join!(first, second, ending);
     assert_eq!(code(first), Some(TernErrorCode::TmuxSilent));
@@ -522,7 +562,7 @@ async fn a_hung_tmux_only_costs_time_once() {
     assert_eq!(test.runs(), ["start a"]);
 
     // Those who come later try again, but not for long.
-    let start = time::Instant::now();
+    let start = Instant::now();
     assert_eq!(code(test.open("b").await), Some(TernErrorCode::TmuxSilent));
     assert_eq!(
         code(test.end(&["c"], None).await),
@@ -534,7 +574,7 @@ async fn a_hung_tmux_only_costs_time_once() {
     test.open("b").await.unwrap();
     // Now it gets its time back.
     test.fake.hangs.store(true, Ordering::SeqCst);
-    let start = time::Instant::now();
+    let start = Instant::now();
     assert_eq!(code(test.open("c").await), Some(TernErrorCode::TmuxSilent));
     assert_eq!(start.elapsed().as_secs(), 20);
 }
@@ -544,21 +584,21 @@ async fn a_hung_tmux_only_costs_time_once() {
 async fn an_end_finds_out_about_a_hung_tmux_too() {
     let test = Test::new().await;
     test.fake.hangs.store(true, Ordering::SeqCst);
-    let start = time::Instant::now();
+    let start = Instant::now();
     let (ending, opening) = (test.end(&["a"], None), test.open("b"));
     let (ending, opening) = tokio::join!(ending, opening);
     assert_eq!(code(ending), Some(TernErrorCode::TmuxSilent));
     assert_eq!(code(opening), Some(TernErrorCode::TmuxSilent));
     assert_eq!(start.elapsed().as_secs(), 10);
     assert_eq!(test.runs(), ["end a"]);
-    let start = time::Instant::now();
+    let start = Instant::now();
     assert_eq!(code(test.open("b").await), Some(TernErrorCode::TmuxSilent));
     assert_eq!(start.elapsed().as_secs(), 3);
 
     test.fake.hangs.store(false, Ordering::SeqCst);
     test.end(&["a"], None).await.unwrap();
     test.fake.hangs.store(true, Ordering::SeqCst);
-    let start = time::Instant::now();
+    let start = Instant::now();
     assert_eq!(code(test.open("b").await), Some(TernErrorCode::TmuxSilent));
     assert_eq!(start.elapsed().as_secs(), 20);
 }
@@ -568,7 +608,7 @@ async fn an_end_finds_out_about_a_hung_tmux_too() {
 async fn a_server_that_ignores_commands_counts_as_a_hung_tmux() {
     let test = Test::new().await;
     test.fake.is_deaf.store(true, Ordering::SeqCst);
-    let start = time::Instant::now();
+    let start = Instant::now();
     let (opening, ending) = (test.open("a"), test.end(&["b"], None));
     let (opening, ending) = tokio::join!(opening, ending);
     assert_eq!(code(opening), Some(TernErrorCode::TmuxSilent));
@@ -580,20 +620,25 @@ async fn a_server_that_ignores_commands_counts_as_a_hung_tmux() {
 /// tmux gets less time after it didn't answer, but a slow connection still gets enough.
 #[tokio::test(start_paused = true)]
 async fn a_slow_connection_does_not_count_as_a_hung_tmux() {
-    let (client, stream) = slow_link(Duration::from_secs(1), usize::MAX);
+    let (client, stream) = ssh_tests::slow_link(Duration::from_secs(1), usize::MAX);
     let host = Server::default();
     let fake = host.tmux.clone();
-    serve(server_config(), host, stream);
-    let connection = Connection::open(client, || {}, login(p384()), trusting())
-        .await
-        .unwrap();
+    ssh_tests::serve(ssh_tests::server_config(), host, stream);
+    let connection = Connection::open(
+        client,
+        || {},
+        ssh_tests::login(ssh_tests::p384()),
+        ssh_tests::trusting(),
+    )
+    .await
+    .unwrap();
     let tmux = Tmux::new(Arc::new(connection));
     fake.hangs.store(true, Ordering::SeqCst);
     let opened = tmux.open(&server(), "tern-1", SIZE).await;
     assert_eq!(code(opened), Some(TernErrorCode::TmuxSilent));
 
     fake.hangs.store(false, Ordering::SeqCst);
-    let start = time::Instant::now();
+    let start = Instant::now();
     tmux.open(&server(), "tern-1", SIZE).await.unwrap();
     assert!(start.elapsed() > Duration::from_secs(3));
 }
@@ -613,7 +658,7 @@ async fn tmux_gets_its_time_back_after_a_suspension() {
     let mut listing = Box::pin(test.tmux.sessions(&server()));
     poll_until_run(&mut listing, "tmux list", &test.log).await;
     time::advance(suspension).await;
-    let resumed = time::Instant::now();
+    let resumed = Instant::now();
     assert_eq!(code(listing.await), Some(TernErrorCode::TmuxSilent));
     assert_eq!(resumed.elapsed().as_secs(), 10);
 }
@@ -623,25 +668,24 @@ async fn tmux_gets_its_time_back_after_a_suspension() {
 #[tokio::test]
 async fn ending_a_session_lets_go_of_its_client_first() {
     let test = Test::new().await;
-    let shell = within(SOON, test.open("tern-1")).await.unwrap();
+    let shell = ssh_tests::within(SOON, test.open("tern-1")).await.unwrap();
     let ending = test.end(&["tern-1", "tern-2"], Some(shell.clone()));
-    // Not before its turn.
-    assert!(shell.is_active());
+    assert!(shell.is_active(), "it isn't this call's turn yet");
     // Until the client's channel is closed, the server may have no room for another.
     test.refusals.store(2, Ordering::SeqCst);
-    assert_eq!(within(SOON, ending).await.unwrap(), ["tern-1"]);
+    assert_eq!(ssh_tests::within(SOON, ending).await.unwrap(), ["tern-1"]);
     assert!(!shell.is_active());
 
     // Without a client, nothing is about to make room.
     test.refusals.store(1, Ordering::SeqCst);
     assert_eq!(
-        code(within(SOON, test.end(&["tern-2"], None)).await),
+        code(ssh_tests::within(SOON, test.end(&["tern-2"], None)).await),
         Some(TernErrorCode::ChannelRefused)
     );
 
     // Without a session to end, it only lets go.
-    let shell = within(SOON, test.open("tern-3")).await.unwrap();
-    let nothing = within(SOON, test.end(&[], Some(shell.clone()))).await;
+    let shell = ssh_tests::within(SOON, test.open("tern-3")).await.unwrap();
+    let nothing = ssh_tests::within(SOON, test.end(&[], Some(shell.clone()))).await;
     assert!(nothing.unwrap().is_empty());
     assert!(!shell.is_active());
     assert_eq!(
@@ -658,7 +702,7 @@ async fn a_full_server_is_not_asked_forever() {
     let test = Test::new().await;
     let shell = test.open("tern-1").await.unwrap();
     test.refusals.store(usize::MAX, Ordering::SeqCst);
-    let start = time::Instant::now();
+    let start = Instant::now();
     let ended = test.end(&["tern-1"], Some(shell)).await;
     assert_eq!(code(ended), Some(TernErrorCode::ChannelRefused));
     assert_eq!(start.elapsed().as_secs(), 2);
@@ -680,16 +724,21 @@ async fn a_search_ends_one_way_or_another() {
     assert_eq!(test.tmux.find("", limit).await.unwrap(), expected);
 
     // Something that the shell's startup files began keeps the channel open.
-    let (found, _) = test.fake.search.lock().unwrap().clone();
-    let flood = "x".repeat(700_000) + "\n" + &found;
-    *test.fake.search.lock().unwrap() = (flood, None);
-    let start = time::Instant::now();
+    let found = test.fake.search.lock().unwrap().output.clone();
+    *test.fake.search.lock().unwrap() = SearchAnswer {
+        output: format!("{}\n{found}", "x".repeat(700_000)),
+        exit_status: None,
+    };
+    let start = Instant::now();
     assert_eq!(test.tmux.find("", limit).await.unwrap(), expected);
     assert_eq!(start.elapsed().as_secs(), 10);
 
     // A menu, or a shell that can't read the search.
-    for status in [None, Some(1)] {
-        *test.fake.search.lock().unwrap() = ("Press any key".to_owned(), status);
+    for exit_status in [None, Some(1)] {
+        *test.fake.search.lock().unwrap() = SearchAnswer {
+            output: "Press any key".to_owned(),
+            exit_status,
+        };
         assert_eq!(test.tmux.find("", limit).await.unwrap(), Search::default());
     }
 
@@ -716,7 +765,7 @@ async fn asks_about_sessions() {
     );
 
     test.fake.hangs.store(true, Ordering::SeqCst);
-    let start = time::Instant::now();
+    let start = Instant::now();
     assert_eq!(
         code(test.tmux.sessions(&server()).await),
         Some(TernErrorCode::TmuxSilent)
@@ -725,6 +774,9 @@ async fn asks_about_sessions() {
         code(test.tmux.occupant(&server(), "tern-1").await),
         Some(TernErrorCode::TmuxSilent)
     );
-    // Somebody waits for the second answer before they can close a tab.
-    assert_eq!(start.elapsed().as_secs(), 10 + 3);
+    assert_eq!(
+        start.elapsed().as_secs(),
+        10 + 3,
+        "somebody waits for the second answer before they can close a tab"
+    );
 }

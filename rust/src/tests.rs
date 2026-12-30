@@ -26,13 +26,12 @@ use tokio::time;
 use crate::error::{Error, TernErrorCode};
 use crate::keys::{SigningKey, TernKeyKind};
 use crate::ssh::{Channel, Connection, HostKey, Login, Output};
-
-mod tmux;
+use crate::tmux::tests::FakeTmux;
 
 // MARK: Server
 
 #[derive(Debug, thiserror::Error)]
-enum ServerError {
+pub(crate) enum ServerError {
     #[error(transparent)]
     Russh(#[from] russh::Error),
     #[error("the server gave up")]
@@ -53,18 +52,18 @@ enum SignIn {
 }
 
 #[derive(Default)]
-struct Log(Mutex<Vec<String>>);
+pub(crate) struct Log(Mutex<Vec<String>>);
 
 impl Log {
-    fn push(&self, line: String) {
+    pub(crate) fn push(&self, line: String) {
         self.0.lock().unwrap().push(line);
     }
 
-    fn lines(&self) -> Vec<String> {
+    pub(crate) fn lines(&self) -> Vec<String> {
         self.0.lock().unwrap().clone()
     }
 
-    async fn wait_for(&self, line: &str) {
+    pub(crate) async fn wait_for(&self, line: &str) {
         for _ in 0..500 {
             if self.lines().iter().any(|l| l == line) {
                 return;
@@ -76,14 +75,14 @@ impl Log {
 }
 
 #[derive(Clone, Default)]
-struct Server {
+pub(crate) struct Server {
     sign_in: SignIn,
     refuse_channels: bool,
     refuse_terminals: bool,
     refuse_shells: bool,
     /// How many more channels to refuse.
-    refusals: Arc<AtomicUsize>,
-    tmux: Arc<tmux::FakeTmux>,
+    pub(crate) refusals: Arc<AtomicUsize>,
+    pub(crate) tmux: Arc<FakeTmux>,
     log: Arc<Log>,
 }
 
@@ -309,7 +308,7 @@ fn host_key(algorithm: Algorithm) -> PrivateKey {
     PrivateKey::random(&mut rand::rng(), algorithm).unwrap()
 }
 
-fn server_config() -> server::Config {
+pub(crate) fn server_config() -> server::Config {
     let mut config = server::Config::default();
     config.preferred = Preferred {
         kex: Cow::Borrowed(&[
@@ -338,7 +337,7 @@ fn server_config() -> server::Config {
     config
 }
 
-fn serve(config: server::Config, server: Server, stream: DuplexStream) {
+pub(crate) fn serve(config: server::Config, server: Server, stream: DuplexStream) {
     let log = server.log.clone();
     tokio::spawn(async move {
         if let Ok((_handle, session)) = server::start_stream(Arc::new(config), stream, server).await
@@ -352,7 +351,7 @@ fn serve(config: server::Config, server: Server, stream: DuplexStream) {
 // MARK: Link
 
 #[derive(Clone, Copy, PartialEq)]
-enum Link {
+pub(crate) enum Link {
     Up,
     /// Nothing gets through any more, and nobody is told: the phone lost its signal.
     Frozen,
@@ -403,7 +402,7 @@ async fn carry(
 
 /// A phone's link: every byte takes `delay` to arrive, and at most `rate` bytes a second get
 /// through towards the phone.
-fn slow_link(delay: Duration, rate: usize) -> (DuplexStream, DuplexStream) {
+pub(crate) fn slow_link(delay: Duration, rate: usize) -> (DuplexStream, DuplexStream) {
     async fn carry(
         mut from: ReadHalf<DuplexStream>,
         mut to: WriteHalf<DuplexStream>,
@@ -442,11 +441,11 @@ fn slow_link(delay: Duration, rate: usize) -> (DuplexStream, DuplexStream) {
 
 // MARK: Client
 
-fn p384() -> SigningKey {
+pub(crate) fn p384() -> SigningKey {
     SigningKey::generate(TernKeyKind::EcdsaP384, 0).unwrap()
 }
 
-fn login(key: SigningKey) -> Login {
+pub(crate) fn login(key: SigningKey) -> Login {
     Login {
         username: "me".into(),
         key: Arc::new(key),
@@ -458,13 +457,13 @@ fn login(key: SigningKey) -> Login {
 type HostKeyCheck =
     Box<dyn Fn(HostKey) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
 
-fn trusting() -> HostKeyCheck {
+pub(crate) fn trusting() -> HostKeyCheck {
     Box::new(|_| Box::pin(async { true }))
 }
 
-struct Setup {
+pub(crate) struct Setup {
     config: server::Config,
-    server: Server,
+    pub(crate) server: Server,
     key: SigningKey,
     check: HostKeyCheck,
 }
@@ -480,15 +479,15 @@ impl Default for Setup {
     }
 }
 
-struct Live {
-    connection: Connection,
-    log: Arc<Log>,
-    link: Arc<watch::Sender<Link>>,
+pub(crate) struct Live {
+    pub(crate) connection: Connection,
+    pub(crate) log: Arc<Log>,
+    pub(crate) link: Arc<watch::Sender<Link>>,
     socket_closes: Arc<AtomicUsize>,
 }
 
 impl Setup {
-    async fn connect(self) -> Result<Live, Error> {
+    pub(crate) async fn connect(self) -> Result<Live, Error> {
         let (client, server, link) = link();
         let log = self.server.log.clone();
         serve(self.config, self.server, server);
@@ -550,11 +549,11 @@ async fn read_all(channel: &Channel) -> Transcript {
     }
 }
 
-async fn within<T>(limit: Duration, what: impl Future<Output = T>) -> T {
+pub(crate) async fn within<T>(limit: Duration, what: impl Future<Output = T>) -> T {
     time::timeout(limit, what).await.expect("too slow")
 }
 
-const SOON: Duration = Duration::from_secs(5);
+pub(crate) const SOON: Duration = Duration::from_secs(5);
 
 // MARK: Handshake
 
@@ -1016,9 +1015,11 @@ async fn exec_with_input_keeps_stdin_open() {
     let log = live.log.lines();
     assert!(!log.contains(&"eof".into()), "{log:?}");
     assert!(!log.iter().any(|line| line.starts_with("pty")), "{log:?}");
-    // The language has to be there before the command starts.
     let position = |line: &str| log.iter().position(|l| l == line);
-    assert!(position("env LANG=en_US.UTF-8").unwrap() < position("exec wait for input").unwrap());
+    assert!(
+        position("env LANG=en_US.UTF-8").unwrap() < position("exec wait for input").unwrap(),
+        "the language has to be there before the command starts: {log:?}"
+    );
 
     channel.close();
     live.log.wait_for("close").await;
@@ -1174,7 +1175,7 @@ async fn giving_up_on_an_ignored_request_closes_the_channel() {
     assert!(live.connection.is_active());
 }
 
-async fn poll_once<F: Future + Unpin>(future: &mut F) -> Option<F::Output> {
+pub(crate) async fn poll_once<F: Future + Unpin>(future: &mut F) -> Option<F::Output> {
     future::poll_fn(|cx| {
         Poll::Ready(match Pin::new(&mut *future).poll(cx) {
             Poll::Ready(value) => Some(value),
@@ -1326,10 +1327,10 @@ async fn too_much_input_closes_the_channel() {
     const PIECE: usize = 1 << 20;
     let live = live().await;
     let piece = Bytes::from(vec![b'x'; PIECE]);
-    let received = || {
+    let received = || -> usize {
         let lines = live.log.lines().into_iter();
         let counts = lines.filter_map(|line| line.strip_prefix("data ")?.parse::<usize>().ok());
-        counts.sum::<usize>()
+        counts.sum()
     };
 
     // What the server takes doesn't count, however much it is.

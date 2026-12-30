@@ -1,7 +1,6 @@
 //! What Tern and tmux say to each other about one session, apart from sending it.
 
 use std::collections::VecDeque;
-use std::fmt::Write;
 use std::mem;
 
 use crate::error;
@@ -9,7 +8,8 @@ use crate::error;
 use super::command::{self, MARKER, SIGN_OF_LIFE};
 use super::control::{self, Message, Parser};
 use super::screen::{self, Screen, State};
-use super::{Event, Size};
+use super::server::Size;
+use super::shell::Event;
 
 /// How much scrollback comes back, which is all that SwiftTerm keeps.
 const HISTORY_LINES: usize = 500;
@@ -67,7 +67,9 @@ struct Reply {
 impl Reply {
     fn lines(&self) -> Vec<&[u8]> {
         let lines = self.text.split_inclusive(|&byte| byte == b'\n');
-        lines.map(|line| &line[..line.len() - 1]).collect()
+        lines
+            .map(|line| line.strip_suffix(b"\n").unwrap_or(line))
+            .collect()
     }
 
     fn first_line(&self) -> &[u8] {
@@ -146,6 +148,7 @@ pub struct Conversation {
 }
 
 impl Conversation {
+    #[must_use]
     pub fn new(session: &str, size: Size, seconds_between_signs: u64) -> Self {
         Self {
             session: session.to_owned(),
@@ -179,21 +182,25 @@ impl Conversation {
     }
 
     /// The session is there, and typing reaches it.
+    #[must_use]
     pub fn is_ready(&self) -> bool {
         self.pane.is_some()
     }
 
     /// Whether the session was still there. False as long as that isn't known.
+    #[must_use]
     pub fn is_returning(&self) -> bool {
         self.is_returning.unwrap_or(false)
     }
 
     /// tmux gave up before the session was there.
+    #[must_use]
     pub fn has_failed(&self) -> bool {
         self.failure.is_some()
     }
 
     /// Why there's no session, on one line for the user, or empty if tmux didn't say.
+    #[must_use]
     pub fn failure_reason(&self) -> String {
         let reasons = [self.failure.as_deref(), Some(self.complaint.as_str())];
         let reason = reasons
@@ -204,6 +211,7 @@ impl Conversation {
     }
 
     /// The next event for the terminal, which is done with the one before by the time it asks.
+    #[must_use]
     pub fn next_event(&mut self) -> Option<Event> {
         let event = self.events.pop_front();
         self.is_showing_screen = matches!(event, Some(Event::Screen { .. }));
@@ -225,19 +233,19 @@ impl Conversation {
         let mut bytes = bytes;
         if self.is_returning.is_none() {
             self.preamble.extend_from_slice(bytes);
-            let Some((is_returning, length)) = find_marker(&self.preamble) else {
+            let Some(marker) = find_marker(&self.preamble) else {
                 if self.preamble.len() > LONGEST_PREAMBLE {
                     // Keeps the end, where the marker may have begun.
                     self.preamble.drain(..self.preamble.len() - 1024);
                 }
                 return;
             };
-            self.is_returning = Some(is_returning);
+            self.is_returning = Some(marker.is_returning);
             preamble = mem::take(&mut self.preamble);
-            bytes = &preamble[length..];
+            bytes = &preamble[marker.end..];
             // An old session waits for its screen, and what comes before is part of that.
-            self.is_restoring = is_returning;
-            self.is_up_to_date = !is_returning;
+            self.is_restoring = marker.is_returning;
+            self.is_up_to_date = !marker.is_returning;
         }
         // The messages borrow from it.
         let mut parser = mem::take(&mut self.parser);
@@ -398,7 +406,7 @@ impl Conversation {
                 let line = String::from_utf8_lossy(last.first_line());
                 let answer = line.split_once(' ');
                 let Some((is_alternate, Ok(row))) =
-                    answer.map(|(is_alternate, row)| (is_alternate, row.parse()))
+                    answer.map(|(is_alternate, row)| (is_alternate, row.parse::<u32>()))
                 else {
                     // The server was too busy to say.
                     if is_current && self.may_ask_again() {
@@ -489,32 +497,42 @@ impl Conversation {
             self.request_screen(purpose);
             return;
         }
-        let screen = if state.is_alternate {
-            // Without any history, a capture up to the last line of it returns the first row
-            // instead.
-            let mut lines = if state.history_size > 0 {
-                replies[4].lines()
-            } else {
-                Vec::new()
-            };
-            let saved = replies[5].lines();
-            lines.extend_from_slice(&saved);
-            Screen {
-                state,
-                lines,
-                saved_row_count: saved.len(),
-                visible_rows: replies[6].lines(),
+        let (pending, screen) = match replies.as_slice() {
+            [_, _, _, pending, history, saved, visible] if state.is_alternate => {
+                // Without any history, a capture up to the last line of it returns the first row
+                // instead.
+                let mut lines = if state.history_size > 0 {
+                    history.lines()
+                } else {
+                    Vec::new()
+                };
+                let saved = saved.lines();
+                lines.extend_from_slice(&saved);
+                let screen = Screen {
+                    state,
+                    lines,
+                    saved_row_count: saved.len(),
+                    visible_rows: visible.lines(),
+                };
+                (pending, screen)
             }
-        } else {
-            Screen {
-                state,
-                lines: replies[4].lines(),
-                saved_row_count: 0,
-                visible_rows: replies[5].lines(),
+            [_, _, _, pending, lines, visible] if !state.is_alternate => {
+                let screen = Screen {
+                    state,
+                    lines: lines.lines(),
+                    saved_row_count: 0,
+                    visible_rows: visible.lines(),
+                };
+                (pending, screen)
+            }
+            // Not the replies to these commands, so there's no screen to wait for.
+            _ => {
+                self.is_restoring = false;
+                return;
             }
         };
         let mut unfinished = Vec::new();
-        control::unescape(replies[3].first_line(), &mut unfinished);
+        control::unescape(pending.first_line(), &mut unfinished);
         let is_redraw = self.is_up_to_date;
         self.events.push_back(Event::Screen {
             output: screen.render(is_redraw),
@@ -655,6 +673,8 @@ impl Conversation {
 
     /// Types something.
     pub fn send_keys(&mut self, bytes: &[u8]) {
+        use std::fmt::Write;
+
         let Some(pane) = self.pane.as_ref().filter(|_| !self.has_ended) else {
             return;
         };
@@ -686,19 +706,29 @@ fn resize_window(pane: &str, size: Size) -> String {
     format!("resize-window -t {pane} -x {columns} -y {rows}")
 }
 
-/// Finds the line with the marker: whether the session was still there, and where the line ends.
-fn find_marker(bytes: &[u8]) -> Option<(bool, usize)> {
+/// The line with the marker.
+#[derive(Debug)]
+struct Marker {
+    /// Whether the session was still there.
+    is_returning: bool,
+    /// Where the line ends.
+    end: usize,
+}
+
+/// Finds the line with the marker.
+fn find_marker(bytes: &[u8]) -> Option<Marker> {
     let mut end = 0;
     for line in bytes.split_inclusive(|&byte| byte == b'\n') {
         end += line.len();
         let words = str::from_utf8(line)
             .ok()
             .filter(|line| line.ends_with('\n'));
-        match words.and_then(|line| line.trim_ascii().split_once(' ')) {
-            Some((MARKER, "attached")) => return Some((true, end)),
-            Some((MARKER, "created")) => return Some((false, end)),
-            _ => {}
-        }
+        let is_returning = match words.and_then(|line| line.trim_ascii().split_once(' ')) {
+            Some((MARKER, "attached")) => true,
+            Some((MARKER, "created")) => false,
+            _ => continue,
+        };
+        return Some(Marker { is_returning, end });
     }
     None
 }
@@ -713,6 +743,8 @@ fn program_name(command: &[u8]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::iter;
+
     use super::*;
 
     const SIZE: Size = Size {
@@ -787,8 +819,11 @@ mod tests {
 
         fn start(&mut self, start: &str) {
             let marker = format!("Welcome!\n\n{MARKER} {start}\n%begin 1 1 0\n%end 1 1 0\n");
-            // Too early: there may be no session yet.
-            assert_eq!(self.receive(&marker), "");
+            assert_eq!(
+                self.receive(&marker),
+                "",
+                "too early: there may be no session yet"
+            );
             let set_up = self.receive("%session-changed $1 tern-1\n");
             assert_eq!(commands(&set_up).len(), 2);
             assert!(!self.conversation.is_ready());
@@ -796,7 +831,7 @@ mod tests {
 
         /// Answers the first commands, and returns the next ones.
         fn set_up(&mut self) -> String {
-            let next = self.reply(&[&[], &[&state(SIZE, false)]]);
+            let next = self.reply(&[&[], &[&state(SIZE, /* is_alternate */ false)]]);
             let (subscriptions, rest) = next.split_once('\n').unwrap();
             let subscriptions: Vec<_> = subscriptions.split(" ; ").collect();
             assert_eq!(subscriptions.len(), 2);
@@ -825,7 +860,7 @@ mod tests {
         }
 
         fn events(&mut self) -> Vec<Event> {
-            std::iter::from_fn(|| self.conversation.next_event()).collect()
+            iter::from_fn(|| self.conversation.next_event()).collect()
         }
     }
 
@@ -843,7 +878,8 @@ mod tests {
         let Size { columns, rows } = size;
         let (alternate, bottom) = (u8::from(is_alternate), rows - 1);
         format!(
-            "%4|{columns}|{rows}|0|2|1|{alternate}|0|0|1|0|0|0|0|1|0|0|0|0|0|0|{bottom}||zsh|box|title|%4"
+            "%4|{columns}|{rows}|0|2|1|{alternate}|0|0|1|0|0|0|0|1|\
+             0|0|0|0|0|0|{bottom}||zsh|box|title|%4"
         )
     }
 
@@ -869,18 +905,24 @@ mod tests {
         let mut test = Test::new();
         test.start("created");
         assert!(!test.conversation.is_returning());
-        // The shell may be faster than the answer.
-        assert_eq!(test.receive("%output %4 $ \n"), "");
+        assert_eq!(
+            test.receive("%output %4 $ \n"),
+            "",
+            "the shell may be faster than the answer"
+        );
         assert_eq!(test.set_up(), "");
         assert_eq!(test.events(), [output("$ ")]);
 
         assert_eq!(test.send_keys(b"ls\r"), "send-keys -t %4 -H 6c 73 d\n");
-        // Many small pieces are shown at once, and other panes aren't Tern's.
         assert_eq!(
             test.receive("%output %4 a\n%output %5 x\n%output %4 b\n"),
             ""
         );
-        assert_eq!(test.events(), [output("ab")]);
+        assert_eq!(
+            test.events(),
+            [output("ab")],
+            "many small pieces are shown at once, and other panes aren't Tern's"
+        );
         assert_eq!(test.receive("%exit\n%output %4 c\n"), "");
         assert_eq!(test.events(), [CLOSED]);
         assert_eq!(test.send_keys(b"x"), "");
@@ -919,9 +961,12 @@ mod tests {
     fn brings_back_the_main_screen() {
         let mut test = Test::attached();
         assert!(test.conversation.is_returning());
-        // This is on the screen that's coming.
-        assert_eq!(test.receive("%output %4 early\n"), "");
-        let state = state(SIZE, false);
+        assert_eq!(
+            test.receive("%output %4 early\n"),
+            "",
+            "this is on the screen that's coming"
+        );
+        let state = state(SIZE, /* is_alternate */ false);
         let mut text = test
             .replies(
                 &[
@@ -951,10 +996,11 @@ mod tests {
         else {
             unreachable!("it was a screen above")
         };
-        // The rest of this sequence is in what comes later.
-        assert_eq!(unfinished, b"\x1b[3");
-        // The terminal has seen nothing of this pane yet.
-        assert!(!is_redraw);
+        assert_eq!(
+            unfinished, b"\x1b[3",
+            "the rest of this sequence is in what comes later"
+        );
+        assert!(!is_redraw, "the terminal has seen nothing of this pane yet");
         assert_eq!(events[1], output("later ─"));
     }
 
@@ -962,7 +1008,7 @@ mod tests {
     fn brings_back_a_full_screen_program() {
         let mut test = Test::attached();
         // The first request is for a main screen, and the answer says that it isn't one.
-        let state = state(SIZE, true);
+        let state = state(SIZE, /* is_alternate */ true);
         let request = test.reply(&[&[], &[], &[&state], &[], &["~"], &["~"]]);
         assert_eq!(commands(&request).len(), 7);
         assert!(test.events().is_empty());
@@ -993,14 +1039,17 @@ mod tests {
     #[test]
     fn looks_again_when_a_full_screen_program_ends() {
         let mut test = Test::created();
-        // As long as the terminal saw everything, it's right as it is.
         let on_and_off = alternate(true) + &alternate(false);
-        assert_eq!(test.receive(&(alternate(false) + &on_and_off)), "");
+        assert_eq!(
+            test.receive(&(alternate(false) + &on_and_off)),
+            "",
+            "as long as the terminal saw everything, it's right as it is"
+        );
         let wide = Size {
             columns: 30,
             rows: 3,
         };
-        let program = state(wide, true);
+        let program = state(wide, /* is_alternate */ true);
         assert_eq!(test.resize(30, 3).len(), 6);
         let request = test.reply(&[&[], &[], &[&program], &[], &["~"], &["~"]]);
         assert_eq!(commands(&request).len(), 7);
@@ -1016,7 +1065,7 @@ mod tests {
         assert_eq!(test.events().len(), 1);
         assert_eq!(test.receive(&alternate(true)), "");
         assert_eq!(commands(&test.receive(&alternate(false))).len(), 6);
-        let shell = state(wide, false);
+        let shell = state(wide, /* is_alternate */ false);
         test.reply(&[&[], &[], &[&shell], &[], &["$ vi"], &["$ vi", "", ""]]);
         assert_eq!(test.events().len(), 1);
         assert_eq!(test.receive(&on_and_off), "");
@@ -1026,15 +1075,20 @@ mod tests {
     #[test]
     fn asks_for_the_screen_when_the_width_changes() {
         let mut test = Test::created();
-        let state = |columns, rows| state(Size { columns, rows }, false);
-        // The keyboard only changes the height.
-        assert_eq!(test.resize(20, 2), ["resize-window -t %4 -x 20 -y 2"]);
+        let state = |columns, rows| state(Size { columns, rows }, /* is_alternate */ false);
+        assert_eq!(
+            test.resize(20, 2),
+            ["resize-window -t %4 -x 20 -y 2"],
+            "the keyboard only changes the height"
+        );
         test.reply(&[&[]]);
         assert!(test.resize(20, 2).is_empty());
         assert!(test.resize(0, 0).is_empty());
         assert_eq!(test.resize(30, 2).len(), 6);
-        // Turned back before the answer: that one is for the wrong size, so it's asked for again.
-        assert!(test.resize(20, 3).is_empty());
+        assert!(
+            test.resize(20, 3).is_empty(),
+            "turned back before the answer: that one is for the wrong size, so it's asked for again"
+        );
         let old = state(30, 2);
         let again = test.reply(&[&[], &[], &[&old], &[], &["a"], &["a", ""]]);
         assert_eq!(commands(&again)[0], "resize-window -t %4 -x 20 -y 3");
@@ -1043,17 +1097,27 @@ mod tests {
         let next = test.reply(&[&[], &[], &[&new], &[], &["b"], &["b", "", ""]]);
         assert_eq!(next, "");
 
-        // The new screen is on its way to the terminal, or was just handed over.
-        assert_eq!(test.resize(20, 2).len(), 6);
+        assert_eq!(
+            test.resize(20, 2).len(),
+            6,
+            "the new screen is on its way to the terminal"
+        );
         let shorter = state(20, 2);
         test.reply(&[&[], &[], &[&shorter], &[], &["c"], &["c", ""]]);
         assert!(screen(test.conversation.next_event().as_ref()).contains('b'));
         assert!(screen(test.conversation.next_event().as_ref()).contains('c'));
-        assert_eq!(test.resize(20, 3).len(), 6);
+        assert_eq!(
+            test.resize(20, 3).len(),
+            6,
+            "the new screen was just handed over"
+        );
         test.reply(&[&[], &[], &[&new], &[], &["b"], &["b", "", ""]]);
         assert_eq!(test.events().len(), 1);
-        // The terminal has shown it by the time it asks for more.
-        assert_eq!(test.resize(20, 2).len(), 1);
+        assert_eq!(
+            test.resize(20, 2).len(),
+            1,
+            "the terminal has shown it by the time it asks for more"
+        );
     }
 
     /// tmux may fill new rows with scrollback where SwiftTerm leaves them empty.
@@ -1087,7 +1151,7 @@ mod tests {
                 columns: 20,
                 rows: 4,
             },
-            false,
+            /* is_alternate */ false,
         );
         test.reply(&[&[], &[], &[&state], &[], &["a"], &["a", "", "", ""]]);
         let event = test.conversation.next_event();
@@ -1125,7 +1189,7 @@ mod tests {
             columns: 30,
             rows: 3,
         };
-        let state = state(wide, false);
+        let state = state(wide, /* is_alternate */ false);
         test.reply(&[&[], &[], &[&state], &[], &["a"], &["a", "", ""]]);
         assert_eq!(test.events().len(), 1);
         // After a pause something is missing in between, so it has to wait for the screen.
@@ -1142,7 +1206,7 @@ mod tests {
                 columns: 20,
                 rows: 1,
             },
-            false,
+            /* is_alternate */ false,
         );
         let next = test.reply(&[&[], &[], &[&half], &[], &["half"], &["half"]]);
         assert_eq!(next, "");
@@ -1160,7 +1224,7 @@ mod tests {
             columns: 30,
             rows: 3,
         };
-        let state = state(wide, false);
+        let state = state(wide, /* is_alternate */ false);
         test.reply(&[&[], &[], &[&state], &[], &["new"], &["new", "", ""]]);
         assert!(screen(test.conversation.next_event().as_ref()).contains("new"));
     }
@@ -1218,8 +1282,11 @@ mod tests {
             assert!(test.second().is_empty());
         }
         assert_eq!(test.second(), sign(1));
-        // Once a second, and not right away: it may never work.
-        assert_eq!(test.fail("ambiguous option: "), "");
+        assert_eq!(
+            test.fail("ambiguous option: "),
+            "",
+            "once a second, and not right away: it may never work"
+        );
         assert_eq!(test.second(), sign(2));
         test.fail("ambiguous option: ");
         assert_eq!(test.second(), sign(3));
@@ -1244,7 +1311,7 @@ mod tests {
             assert!(test.events().is_empty());
             // It's still on its way, so this is part of it.
             test.receive("%output %4 early\n");
-            let state = state(SIZE, false);
+            let state = state(SIZE, /* is_alternate */ false);
             test.reply(&[&[], &[], &[&state], &[], &["$ "], &["$ ", "", ""]]);
             assert_eq!(test.events().len(), 1);
         }
@@ -1260,8 +1327,7 @@ mod tests {
             test.resize(20, 6);
             test.resize(20, 7);
             assert_eq!(test.reply(&[&[], &[cut]]), "");
-            // The window is gone.
-            assert_eq!(test.fail("can't find window: %4"), "");
+            assert_eq!(test.fail("can't find window: %4"), "", "the window is gone");
         }
     }
 
@@ -1307,7 +1373,7 @@ mod tests {
             assert!(!test.reply(&[&[], &["%4|20"]]).is_empty());
         }
         test.set_up();
-        let state = state(SIZE, false);
+        let state = state(SIZE, /* is_alternate */ false);
         for _ in 0..2 {
             for _ in 1..MOST_CUT_ANSWERS {
                 assert!(
@@ -1327,7 +1393,7 @@ mod tests {
     /// Up to tmux 3.6 that's possible, and it isn't an answer that was cut short.
     #[test]
     fn a_program_may_have_a_line_break_in_its_name() {
-        let state = state(SIZE, false).replace("|zsh|", "|two\nlines|");
+        let state = state(SIZE, /* is_alternate */ false).replace("|zsh|", "|two\nlines|");
         let mut test = Test::new();
         test.start("created");
         assert!(!test.reply(&[&[], &[&state]]).is_empty());
@@ -1348,8 +1414,7 @@ mod tests {
     fn asks_once_for_missing_replies() {
         let mut test = Test::created();
         assert!(test.second().is_empty());
-        // Nothing is missing.
-        assert!(test.second().is_empty());
+        assert!(test.second().is_empty(), "nothing is missing");
         test.send_keys(b"x");
         assert!(!test.second().is_empty());
         assert!(test.second().is_empty());

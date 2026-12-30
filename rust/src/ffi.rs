@@ -89,7 +89,7 @@ impl TernSlice {
     ///
     /// # Safety
     /// `data` must point to `len` readable bytes that don't change during the call.
-    unsafe fn text(self) -> String {
+    unsafe fn to_text(self) -> String {
         // SAFETY: the caller's promise.
         String::from_utf8_lossy(unsafe { self.bytes() }).into_owned()
     }
@@ -862,7 +862,7 @@ pub unsafe extern "C" fn tern_connect(
     error: *mut Option<Box<TernError>>,
 ) -> NonNull<TernTask> {
     // SAFETY: what the options borrow is valid during this call.
-    let (username, key) = unsafe { (options.username.text(), (*options.key).0.clone()) };
+    let (username, key) = unsafe { (options.username.to_text(), (*options.key).0.clone()) };
     let stream = SwiftStream::new(options.transport);
     let closer = stream.closer();
     let check = options.host_key_check;
@@ -1102,14 +1102,12 @@ impl AnyChannel {
     }
 }
 
-impl From<Channel> for TernChannel {
-    fn from(channel: Channel) -> Self {
+impl TernChannel {
+    fn from_channel(channel: Channel) -> Self {
         Self(AnyChannel::Plain(Arc::new(channel)))
     }
-}
 
-impl From<Arc<Shell>> for TernChannel {
-    fn from(shell: Arc<Shell>) -> Self {
+    fn from_shell(shell: Arc<Shell>) -> Self {
         Self(AnyChannel::Tmux(shell))
     }
 }
@@ -1159,7 +1157,7 @@ pub unsafe extern "C" fn tern_connection_open_shell(
     let opening = unsafe { &*connection }.ssh.open_shell(columns, rows);
     // SAFETY: both stay valid for as long as the task exists.
     let (out, error) = unsafe { (Out::new(out), Out::new(error)) };
-    object_task(opening, TernChannel::from, out, error)
+    object_task(opening, TernChannel::from_channel, out, error)
 }
 
 /// Runs a command with an empty stdin and no terminal. Freeing the task early closes its channel.
@@ -1197,7 +1195,7 @@ pub unsafe extern "C" fn tern_connection_exec(
     let opening = unsafe { (*connection).ssh.exec(command.bytes().to_vec()) };
     // SAFETY: both stay valid for as long as the task exists.
     let (out, error) = unsafe { (Out::new(out), Out::new(error)) };
-    object_task(opening, TernChannel::from, out, error)
+    object_task(opening, TernChannel::from_channel, out, error)
 }
 
 /// What reading a channel gives. A shell in tmux has more to tell than any other channel.
@@ -1461,9 +1459,9 @@ impl TernTmuxServer {
     ///
     /// # Safety
     /// The slices must point to readable bytes that don't change during the call.
-    unsafe fn server(self) -> Server {
+    unsafe fn to_server(self) -> Server {
         // SAFETY: the caller's promise.
-        let (path, socket) = unsafe { (self.path.text(), self.socket.text()) };
+        let (path, socket) = unsafe { (self.path.to_text(), self.socket.to_text()) };
         Server {
             path,
             socket,
@@ -1499,21 +1497,22 @@ pub struct TernTmuxFindings {
     pub custom: TernTmuxProgram,
 }
 
-impl From<Option<Program>> for TernTmuxProgram {
-    fn from(program: Option<Program>) -> Self {
-        program.map_or_else(Self::default, |program| Self {
+impl From<Program> for TernTmuxProgram {
+    fn from(program: Program) -> Self {
+        Self {
             path: TernBuffer::new(program.path.into_bytes()),
             version: TernBuffer::new(program.version.into_bytes()),
-        })
+        }
     }
 }
 
 impl From<Search> for TernTmuxFindings {
     fn from(search: Search) -> Self {
+        let program = |found: Option<Program>| found.map(TernTmuxProgram::from).unwrap_or_default();
         Self {
             is_conclusive: search.is_conclusive,
-            found: search.found.into(),
-            custom: search.custom.into(),
+            found: program(search.found),
+            custom: program(search.custom),
         }
     }
 }
@@ -1554,7 +1553,7 @@ pub unsafe extern "C" fn tern_tmux_find(
 ) -> NonNull<TernTask> {
     let limit = Duration::from_millis(u64::from(timeout_ms));
     // SAFETY: the caller passes a live connection, and `custom_path` is valid during this call.
-    let finding = unsafe { (*connection).tmux.find(&custom_path.text(), limit) };
+    let finding = unsafe { (*connection).tmux.find(&custom_path.to_text(), limit) };
     // SAFETY: both stay valid for as long as the task exists.
     let (out, error) = unsafe { (Out::new(out), Out::new(error)) };
     task(
@@ -1611,14 +1610,14 @@ pub unsafe extern "C" fn tern_tmux_open(
 ) -> NonNull<TernTask> {
     // SAFETY: the caller passes a live connection, and the text is valid during this call.
     let opening = unsafe {
-        let (server, session) = (server.server(), session.text());
+        let (server, session) = (server.to_server(), session.to_text());
         (*connection)
             .tmux
             .open(&server, &session, size(columns, rows))
     };
     // SAFETY: both stay valid for as long as the task exists.
     let (out, error) = unsafe { (Out::new(out), Out::new(error)) };
-    object_task(opening, TernChannel::from, out, error)
+    object_task(opening, TernChannel::from_shell, out, error)
 }
 
 /// Lists the sessions on a tmux server, whoever made them.
@@ -1655,7 +1654,7 @@ pub unsafe extern "C" fn tern_tmux_sessions(
     error: *mut Option<Box<TernError>>,
 ) -> NonNull<TernTask> {
     // SAFETY: the caller passes a live connection, and the text is valid during this call.
-    let listing = unsafe { (*connection).tmux.sessions(&server.server()) };
+    let listing = unsafe { (*connection).tmux.sessions(&server.to_server()) };
     // SAFETY: both stay valid for as long as the task exists.
     let (out, error) = unsafe { (Out::new(out), Out::new(error)) };
     task(async move { listing.await.map(lines) }, out, error)
@@ -1714,8 +1713,10 @@ pub unsafe extern "C" fn tern_tmux_end(
     };
     // SAFETY: the caller passes a live connection, and the text is valid during this call.
     let ending = unsafe {
-        let sessions: Vec<_> = sessions.text().lines().map(str::to_owned).collect();
-        (*connection).tmux.end(&server.server(), &sessions, client)
+        let sessions: Vec<_> = sessions.to_text().lines().map(str::to_owned).collect();
+        (*connection)
+            .tmux
+            .end(&server.to_server(), &sessions, client)
     };
     // SAFETY: both stay valid for as long as the task exists.
     let (out, error) = unsafe { (Out::new(out), Out::new(error)) };
@@ -1794,7 +1795,7 @@ pub unsafe extern "C" fn tern_tmux_occupant(
     let asking = unsafe {
         (*connection)
             .tmux
-            .occupant(&server.server(), &session.text())
+            .occupant(&server.to_server(), &session.to_text())
     };
     // SAFETY: both stay valid for as long as the task exists.
     let (out, error) = unsafe { (Out::new(out), Out::new(error)) };
