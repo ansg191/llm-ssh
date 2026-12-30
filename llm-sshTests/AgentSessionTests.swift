@@ -127,6 +127,21 @@ struct AgentSessionTests: SessionTesting {
     return try await connection.agents().contains { $0.id == holderID }
   }
 
+  /// Waits until an agent has ended its first turn, whether or not Tern is there to see it.
+  ///
+  /// - Parameter holderID: What the agent was started as.
+  /// - Throws: An error if the test server can't be reached, or an `ExpectationFailedError` if the
+  ///   turn takes too long.
+  private func waitForEndOfTurn(of holderID: String) async throws {
+    let connection = try await TestServer.connect()
+    defer { connection.close() }
+    let output = "${XDG_STATE_HOME:-$HOME/.local/state}/tern/agents/\(holderID)/out"
+    let look =
+      "for i in $(seq 60); do grep -q end_turn \"\(output)\" && exit; sleep 0.5; done; exit 1"
+    let result = try await connection.exec(look)
+    try #require(result.exitStatus == 0, "\(result.output)")
+  }
+
   /// Ends the channel to an agent, and leaves the agent and the connection alone.
   ///
   /// - Parameter holderID: What the agent was started as.
@@ -234,7 +249,7 @@ struct AgentSessionTests: SessionTesting {
   func survivesDrop() async throws {
     try await runWithAgents {
       let agent = try await makeAgent()
-      let holderID = agent.record?.holderID
+      let holderID = try #require(agent.record?.holderID)
       agent.send("slow")
       try await wait(for: "the agent to work") { agent.state.phase == .working }
       try await lose()
@@ -243,7 +258,7 @@ struct AgentSessionTests: SessionTesting {
         Issue.record("The link is \(agent.link)")
         return
       }
-      try await Task.sleep(for: .seconds(3))
+      try await waitForEndOfTurn(of: holderID)
       await session.connect(openTerminal: false)
       try await wait(for: "the agent to be back") {
         agent.isAttached && agent.state.phase == .ready
