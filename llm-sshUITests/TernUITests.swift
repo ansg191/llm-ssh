@@ -170,10 +170,10 @@ struct TernUITests {
       text(containing: "Found \(os)", in: app).waitForExistence(timeout: 20),
       "Screen: \(screenText(app))"
     )
-    #expect(
-      app.buttons.containing(NSPredicate(format: "label CONTAINS %@", os)).firstMatch.exists
-        || app.staticTexts[os].exists
-    )
+    // The form only has the rows that are on the screen.
+    let row = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", os)).firstMatch
+    for _ in 0..<5 where !row.exists && !app.staticTexts[os].exists { app.swipeUp() }
+    #expect(row.exists || app.staticTexts[os].exists)
   }
 
   @Test func showsEachFeaturesDefaultModel() {
