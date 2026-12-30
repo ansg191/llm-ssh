@@ -133,6 +133,8 @@ struct Phone {
     agents: Agents,
     programs: Programs,
     link: Arc<watch::Sender<Link>>,
+    /// How many more channels the server refuses.
+    refusals: Arc<AtomicUsize>,
 }
 
 impl Phone {
@@ -143,11 +145,13 @@ impl Phone {
     async fn connect(programs: Programs) -> Self {
         let mut setup = Setup::default();
         setup.server.programs = Some(programs.clone());
+        let refusals = setup.server.refusals.clone();
         let live = setup.connect().await.unwrap();
         Self {
             agents: Agents::new(Arc::new(live.connection)),
             programs,
             link: live.link,
+            refusals,
         }
     }
 
@@ -394,4 +398,19 @@ async fn says_what_is_missing() {
     assert_eq!(names, ["sh"]);
     let mut chat = phone.chat(None).await;
     assert_eq!(chat.close_reason().await, Closed::Gone);
+}
+
+#[tokio::test]
+async fn waits_for_room_on_the_server() {
+    let phone = Phone::new().await;
+    phone.refusals.store(2, Ordering::SeqCst);
+    phone.start("one", true).await;
+    phone.refusals.store(2, Ordering::SeqCst);
+    let mut chat = phone.chat(None).await;
+    chat.open_session().await;
+
+    // But not forever.
+    phone.refusals.store(usize::MAX, Ordering::SeqCst);
+    let agents = ssh_tests::within(LIMIT, phone.agents.list()).await;
+    assert_eq!(agents.unwrap_err().code, TernErrorCode::ChannelRefused);
 }

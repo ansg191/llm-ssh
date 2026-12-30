@@ -15,6 +15,7 @@ use crate::task;
 
 use super::changes::{Action, Change, Closed};
 use super::command;
+use super::connection::when_there_is_room;
 use super::conversation::Conversation;
 use super::log::End;
 
@@ -72,7 +73,7 @@ impl Agent {
             (shared.attachment, shared.conversation.attach())
         };
         let command = command::attach(&id, offset).into_bytes();
-        let channel = connection.exec_with_input(command).await?;
+        let channel = when_there_is_room(|| connection.exec_with_input(command.clone())).await?;
         let agent = Arc::new(Self {
             id,
             connection,
@@ -162,7 +163,8 @@ impl Agent {
             .converse(Conversation::attach)
             .ok_or(TernErrorCode::ConnectionClosed)?;
         let command = command::attach(&self.id, offset).into_bytes();
-        let channel = self.connection.exec_with_input(command).await?;
+        let channel =
+            when_there_is_room(|| self.connection.exec_with_input(command.clone())).await?;
         *self.channel.lock().expect("no holder panicked") = Arc::new(channel);
         Ok(())
     }

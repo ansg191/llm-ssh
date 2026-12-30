@@ -4,6 +4,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::time::{self, Instant};
+
 use crate::error::{Error, Result, TernErrorCode};
 use crate::remote::{self, Answer};
 use crate::ssh::Connection;
@@ -16,6 +18,11 @@ use super::command::{self, Folder, Held, Program, Start, StartFailure};
 const ANSWER_TIME: Duration = Duration::from_secs(20);
 /// How long some agents may take to stop. The script gives each one a few seconds to save its work.
 const STOP_TIME: Duration = Duration::from_secs(40);
+/// How long the server may have no room for a channel. sshd counts a closed one until its program
+/// has ended, and what reads from an agent takes a second to notice.
+const FULL_TIME: Duration = Duration::from_secs(5);
+/// The time until Tern asks for a channel again.
+const FULL_PAUSE: Duration = Duration::from_millis(250);
 
 /// Does things with agents over one connection. The futures do nothing until the first poll.
 #[derive(Debug, Clone)]
@@ -43,7 +50,7 @@ impl Agents {
         let command = command::folders(path);
         let connection = self.connection.clone();
         async move {
-            let answer = remote::run(&connection, command, ANSWER_TIME).await?;
+            let answer = run(&connection, &command, ANSWER_TIME).await?;
             command::folder(&answer.output).ok_or_else(|| {
                 let is_missing = answer.exit_status == Some(1);
                 if is_missing {
@@ -69,7 +76,7 @@ impl Agents {
             if !is_valid {
                 return Err(TernErrorCode::Internal.into());
             }
-            let answer = remote::run(&connection, command, ANSWER_TIME).await?;
+            let answer = run(&connection, &command, ANSWER_TIME).await?;
             command::started(&answer.output).map_err(|error| match error {
                 StartFailure::FolderMissing => TernErrorCode::FolderMissing.into(),
                 StartFailure::Explained { reason } => {
@@ -118,8 +125,33 @@ impl Agents {
     {
         let connection = self.connection.clone();
         async move {
-            let answer = remote::run(&connection, command, limit).await?;
+            let answer = run(&connection, &command, limit).await?;
             read(&answer.output).ok_or_else(|| failure(&answer))
+        }
+    }
+}
+
+/// Runs a script once the server has room for it.
+async fn run(connection: &Connection, command: &str, limit: Duration) -> Result<Answer> {
+    when_there_is_room(|| remote::run(connection, command.to_owned(), limit)).await
+}
+
+/// Does something that needs a channel, again and again while the server refuses to open one.
+///
+/// That's safe to repeat, since nothing runs without a channel.
+pub(super) async fn when_there_is_room<T, F>(mut attempt: impl FnMut() -> F) -> Result<T>
+where
+    F: Future<Output = Result<T>>,
+{
+    let start = Instant::now();
+    loop {
+        match attempt().await {
+            Err(error)
+                if error.code == TernErrorCode::ChannelRefused && start.elapsed() < FULL_TIME =>
+            {
+                time::sleep(FULL_PAUSE).await;
+            }
+            result => return result,
         }
     }
 }
