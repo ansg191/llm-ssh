@@ -626,7 +626,8 @@ impl Conversation {
             options: Vec::new(),
         };
         // One at a time, so that an option of a new kind is still there to choose.
-        let options = params["options"].as_array_mut().map(mem::take);
+        let options = params.get_mut("options").and_then(Value::as_array_mut);
+        let options = options.map(mem::take);
         for mut option in options.unwrap_or_default() {
             let kind = match parse::<AcpPermissionOption>(option.clone()).map(|o| o.kind) {
                 Some(PermissionOptionKind::AllowOnce) => PermissionKind::AllowOnce,
@@ -635,7 +636,7 @@ impl Conversation {
                 Some(PermissionOptionKind::RejectAlways) => PermissionKind::RejectAlways,
                 _ => PermissionKind::Other,
             };
-            if let Value::String(id) = option["optionId"].take() {
+            if let Some(Value::String(id)) = option.get_mut("optionId").map(Value::take) {
                 let name = option["name"].as_str().unwrap_or(&id).to_owned();
                 permission.options.push(PermissionOption { id, name, kind });
             }
@@ -644,7 +645,8 @@ impl Conversation {
         if input.as_object().is_some_and(|input| !input.is_empty()) {
             permission.input = serde_json::to_string_pretty(input).ok();
         }
-        if let Some(call) = parse::<ToolCallUpdate>(params["toolCall"].take()) {
+        let call = params.get_mut("toolCall").map(Value::take);
+        if let Some(call) = call.and_then(parse::<ToolCallUpdate>) {
             // Another session's tool, a subagent's, isn't part of this conversation.
             let session = params["sessionId"].as_str();
             if session == self.state.session_id.as_deref() {
@@ -1491,6 +1493,25 @@ mod tests {
         assert_eq!(again.take_outgoing(), "");
         assert_eq!(again.permissions, chat.tern.permissions);
         assert_eq!(again.permissions.len(), 1);
+    }
+
+    /// A panic would end the app, and do so again whenever it reads the conversation.
+    #[test]
+    fn survives_a_permission_request_of_the_wrong_shape() {
+        for params in [
+            json!([]),
+            json!("a"),
+            json!(1),
+            json!({"options": 1, "toolCall": 1}),
+            json!({"options": ["a", ["b"], 1, null], "toolCall": ["c"]}),
+        ] {
+            let mut chat = Chat::ready();
+            chat.says(&json!({
+                "jsonrpc": "2.0", "id": 1, "method": REQUEST_PERMISSION, "params": params,
+            }));
+            assert_eq!(chat.phase(), Phase::NeedsYou, "{params}");
+            assert_eq!(chat.view().1[0].options, [], "{params}");
+        }
     }
 
     /// Writes examples of everything for the Swift side, or checks that they are up to date.
