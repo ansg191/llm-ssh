@@ -1094,12 +1094,15 @@ struct TmuxSessionTests: SessionTesting {
       )
       defer { shell.close() }
       let client = try #require(try await tmux.clients().first)
-      // Bursts of output, as from a build, with a line for each outside of tmux. The loop starts no
-      // programs: that many take all that a small computer has, and nothing else gets an answer.
+      // Bursts of output, as from a build, with a line for each outside of tmux. It takes many to
+      // fill all buffers on the way. After those, a few show that the program still runs, and leave
+      // a small computer the time to answer.
       let log = "/tmp/\(tmux.socket)-log"
       let loop = """
-        x=$(head -c 60000 /dev/zero | tr '\\0' x); \
-        while :; do printf %s "$x"; echo burst >>\(log); done
+        x=$(head -c 600000 /dev/zero | tr '\\0' x); \
+        burst() { printf %s "$x"; echo burst >>\(log); sleep $1; }; \
+        for i in $(seq 100); do burst 0.05; done; \
+        while :; do burst 0.2; done
         """
       let target = "-t '=tern-stalled:'"
       try await tmux.run("send-keys \(target) -l \(ShellSession.shellQuote(loop))")
