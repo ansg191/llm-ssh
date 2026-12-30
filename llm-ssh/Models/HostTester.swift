@@ -3,7 +3,7 @@ import Observation
 import SwiftData
 
 /// Tries a host's settings from the editor before they're saved: connects once, checks the host
-/// key like a real session would, and reads the OS and version.
+/// key like a real session would, reads the OS and version, and looks for tmux.
 @Observable
 final class HostTester {
   enum State: Equatable {
@@ -20,6 +20,13 @@ final class HostTester {
     var user: String
     var proxyJump: String
     var identity: IdentityRecord?
+    var tmuxPath = ""
+  }
+
+  /// What a test found on the server, as far as it could be read.
+  struct Findings {
+    var os: OSDetector.Result?
+    var tmux: TmuxDetection?
   }
 
   private(set) var state: State = .idle
@@ -37,12 +44,13 @@ final class HostTester {
     return false
   }
 
-  /// Runs the test; onDetected gets the OS when it could be read.
-  func test(
-    _ settings: Settings,
-    context: ModelContext,
-    onDetected: @escaping (OSDetector.Result) -> Void
-  ) {
+  /// Runs the test, and cancels the one before.
+  ///
+  /// - Parameters:
+  ///   - settings: What to try.
+  ///   - context: Has the keys to sign in with, and the host keys that the user trusts.
+  ///   - onDetected: Gets what the test found once it could sign in.
+  func test(_ settings: Settings, context: ModelContext, onDetected: @escaping (Findings) -> Void) {
     task?.cancel()
     attempt += 1
     // The test before this one takes its question with it.
@@ -67,7 +75,7 @@ final class HostTester {
     _ settings: Settings,
     attempt: Int,
     context: ModelContext,
-    onDetected: @escaping (OSDetector.Result) -> Void
+    onDetected: @escaping (Findings) -> Void
   ) async {
     guard attempt == self.attempt else { return }
     let hostname = settings.hostname
@@ -118,20 +126,14 @@ final class HostTester {
       try Task.checkCancellation()
 
       state = .testing("Reading the OS…")
-      let result = try? await connection?.exec(OSDetector.command, timeout: .seconds(15))
+      let os = try? await connection?.exec(OSDetector.command, timeout: .seconds(15))
+      // On its own, since csh and its kin can't read it.
+      let tmux = try? await connection?.findTmux(customPath: settings.tmuxPath)
       connection?.close()
       guard attempt == self.attempt else { return }
-      if let output = result?.output, let detected = OSDetector.parse(output) {
-        onDetected(detected)
-        let label =
-          detected.family == .other
-          ? detected.version : "\(detected.family.displayName) \(detected.version)"
-        state = .succeeded(
-          "Connected as \(settings.user). Found \(label.trimmingCharacters(in: .whitespaces))."
-        )
-      } else {
-        state = .succeeded("Connected as \(settings.user). Couldn't tell which OS it runs.")
-      }
+      let findings = Findings(os: (os?.output).flatMap(OSDetector.parse), tmux: tmux)
+      onDetected(findings)
+      state = .succeeded(Self.report(findings, settings: settings))
     } catch {
       connection?.close()
       guard attempt == self.attempt else { return }
@@ -150,6 +152,18 @@ final class HostTester {
         state = .failed(error.localizedDescription)
       }
     }
+  }
+
+  /// Says who signed in and what was found.
+  static func report(_ findings: Findings, settings: Settings) -> String {
+    let tmux = TmuxAvailability(findings.tmux, customPath: settings.tmuxPath).program?.label
+    guard let os = findings.os else {
+      return "Connected as \(settings.user). Couldn't tell which OS it runs."
+        + (tmux.map { " Found \($0)." } ?? "")
+    }
+    let label = os.family == .other ? os.version : "\(os.family.displayName) \(os.version)"
+    let found = [label.trimmingCharacters(in: .whitespaces), tmux].compactMap(\.self)
+    return "Connected as \(settings.user). Found \(found.joined(separator: " and "))."
   }
 
   /// The same trust rules as a session: known keys pass, a changed key fails, a new key asks.

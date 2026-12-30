@@ -27,20 +27,44 @@ nonisolated enum RustRuntime {
 
   /// Runs a task that ends with an object or an error.
   ///
-  /// Throws `CancellationError`, and drops the future, if this Swift task is cancelled first.
-  @concurrent
+  /// The future is dropped if this Swift task is cancelled first.
+  ///
+  /// - Parameter start: Makes the task, on the caller's actor.
+  /// - Returns: The object, for the caller to free.
+  /// - Throws: `CancellationError` if this Swift task is cancelled first, or a `RustError`.
   static func object(
     _ start: (
       _ out: UnsafeMutablePointer<OpaquePointer?>, _ error: UnsafeMutablePointer<OpaquePointer?>
     ) -> OpaquePointer?
   ) async throws -> OpaquePointer {
+    guard let object = try await unsafe value(nil, start) else { throw RustError.unexplained }
+    return unsafe object
+  }
+
+  /// Runs a task that ends with a value or an error.
+  ///
+  /// The future is dropped if this Swift task is cancelled first.
+  ///
+  /// - Parameters:
+  ///   - initial: What the result holds until Rust writes it.
+  ///   - start: Makes the task. It runs on the caller's actor before this waits for anything, so
+  ///     calls from there reach Rust in their order. Only the polling happens elsewhere.
+  /// - Returns: What Rust wrote.
+  /// - Throws: `CancellationError` if this Swift task is cancelled first, or a `RustError`.
+  static func value<Value>(
+    _ initial: Value,
+    _ start: (
+      _ out: UnsafeMutablePointer<Value>,
+      _ error: UnsafeMutablePointer<OpaquePointer?>
+    ) -> OpaquePointer?
+  ) async throws -> Value {
     // Rust writes here during a poll, so these have to outlive the task.
-    let out = unsafe Slot<OpaquePointer?>(nil)
+    let out = Slot(initial)
     let error = unsafe Slot<OpaquePointer?>(nil)
     guard let task = unsafe start(out.pointer, error.pointer) else { throw RustError.unexplained }
     guard await unsafe RustTask(task).finishUnlessCancelled() else { throw CancellationError() }
-    if let object = unsafe out.value { return unsafe object }
-    throw RustError(unsafe OwnedError(owning: error.value))
+    if let error = unsafe OwnedError(owning: error.value) { throw RustError(error) }
+    return unsafe out.value
   }
 }
 
@@ -330,6 +354,20 @@ extension TernBuffer {
   nonisolated consuming func take<Copy>(_ copy: (UnsafeBufferPointer<UInt8>) -> Copy) -> Copy {
     defer { unsafe tern_buffer_free(self) }
     return unsafe copy(UnsafeBufferPointer(start: data, count: Int(len)))
+  }
+
+  /// Takes the bytes as text.
+  ///
+  /// Call this once, as with `take`.
+  nonisolated consuming func takeString() -> String {
+    unsafe take { unsafe String(decoding: $0, as: UTF8.self) }
+  }
+
+  /// Takes the bytes as text, line by line.
+  ///
+  /// Call this once, as with `take`.
+  nonisolated consuming func takeLines() -> [String] {
+    unsafe takeString().split(separator: "\n").map(String.init)
   }
 }
 

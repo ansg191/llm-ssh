@@ -14,8 +14,8 @@
 /// Why an operation failed. Swift maps each code to its own error type and wording.
 ///
 /// The numbers are part of the C interface: add new ones, never renumber. `code >> 4` is the
-/// group: 1 for the handshake, 2 for signing in, 3 for the connection, 4 for channels and 5 for
-/// keys.
+/// group: 1 for the handshake, 2 for signing in, 3 for the connection, 4 for channels, 5 for keys
+/// and 6 for tmux.
 typedef enum TernErrorCode {
   /// Something in this library went wrong that no one planned for (AWS-LC failing, say).
   TernErrorCode_Internal = 1,
@@ -75,6 +75,10 @@ typedef enum TernErrorCode {
   TernErrorCode_KeyUnsupported = 84,
   /// The key breaks Tern's key policy. The detail says how.
   TernErrorCode_KeyDisallowed = 85,
+  /// tmux gave up or complained. The detail is its reason, if it gave one.
+  TernErrorCode_TmuxFailed = 96,
+  /// tmux didn't answer in time.
+  TernErrorCode_TmuxSilent = 97,
 } TernErrorCode;
 
 /// How a receive or a send went.
@@ -100,14 +104,6 @@ typedef enum TernKeyKind {
   /// Post-quantum ML-DSA-87. Only as an external key, as above.
   TernKeyKind_MlDsa87 = 5,
 } TernKeyKind;
-
-/// What happened on a channel.
-typedef enum TernChannelEventKind {
-  /// The program wrote `output`. stdout and stderr come interleaved.
-  TernChannelEventKind_Output = 1,
-  /// The channel is closed. There is nothing more to read.
-  TernChannelEventKind_Closed = 2,
-} TernChannelEventKind;
 
 /// One shell or command.
 typedef struct TernChannel TernChannel;
@@ -311,20 +307,106 @@ typedef struct TernConnectOptions {
   uint32_t greeting_timeout_ms;
 } TernConnectOptions;
 
-/// What reading a channel gives.
-typedef struct TernChannelEvent {
-  /// What happened. It decides which of the other fields count.
-  enum TernChannelEventKind kind;
-  /// What the program wrote. Empty for `Closed`.
-  struct TernBuffer output;
+/// What reading a channel gives. A shell in tmux has more to tell than any other channel.
+///
+/// In C, this is the `tag` of a `TernChannelEvent`. It says which member of the union is there, and
+/// only that one may be read. Buffers in it are to be freed with `tern_buffer_free`.
+typedef enum TernChannelEvent_Tag {
+  /// The channel is closed. There is nothing more to read.
+  TernChannelEvent_Closed,
+  /// The program wrote this, for the terminal to print. stdout and stderr come interleaved.
+  TernChannelEvent_Output,
+  /// A new start for everything on screen and in the scrollback. Only from tmux.
+  TernChannelEvent_Screen,
+  /// The terminal has become taller, and by now the cursor is on this row, counted from 0 at the
+  /// top of the screen. If the terminal has it elsewhere, it shows something else than tmux: see
+  /// `tern_channel_redraw`. Only from tmux.
+  TernChannelEvent_CursorRow,
+  /// Another program has the terminal. This is its name as UTF-8, or empty if that's the shell
+  /// itself. Only from tmux.
+  TernChannelEvent_Program,
+} TernChannelEvent_Tag;
+
+typedef struct TernChannelEvent_Closed_Body {
   /// Whether `exit_status` counts. False if a signal ended the program, or the channel closed
-  /// first.
+  /// first. Always false in tmux.
   bool has_exit_status;
   /// What the program exited with.
   uint32_t exit_status;
-  /// The channel closed because the whole connection went away.
+  /// Whether the whole connection went away.
   bool connection_lost;
+} TernChannelEvent_Closed_Body;
+
+typedef struct TernChannelEvent_Screen_Body {
+  /// What the terminal has to print for it.
+  struct TernBuffer output;
+  /// The start of an escape sequence that the program hasn't finished yet. Print it last,
+  /// after anything that the screen doesn't know about the terminal.
+  struct TernBuffer unfinished;
+  /// Whether the terminal has shown all of the output so far, and only needs it laid out
+  /// again. Then it should keep the modes that tmux doesn't know.
+  bool is_redraw;
+} TernChannelEvent_Screen_Body;
+
+typedef struct TernChannelEvent {
+  TernChannelEvent_Tag tag;
+  union {
+    TernChannelEvent_Closed_Body closed;
+    struct {
+      struct TernBuffer output;
+    };
+    TernChannelEvent_Screen_Body screen;
+    struct {
+      uint32_t cursor_row;
+    };
+    struct {
+      struct TernBuffer program;
+    };
+  };
 } TernChannelEvent;
+
+/// A tmux on a host. Both buffers are to be freed with `tern_buffer_free`.
+typedef struct TernTmuxProgram {
+  /// Where it is, as UTF-8. Empty if there is none.
+  struct TernBuffer path;
+  /// What `tmux -V` prints after the name, such as `3.2a`, cleaned so that it's safe to show.
+  struct TernBuffer version;
+} TernTmuxProgram;
+
+/// What a look for tmux found.
+typedef struct TernTmuxFindings {
+  /// Whether the server got to the end of the search. If not, nobody knows what is there: some
+  /// servers only offer a menu, say.
+  bool is_conclusive;
+  /// The one on the PATH, or else in a usual place.
+  struct TernTmuxProgram found;
+  /// What is at the custom path, if that's a tmux.
+  struct TernTmuxProgram custom;
+} TernTmuxFindings;
+
+/// Tern's own tmux server on a host. All text in it is UTF-8, and borrowed during the call.
+typedef struct TernTmuxServer {
+  /// Where tmux is on the host.
+  struct TernSlice path;
+  /// The name of the server's socket, which keeps it apart from the user's own.
+  struct TernSlice socket;
+  /// The color of text in the terminal as 0xRRGGBB, for programs that ask.
+  uint32_t foreground;
+  /// The color behind it.
+  uint32_t background;
+  /// How many seconds pass between two looks at whether Tern is still there. When it isn't, the
+  /// server lets go of the connection. The session goes on.
+  uint32_t check_interval_s;
+} TernTmuxServer;
+
+/// Which program has a terminal.
+typedef struct TernTmuxOccupant {
+  /// It's the shell, which waits at its prompt.
+  bool is_shell;
+  /// The name of any other program as UTF-8, cleaned so that it's safe to show. Empty if nobody
+  /// knows it. To free with `tern_buffer_free`.
+  struct TernBuffer program;
+} TernTmuxOccupant;
 
 /// Wipes a buffer and frees it.
 ///
@@ -766,6 +848,10 @@ void tern_connection_free(struct TernConnection *connection);
 
 /// Opens a login shell in a terminal. Freeing the task early closes the shell.
 ///
+/// The server is asked for the channel during this call, so channels open in the order of the
+/// calls. That counts if the server allows only so many. If ten messages are waiting to leave
+/// already, the order isn't certain.
+///
 /// # Arguments
 /// - `connection`: the connection to open it on.
 /// - `columns`: the width of the terminal in characters.
@@ -795,6 +881,8 @@ struct TernTask *tern_connection_open_shell(const struct TernConnection *connect
                                             struct TernError **error);
 
 /// Runs a command with an empty stdin and no terminal. Freeing the task early closes its channel.
+///
+/// The server is asked for the channel during this call, as in `tern_connection_open_shell`.
 ///
 /// # Arguments
 /// - `connection`: the connection to run it on.
@@ -827,7 +915,7 @@ struct TernTask *tern_connection_exec(const struct TernConnection *connection,
 ///
 /// # Arguments
 /// - `channel`: the channel to read. One read at a time. Closing or freeing it ends the read.
-/// - `event`: gets the event, whose `output` is to be freed with `tern_buffer_free`. After `Closed`
+/// - `event`: gets the event, whose buffers are to be freed with `tern_buffer_free`. After `Closed`
 ///   there is nothing more to read. NULL if nobody wants it, which loses the output.
 ///
 /// # Returns
@@ -841,6 +929,9 @@ struct TernTask *tern_channel_read(const struct TernChannel *channel,
 
 /// Queues bytes for the program's stdin. They leave in the order they were written. Once the
 /// channel is closed, they are dropped.
+///
+/// If the program doesn't read them, they wait. When more than 64 MB would be waiting, the channel
+/// closes instead. In tmux, one byte counts as about three.
 ///
 /// # Arguments
 /// - `channel`: the channel of a shell. The stdin of a command has already ended.
@@ -863,6 +954,28 @@ void tern_channel_write(const struct TernChannel *channel, struct TernSlice data
 /// `channel` must point to a live channel.
 void tern_channel_resize(const struct TernChannel *channel, uint32_t columns, uint32_t rows);
 
+/// Asks for the whole screen, which comes as a `Screen`, for a terminal that shows something else
+/// than tmux. Does nothing unless the channel is from `tern_tmux_open`.
+///
+/// # Arguments
+/// - `channel`: the channel of a shell in tmux.
+///
+/// # Safety
+/// `channel` must point to a live channel.
+void tern_channel_redraw(const struct TernChannel *channel);
+
+/// Whether the shell is one that was there before the channel.
+///
+/// # Arguments
+/// - `channel`: the channel to look at.
+///
+/// # Returns
+/// True if `tern_tmux_open` found the session. False for a new shell, and for any other channel.
+///
+/// # Safety
+/// `channel` must point to a live channel.
+bool tern_channel_is_returning(const struct TernChannel *channel);
+
 /// Whether the channel can still be used.
 ///
 /// # Arguments
@@ -876,7 +989,7 @@ void tern_channel_resize(const struct TernChannel *channel, uint32_t columns, ui
 bool tern_channel_is_active(const struct TernChannel *channel);
 
 /// Closes the channel. A read that is waiting finishes at once; the server may take longer to stop
-/// the program.
+/// the program. A shell in tmux goes on without the channel.
 ///
 /// # Arguments
 /// - `channel`: the channel to close. It still has to be freed. If it's closed already, nothing
@@ -895,5 +1008,198 @@ void tern_channel_close(const struct TernChannel *channel);
 /// `channel` must be NULL or a channel from this library that nobody freed yet. Nobody may be using
 /// it, and nobody may use it again.
 void tern_channel_free(struct TernChannel *channel);
+
+/// Looks for tmux on the server, without starting it.
+///
+/// # Arguments
+/// - `connection`: the connection to look on.
+/// - `custom_path`: another path to look at, as UTF-8. It may start with `~/`. Empty if there is
+///   none. It is copied.
+/// - `timeout_ms`: how long the search may take, in milliseconds. After that it's inconclusive.
+/// - `out`: gets what it found, whose buffers are to be freed with `tern_buffer_free`. Set only on
+///   success. NULL if nobody wants it.
+/// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
+///   nobody wants it.
+///
+/// # Returns
+/// A task to poll with `tern_task_poll` and to free with `tern_task_free`. Never NULL.
+///
+/// # Errors
+/// - `ChannelRefused`: the server refused to open a channel. The detail says why.
+/// - `ExecRefused`: the server refused the command.
+/// - `ConnectionClosed`, or what `tern_connection_wait_closed` reports: the connection ended.
+/// - `Internal`: something in this library went wrong.
+///
+/// # Safety
+/// `connection` must point to a live connection. `custom_path` must be readable, and not change,
+/// during the call. `out` and `error` must each be NULL or valid for writes from any thread until
+/// the task has finished or is freed.
+struct TernTask *tern_tmux_find(const struct TernConnection *connection,
+                                struct TernSlice custom_path,
+                                uint32_t timeout_ms,
+                                struct TernTmuxFindings *out,
+                                struct TernError **error);
+
+/// Opens the shell in a tmux session, or makes the session if it isn't there. Freeing the task
+/// early lets go of it, but once the server is starting it, that gets to its end first.
+///
+/// tmux may crash if two things start or end at the same time. So this waits for the ones before
+/// it on this connection, and for `tern_tmux_end`, in the order of the calls. If tmux didn't answer
+/// one of them, those that were waiting fail at once.
+///
+/// # Arguments
+/// - `connection`: the connection to open it on.
+/// - `server`: the tmux server that has the session.
+/// - `session`: the session's name, as UTF-8 without `:` or `.`, which tmux wouldn't keep. It is
+///   copied.
+/// - `columns`: the width of the terminal in characters.
+/// - `rows`: the height of the terminal in characters.
+/// - `out`: gets the channel, to free with `tern_channel_free`. Set only on success, which means
+///   that the session exists. NULL if nobody wants it, which closes the channel.
+/// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
+///   nobody wants it.
+///
+/// # Returns
+/// A task to poll with `tern_task_poll` and to free with `tern_task_free`. Never NULL.
+///
+/// # Errors
+/// - `TmuxFailed`: tmux couldn't start or gave up. The detail is its reason, if it gave one.
+/// - `TmuxSilent`: tmux didn't answer in time, this call or one that it was waiting for.
+/// - `ChannelRefused`: the server refused to open a channel. The detail says why.
+/// - `ExecRefused`: the server refused the command.
+/// - `ConnectionClosed`, or what `tern_connection_wait_closed` reports: the connection ended, or
+///   `tern_tmux_finish` was called before this began to open the shell.
+/// - `Internal`: something in this library went wrong.
+///
+/// # Safety
+/// `connection` must point to a live connection. `session` and the text in `server` must be
+/// readable, and not change, during the call. `out` and `error` must each be NULL or valid for
+/// writes from any thread until the task has finished or is freed.
+struct TernTask *tern_tmux_open(const struct TernConnection *connection,
+                                struct TernTmuxServer server,
+                                struct TernSlice session,
+                                uint32_t columns,
+                                uint32_t rows,
+                                struct TernChannel **out,
+                                struct TernError **error);
+
+/// Lists the sessions on a tmux server, whoever made them.
+///
+/// # Arguments
+/// - `connection`: the connection to ask on.
+/// - `server`: the tmux server to ask. If it isn't running, it has no sessions.
+/// - `out`: gets the names as UTF-8, one per line, to free with `tern_buffer_free`. Set only on
+///   success. NULL if nobody wants it.
+/// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
+///   nobody wants it.
+///
+/// # Returns
+/// A task to poll with `tern_task_poll` and to free with `tern_task_free`. Never NULL.
+///
+/// # Errors
+/// - `TmuxFailed`: tmux didn't say.
+/// - `TmuxSilent`: tmux didn't answer in time.
+/// - `ChannelRefused`: the server refused to open a channel. The detail says why.
+/// - `ExecRefused`: the server refused the command.
+/// - `ConnectionClosed`, or what `tern_connection_wait_closed` reports: the connection ended.
+/// - `Internal`: something in this library went wrong.
+///
+/// # Safety
+/// `connection` must point to a live connection. The text in `server` must be readable, and not
+/// change, during the call. `out` and `error` must each be NULL or valid for writes from any thread
+/// until the task has finished or is freed.
+struct TernTask *tern_tmux_sessions(const struct TernConnection *connection,
+                                    struct TernTmuxServer server,
+                                    struct TernBuffer *out,
+                                    struct TernError **error);
+
+/// Ends tmux sessions and everything that runs in them. It waits for its turn like
+/// `tern_tmux_open`.
+///
+/// # Arguments
+/// - `connection`: the connection to use.
+/// - `server`: the tmux server that has the sessions.
+/// - `sessions`: their names as UTF-8, one per line. Those that aren't there are fine. Without any,
+///   this only closes `client`.
+/// - `client`: a channel from `tern_tmux_open` to close first, which has to wait for its turn as
+///   well. NULL if there is none. It still has to be freed, but only once the task has finished or
+///   is freed: freeing it closes it at once, without waiting for the turn.
+/// - `out`: gets the names of those that were there as UTF-8, one per line, to free with
+///   `tern_buffer_free`. Set only on success. NULL if nobody wants it.
+/// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
+///   nobody wants it.
+///
+/// # Returns
+/// A task to poll with `tern_task_poll` and to free with `tern_task_free`. Never NULL.
+///
+/// # Errors
+/// - `TmuxFailed`: tmux couldn't run.
+/// - `TmuxSilent`: tmux didn't answer in time, this call or one that it was waiting for.
+/// - `ChannelRefused`: the server refused to open a channel. The detail says why.
+/// - `ExecRefused`: the server refused the command.
+/// - `ConnectionClosed`, or what `tern_connection_wait_closed` reports: the connection ended.
+/// - `Internal`: something in this library went wrong.
+///
+/// # Safety
+/// `connection` must point to a live connection, and `client` must be NULL or point to a live
+/// channel. `sessions` and the text in `server` must be readable, and not change, during the call.
+/// `out` and `error` must each be NULL or valid for writes from any thread until the task has
+/// finished or is freed.
+struct TernTask *tern_tmux_end(const struct TernConnection *connection,
+                               struct TernTmuxServer server,
+                               struct TernSlice sessions,
+                               const struct TernChannel *client,
+                               struct TernBuffer *out,
+                               struct TernError **error);
+
+/// Gets ready to close the connection: waits until everything is done that was to start or end in
+/// tmux so far.
+///
+/// From this call on, shells that `tern_tmux_open` hasn't begun to open fail with
+/// `ConnectionClosed`. `tern_tmux_end` still works, but this doesn't wait for calls that come
+/// later.
+///
+/// # Arguments
+/// - `connection`: the connection that will be closed.
+///
+/// # Returns
+/// A task to poll with `tern_task_poll` and to free with `tern_task_free`. Never NULL.
+///
+/// # Safety
+/// `connection` must point to a live connection.
+struct TernTask *tern_tmux_finish(const struct TernConnection *connection);
+
+/// Finds out which program has the terminal of a tmux session right now. Unlike the event of kind
+/// `Program`, this also knows a script from the shell.
+///
+/// # Arguments
+/// - `connection`: the connection to ask on.
+/// - `server`: the tmux server that has the session.
+/// - `session`: the session's name, as UTF-8. It is copied.
+/// - `out`: gets the program, whose name is to be freed with `tern_buffer_free`. Set only on
+///   success. NULL if nobody wants it.
+/// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
+///   nobody wants it.
+///
+/// # Returns
+/// A task to poll with `tern_task_poll` and to free with `tern_task_free`. Never NULL.
+///
+/// # Errors
+/// - `TmuxFailed`: the session isn't there, or the server can't tell.
+/// - `TmuxSilent`: tmux didn't answer in time.
+/// - `ChannelRefused`: the server refused to open a channel. The detail says why.
+/// - `ExecRefused`: the server refused the command.
+/// - `ConnectionClosed`, or what `tern_connection_wait_closed` reports: the connection ended.
+/// - `Internal`: something in this library went wrong.
+///
+/// # Safety
+/// `connection` must point to a live connection. `session` and the text in `server` must be
+/// readable, and not change, during the call. `out` and `error` must each be NULL or valid for
+/// writes from any thread until the task has finished or is freed.
+struct TernTask *tern_tmux_occupant(const struct TernConnection *connection,
+                                    struct TernTmuxServer server,
+                                    struct TernSlice session,
+                                    struct TernTmuxOccupant *out,
+                                    struct TernError **error);
 
 #endif  /* TERN_SSH_H */

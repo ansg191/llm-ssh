@@ -28,6 +28,13 @@ struct HostEditorView: View {
   @State private var isProd: Bool
   @State private var group: HostGroupRecord?
   @State private var identity: IdentityRecord?
+  @State private var usesPersistentSessions: Bool
+  @State private var tmuxPath: String
+  @State private var tmuxDetection: TmuxDetection?
+  /// The address that `tmuxDetection` is about.
+  @State private var detectedAddress: String
+  /// Addresses whose tabs are forgotten on Save.
+  @State private var forgottenAddresses: Set<String> = []
   @State private var confirmDelete = false
   @State private var tester = HostTester()
 
@@ -45,6 +52,10 @@ struct HostEditorView: View {
       _isProd = State(initialValue: false)
       _group = State(initialValue: group)
       _identity = State(initialValue: nil)
+      _usesPersistentSessions = State(initialValue: true)
+      _tmuxPath = State(initialValue: "")
+      _tmuxDetection = State(initialValue: nil)
+      _detectedAddress = State(initialValue: "")
     case .edit(let host):
       _name = State(initialValue: host.name)
       _hostname = State(initialValue: host.hostname)
@@ -56,6 +67,10 @@ struct HostEditorView: View {
       _isProd = State(initialValue: host.isProd)
       _group = State(initialValue: host.group)
       _identity = State(initialValue: host.identity)
+      _usesPersistentSessions = State(initialValue: host.usesPersistentSessions)
+      _tmuxPath = State(initialValue: host.tmuxPath)
+      _tmuxDetection = State(initialValue: host.tmuxDetection)
+      _detectedAddress = State(initialValue: host.address)
     }
   }
 
@@ -67,6 +82,8 @@ struct HostEditorView: View {
   private var trimmedName: String { name.trimmingCharacters(in: .whitespaces) }
 
   private var trimmedHostname: String { hostname.trimmingCharacters(in: .whitespaces) }
+
+  private var trimmedUser: String { user.trimmingCharacters(in: .whitespaces) }
 
   private var nameTaken: Bool {
     allHosts.contains {
@@ -87,6 +104,19 @@ struct HostEditorView: View {
 
   private var jumpCandidates: [HostRecord] {
     allHosts.filter { $0.persistentModelID != existing?.persistentModelID }
+  }
+
+  private var trimmedTmuxPath: String { tmuxPath.trimmingCharacters(in: .whitespaces) }
+
+  /// What was found, or nil if the address has changed since.
+  ///
+  /// The user is part of it: another one can have another PATH, or a tmux of their own.
+  private var currentTmuxDetection: TmuxDetection? {
+    userAddress == detectedAddress ? tmuxDetection : nil
+  }
+
+  private var tmux: TmuxAvailability {
+    TmuxAvailability(currentTmuxDetection, customPath: trimmedTmuxPath)
   }
 
   private var defaultIdentityName: String {
@@ -168,6 +198,8 @@ struct HostEditorView: View {
             }
           }
         )
+
+        sessionsSection
 
         Section(
           content: {
@@ -253,11 +285,83 @@ struct HostEditorView: View {
           }
         },
         message: {
-          Text("This only removes it from Tern. Nothing changes on the server.")
+          if let existing { Text(KeptTabsText.deletion(of: existing)) }
         }
       )
     }
     .editorSheetStyle()
+  }
+
+  private var sessionsSection: some View {
+    Section(
+      content: {
+        Toggle(
+          "Persistent sessions",
+          isOn: tmux.allowsPersistentSessions ? $usesPersistentSessions : .constant(false)
+        )
+        .disabled(!tmux.allowsPersistentSessions)
+        if usesPersistentSessions || !tmux.allowsPersistentSessions || !trimmedTmuxPath.isEmpty {
+          LabeledContent("tmux path") {
+            TextField("tmux path", text: $tmuxPath, prompt: Text(tmuxPathPrompt))
+              .font(.mono(14))
+              .foregroundStyle(tmux == .wrongPath ? Theme.danger : Theme.text)
+              .multilineTextAlignment(.trailing)
+              .plainTextInput()
+          }
+        }
+        if !tabsElsewhere.isEmpty {
+          Button("Forget tabs at other addresses", role: .destructive) {
+            forgottenAddresses.formUnion(tabsElsewhere.map(\.address))
+          }
+        }
+      },
+      header: {
+        Text("Sessions")
+      },
+      footer: {
+        VStack(alignment: .leading, spacing: 6) {
+          ForEach(persistenceNotes, id: \.text) { note in
+            switch note.tone {
+            case .plain: Text(note.text)
+            case .good: Text(note.text).foregroundStyle(Theme.success)
+            case .bad: Text(note.text).foregroundStyle(Theme.danger)
+            }
+          }
+        }
+      }
+    )
+  }
+
+  private var tmuxPathPrompt: String {
+    guard let detection = currentTmuxDetection, !detection.isInconclusive else {
+      return "Automatic"
+    }
+    return detection.found?.path ?? "Not found"
+  }
+
+  private var userAddress: String {
+    HostRecord.address(user: trimmedUser, hostname: trimmedHostname, port: port)
+  }
+
+  /// The tabs that run on at other addresses than the one in the form.
+  private var tabsElsewhere: [(address: String, count: Int)] {
+    let counts = existing?.keptTabs.countsByAddress ?? []
+    return counts.filter {
+      $0.address != userAddress && !forgottenAddresses.contains($0.address)
+    }
+  }
+
+  private var persistenceNotes: [PersistenceNote] {
+    let name = trimmedName.isEmpty ? trimmedHostname : trimmedName
+    return PersistenceNote.notes(
+      isOn: usesPersistentSessions,
+      tmux: tmux,
+      customPath: trimmedTmuxPath,
+      foundPath: currentTmuxDetection?.found?.path,
+      host: name.isEmpty ? "The server" : name,
+      keptTabs: existing?.keptTabs.count(at: userAddress) ?? 0,
+      elsewhere: tabsElsewhere
+    )
   }
 
   private func runTest() {
@@ -265,13 +369,28 @@ struct HostEditorView: View {
       name: trimmedName,
       hostname: trimmedHostname,
       port: port,
-      user: user.trimmingCharacters(in: .whitespaces),
+      user: trimmedUser,
       proxyJump: proxyJump.trimmingCharacters(in: .whitespaces),
-      identity: identity
+      identity: identity,
+      tmuxPath: trimmedTmuxPath
     )
-    tester.test(settings, context: context) { detected in
-      osFamily = detected.family
-      osVersion = detected.version
+    tester.test(settings, context: context) { findings in
+      if let os = findings.os {
+        osFamily = os.family
+        osVersion = os.version
+      }
+      let address = HostRecord.address(
+        user: settings.user,
+        hostname: settings.hostname,
+        port: settings.port
+      )
+      // If this look didn't get to its end, what was found before still counts. That may be about
+      // the address that was in the form before.
+      let isNews = address == userAddress && currentTmuxDetection?.isInconclusive != false
+      if let tmux = findings.tmux, !tmux.isInconclusive || isNews {
+        tmuxDetection = tmux
+        detectedAddress = address
+      }
     }
   }
 
@@ -285,7 +404,7 @@ struct HostEditorView: View {
     }
     host.name = trimmedName
     host.hostname = trimmedHostname
-    host.user = user.trimmingCharacters(in: .whitespaces)
+    host.user = trimmedUser
     host.port = port
     host.proxyJump = proxyJump.trimmingCharacters(in: .whitespaces)
     host.osFamily = osFamily
@@ -293,6 +412,11 @@ struct HostEditorView: View {
     host.isProd = isProd
     host.group = group
     host.identity = identity
+    host.usesPersistentSessions = usesPersistentSessions
+    host.tmuxPath = trimmedTmuxPath
+    host.tmuxDetection = currentTmuxDetection
+    // The user may have gone back to one of them since.
+    host.keptTabs.forgetTabs(at: forgottenAddresses.subtracting([host.address]))
     try? context.save()
     dismiss()
   }

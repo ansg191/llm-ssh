@@ -5,7 +5,7 @@
 
 use std::collections::VecDeque;
 use std::pin::{Pin, pin};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker, ready};
 use std::time::Duration;
@@ -33,8 +33,8 @@ use crate::task;
 const GOODBYE_TIME: Duration = Duration::from_secs(2);
 /// How long keystrokes that were already queued may take to leave when their channel closes.
 const LAST_INPUT_TIME: Duration = Duration::from_secs(1);
-/// A timer that rings this much too late didn't measure silence: iOS had suspended the app.
-const OVERSLEPT: Duration = Duration::from_secs(1);
+/// How many bytes may wait for a program that doesn't read. Nobody types or pastes that much.
+const INPUT_LIMIT: usize = 64 * 1024 * 1024;
 /// RSA host keys below this are breakable enough that a signature from one proves little.
 const MINIMUM_RSA_HOST_KEY_BITS: u32 = 2048;
 
@@ -109,22 +109,13 @@ impl Status {
     }
 
     /// Finishes when the server has taken too long to show its host key.
-    ///
-    /// When the app was suspended, the server's answer may be there but not read yet, so the wait
-    /// starts over.
     async fn too_slow(&self, limit: Duration) {
         let mut greeted = self.greeted.subscribe();
-        loop {
-            let start = Instant::now();
-            if time::timeout(limit, greeted.wait_for(|greeted| *greeted))
-                .await
-                .is_ok()
-            {
-                future::pending::<()>().await;
-            }
-            if start.elapsed() < limit + OVERSLEPT {
-                break;
-            }
+        if task::within(limit, greeted.wait_for(|greeted| *greeted))
+            .await
+            .is_some()
+        {
+            future::pending::<()>().await;
         }
     }
 
@@ -137,7 +128,7 @@ impl Status {
             let start = Instant::now();
             let arrivals = self.arrivals.load(Ordering::Relaxed);
             time::sleep(limit).await;
-            if start.elapsed() < limit + OVERSLEPT
+            if start.elapsed() < limit + task::OVERSLEPT
                 && self.arrivals.load(Ordering::Relaxed) == arrivals
             {
                 break;
@@ -633,6 +624,10 @@ impl Connection {
 
     /// Opens a login shell in a terminal of this size, in characters.
     ///
+    /// The server is asked for a channel during this call, so channels open in the order of the
+    /// calls, whichever future is polled first. That counts if the server allows only so many. If
+    /// ten messages are waiting to leave already, the order isn't certain.
+    ///
     /// Dropping the future closes the shell.
     pub fn open_shell(
         &self,
@@ -644,21 +639,44 @@ impl Connection {
 
     /// Runs a command line with an empty stdin and no terminal.
     ///
+    /// It gets its channel in the order of the calls, as [`open_shell`](Self::open_shell) does.
+    ///
     /// Dropping the future closes its channel. A command that hasn't left yet doesn't run.
     pub fn exec(&self, command: Vec<u8>) -> impl Future<Output = Result<Channel>> + Send + 'static {
         self.start(Program::Command(command))
     }
 
+    /// Runs a command line without a terminal, and leaves its stdin open for [`Channel::write`].
+    ///
+    /// It asks for the same language as a shell does, since the command may well start one. Only
+    /// closing the channel ends its stdin.
+    ///
+    /// Dropping the future closes its channel. A command that hasn't left yet doesn't run.
+    pub fn exec_with_input(
+        &self,
+        command: Vec<u8>,
+    ) -> impl Future<Output = Result<Channel>> + Send + 'static {
+        self.start(Program::Conversation(command))
+    }
+
     fn start(&self, program: Program) -> impl Future<Output = Result<Channel>> + Send + 'static {
         let inner = self.0.clone();
+        // Asks right away. The tasks below start in any order.
+        let opening = inner.is_active().then(|| {
+            let inner = inner.clone();
+            task::begin(async move { inner.handle.channel_open_session().await })
+        });
+        // In a task of its own, so that giving up halfway still closes the channel: a finished
+        // channel that nobody takes is dropped, and dropping it closes it.
+        let (mut done, channel) = oneshot::channel();
+        task::spawn(async move {
+            let started = match opening {
+                Some(opening) => inner.start(program, opening, &mut done).await,
+                None => Err(TernErrorCode::ConnectionClosed.into()),
+            };
+            let _ = done.send(started);
+        });
         async move {
-            // In a task of its own, so that giving up halfway still closes the channel: a finished
-            // channel that nobody takes is dropped, and dropping it closes it.
-            let (mut done, channel) = oneshot::channel();
-            task::spawn(async move {
-                let started = inner.start(program, &mut done).await;
-                let _ = done.send(started);
-            });
             channel
                 .await
                 .unwrap_or_else(|_| Err(TernErrorCode::Internal.into()))
@@ -694,8 +712,14 @@ impl Drop for Connection {
 // MARK: Channels
 
 enum Program {
-    Shell { columns: u32, rows: u32 },
+    Shell {
+        columns: u32,
+        rows: u32,
+    },
+    /// A command that has nothing to read.
     Command(Vec<u8>),
+    /// A command that reads what is written to its channel.
+    Conversation(Vec<u8>),
 }
 
 impl Inner {
@@ -703,16 +727,14 @@ impl Inner {
         !self.status.closing.load(Ordering::SeqCst) && self.status.is_open()
     }
 
-    /// Opens a channel and runs a program in it for whoever holds the other end of `done`.
+    /// Runs a program in the channel that is `opening`, for whoever holds the other end of `done`.
     async fn start(
         &self,
         program: Program,
+        opening: impl Future<Output = Result<russh::Channel<Msg>, russh::Error>>,
         done: &mut oneshot::Sender<Result<Channel>>,
     ) -> Result<Channel> {
-        if !self.is_active() {
-            return Err(TernErrorCode::ConnectionClosed.into());
-        }
-        let channel = match self.handle.channel_open_session().await {
+        let channel = match opening.await {
             Ok(channel) => channel,
             Err(russh::Error::ChannelOpenFailure(reason)) => {
                 return Err(Error::new(
@@ -738,6 +760,10 @@ impl Inner {
                 Program::Command(command) => {
                     // Nothing to type: end stdin, so commands that read it don't wait forever.
                     input = Some(Input::End);
+                    reader.start_command(&writer, command).await
+                }
+                Program::Conversation(command) => {
+                    set_env(&writer, &[LANGUAGE]).await?;
                     reader.start_command(&writer, command).await
                 }
             }
@@ -800,6 +826,8 @@ pub enum Output {
 /// One shell or command. Dropping it closes it.
 pub struct Channel {
     input: mpsc::UnboundedSender<Input>,
+    /// How many bytes of input haven't left yet.
+    waiting: Arc<AtomicUsize>,
     closed: Arc<watch::Sender<bool>>,
     reader: tokio::sync::Mutex<Reader>,
     status: Arc<Status>,
@@ -824,15 +852,18 @@ impl Channel {
         if let Some(first) = first {
             let _ = input.send(first);
         }
+        let waiting = Arc::new(AtomicUsize::new(0));
         let closed = Arc::new(watch::Sender::new(false));
         task::spawn(write_input(
             writer,
             queue,
+            waiting.clone(),
             closed.subscribe(),
             status.clone(),
         ));
         Self {
             input,
+            waiting,
             closed,
             reader: tokio::sync::Mutex::new(reader),
             status,
@@ -855,8 +886,15 @@ impl Channel {
     }
 
     /// Queues bytes for the program's stdin. They leave in order, as fast as the server takes them.
+    ///
+    /// If it takes none for long enough, the channel closes rather than fill the phone's memory.
     pub fn write(&self, bytes: Bytes) {
-        let _ = self.input.send(Input::Bytes(bytes));
+        let count = bytes.len();
+        if self.waiting.fetch_add(count, Ordering::Relaxed) + count > INPUT_LIMIT {
+            self.close();
+        } else {
+            let _ = self.input.send(Input::Bytes(bytes));
+        }
     }
 
     /// Tells the program that its terminal has a new size, in characters.
@@ -896,13 +934,19 @@ fn close_channel(closed: &watch::Sender<bool>, input: &mpsc::UnboundedSender<Inp
 async fn write_input(
     writer: ChannelWriteHalf<Msg>,
     mut queue: mpsc::UnboundedReceiver<Input>,
+    waiting: Arc<AtomicUsize>,
     mut closed: watch::Receiver<bool>,
     status: Arc<Status>,
 ) {
     let send = async {
         while let Some(input) = queue.recv().await {
             let sent = match input {
-                Input::Bytes(bytes) => writer.data_bytes(bytes).await,
+                Input::Bytes(bytes) => {
+                    let count = bytes.len();
+                    let sent = writer.data_bytes(bytes).await;
+                    waiting.fetch_sub(count, Ordering::Relaxed);
+                    sent
+                }
                 Input::Resize { columns, rows } => writer.window_change(columns, rows, 0, 0).await,
                 Input::End => writer.eof().await,
                 Input::Close => break,
@@ -925,6 +969,22 @@ async fn write_input(
         _ = status.ended() => {}
     }
     let _ = writer.close().await;
+}
+
+/// The language that programs start with, which also says that the terminal takes UTF-8.
+const LANGUAGE: (&str, &str) = ("LANG", "en_US.UTF-8");
+
+/// Sets environment variables for the program that is about to start.
+///
+/// Most servers only take LANG and LC_* (AcceptEnv). A refusal does no harm.
+async fn set_env(writer: &ChannelWriteHalf<Msg>, variables: &[(&str, &str)]) -> Result<()> {
+    for (name, value) in variables {
+        writer
+            .set_env(/* want_reply */ false, *name, *value)
+            .await
+            .map_err(|e| translate(&e))?;
+    }
+    Ok(())
 }
 
 struct Reader {
@@ -976,13 +1036,7 @@ impl Reader {
             )
             .await
             .map_err(|e| translate(&e))?;
-        // Most servers only take LANG and LC_* (AcceptEnv). A refusal does no harm.
-        for (name, value) in [("LANG", "en_US.UTF-8"), ("COLORTERM", "truecolor")] {
-            writer
-                .set_env(/* want_reply */ false, name, value)
-                .await
-                .map_err(|e| translate(&e))?;
-        }
+        set_env(writer, &[LANGUAGE, ("COLORTERM", "truecolor")]).await?;
         writer
             .request_shell(/* want_reply */ true)
             .await

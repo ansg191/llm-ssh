@@ -19,6 +19,9 @@ nonisolated enum TestServer {
   /// The OS the server runs, as Tern names it ("Alpine" for the container, "macOS" in CI).
   static var osName: String { environment["TERN_TEST_SSH_OS"] ?? "Alpine" }
 
+  /// Whether the server has a tmux, which Tern then has to find.
+  static var hasTmux: Bool { environment["TERN_TEST_TMUX"] == "1" }
+
   static var port: Int? { environment["TERN_TEST_SSH_PORT"].flatMap(Int.init) }
 
   static var keyText: String? {
@@ -253,6 +256,7 @@ struct SSHIntegrationTests {
     reading: while let event = await shell.read() {
       switch event {
       case .output(let bytes): output += bytes
+      case .screen, .cursorRow, .program: Issue.record("Only tmux says that: \(event)")
       case .closed(let exitStatus, let connectionLost):
         status = exitStatus
         #expect(!connectionLost)
@@ -462,14 +466,21 @@ struct HostTesterTests {
     return stored.account
   }
 
-  /// Runs one test with a new tester, trusting any host key prompt, and returns how it ended.
+  /// Runs one test with a new tester, trusting any host key prompt.
+  ///
+  /// - Parameters:
+  ///   - settings: What to test.
+  ///   - context: Has the keys to sign in with, and the host keys that are trusted.
+  ///   - prompts: Goes up by one with each host key prompt.
+  /// - Returns: How it ended, and what it found if it could sign in.
+  /// - Throws: `CancellationError` if this task is cancelled.
   private func run(
     _ settings: HostTester.Settings,
     in context: ModelContext,
     prompts: inout Int
-  ) async throws -> (HostTester.State, OSDetector.Result?) {
+  ) async throws -> (HostTester.State, HostTester.Findings?) {
     let tester = HostTester()
-    var detected: OSDetector.Result?
+    var detected: HostTester.Findings?
     tester.test(settings, context: context) { detected = $0 }
     for _ in 0..<300 {
       try await Task.sleep(for: .milliseconds(50))
@@ -526,7 +537,7 @@ struct HostTesterTests {
       return
     }
     #expect(message.contains("Found \(TestServer.osName)"))
-    #expect(detected?.family.displayName == TestServer.osName)
+    #expect(detected?.os?.family.displayName == TestServer.osName)
     #expect(prompts == 1)
     #expect(try context.fetchCount(FetchDescriptor<KnownHostRecord>()) == 1)
 

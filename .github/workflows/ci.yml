@@ -182,6 +182,10 @@ jobs:
           tar -xzf products.tar.gz -C build
           echo "XCTESTRUN=$(ls "$PWD"/build/Products/*.xctestrun)" >> "$GITHUB_ENV"
 
+      # Without it, the tests of persistent sessions skip.
+      - name: Install tmux
+        run: command -v tmux || brew install tmux
+
       # Booting first lets the simulator finish its startup work before the tests time anything.
       - name: Boot the simulator
         run: |

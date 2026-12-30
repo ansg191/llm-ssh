@@ -12,96 +12,14 @@ import Testing
   .serialized,
   .enabled(if: TestServer.isAvailable, "Run scripts/test.sh to start the test SSH server")
 )
-struct ShellSessionTests {
-  private let context: ModelContext
-  private let session: ShellSession
-  private let account: String
+struct ShellSessionTests: SessionTesting {
+  let context: ModelContext
+  let session: ShellSession
+  let account: String
 
   init() throws {
-    let container = try ModelContainer(
-      for: Schema(AppSchema.models),
-      configurations: ModelConfiguration(isStoredInMemoryOnly: true)
-    )
-    context = ModelContext(container)
-    let stored = try KeyStore.importKey(try TestServer.parsedKey(), requireUserPresence: false)
-    account = stored.account
-    let identity = IdentityRecord(
-      name: "integration",
-      kind: stored.kind,
-      keyBits: stored.bits,
-      publicKeyBlob: stored.publicBlob,
-      keychainAccount: stored.account,
-      requiresUserPresence: false,
-      wasImported: true
-    )
-    identity.isDefault = true
-    context.insert(identity)
-    let host = HostRecord(
-      name: "box",
-      hostname: TestServer.host,
-      user: TestServer.user,
-      port: TestServer.port ?? 22
-    )
-    context.insert(host)
-    try context.save()
-    session = ShellSession(host: host, context: context)
-  }
-
-  /// Runs the test, then hangs up and forgets the key.
-  private func run(
-    _ session: ShellSession? = nil,
-    _ test: () async throws -> Void
-  ) async throws {
-    let session = session ?? self.session
-    defer {
-      session.disconnect()
-      KeyStore.deleteKey(account: account)
-    }
-    try await test()
-  }
-
-  private struct TookTooLong: Error { var waitingFor: Comment }
-
-  private func wait(
-    for what: Comment,
-    limit: Duration = .seconds(10),
-    until isDone: () -> Bool
-  ) async throws {
-    let start = ContinuousClock.now
-    while !isDone() {
-      guard ContinuousClock.now - start < limit else { throw TookTooLong(waitingFor: what) }
-      try await Task.sleep(for: .milliseconds(10))
-    }
-  }
-
-  /// Connects, saying yes to the host key if asked.
-  private func connect(_ session: ShellSession? = nil) async throws {
-    let session = session ?? self.session
-    var isDone = false
-    Task {
-      await session.connect()
-      isDone = true
-    }
-    try await wait(for: "the connection") {
-      session.answerHostKeyPrompt(trust: true)
-      return isDone
-    }
-    try #require(session.phase == .connected, "\(session.phase)")
-  }
-
-  /// What the terminal view does with the keyboard's input.
-  private func type(_ text: String, in tab: ShellTab) {
-    tab.send(source: tab.terminalView, data: Array(text.utf8)[...])
-  }
-
-  private func waitForScreen(
-    _ tab: ShellTab,
-    toShow text: String,
-    limit: Duration = .seconds(10)
-  ) async throws {
-    try await wait(for: "\(text) on screen", limit: limit) {
-      tab.recentText(lines: 200).components(separatedBy: "\n").contains { $0.hasPrefix(text) }
-    }
+    // In tmux, a shell's parent isn't sshd, and it outlives the connection.
+    (context, session, account) = try Self.makeSession(isPersistent: false)
   }
 
   @Test func showsAShell() async throws {
@@ -228,10 +146,6 @@ struct ShellSessionTests {
     )
     let host = try #require(try context.fetch(FetchDescriptor<HostRecord>()).first)
     return (model, model.shellSession(for: host))
-  }
-
-  private func isLost(_ session: ShellSession) -> Bool {
-    if case .lost = session.phase { true } else { false }
   }
 
   /// Drops the connection while the app is in the background, and waits until Tern has noticed.

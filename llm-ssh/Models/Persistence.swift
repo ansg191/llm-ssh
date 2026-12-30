@@ -70,6 +70,14 @@ final class HostRecord {
   var group: HostGroupRecord?
   /// nil means "use the default identity".
   var identity: IdentityRecord?
+  /// Whether new tabs run in tmux, if the server has it.
+  var usesPersistentSessions: Bool = true
+  /// Where tmux is, or empty to use the one that Tern finds.
+  var tmuxPath: String = ""
+  /// A `TmuxDetection` in JSON, or empty.
+  var tmuxDetectionData: Data = Data()
+  /// `KeptTabs` in JSON, or empty.
+  var keptTabsData: Data = Data()
 
   init(
     name: String = "",
@@ -112,7 +120,9 @@ final class HostRecord {
     }
   }
 
-  var address: String {
+  var address: String { Self.address(user: user, hostname: hostname, port: port) }
+
+  static func address(user: String, hostname: String, port: Int) -> String {
     let base = user.isEmpty ? hostname : "\(user)@\(hostname)"
     return port == 22 ? base : "\(base):\(port)"
   }

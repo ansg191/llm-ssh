@@ -1,3 +1,4 @@
+import Accessibility
 import Foundation
 import SwiftTerm
 import SwiftUI
@@ -40,6 +41,7 @@ struct SessionView: View {
           model.hostEditor = .edit(host)
         }
       }
+      .overlay(alignment: .bottom) { notice }
       #if os(iOS)
         bottomBars
       #else
@@ -108,6 +110,20 @@ struct SessionView: View {
         }
       }
     )
+    .alert(
+      "Close this tab?",
+      isPresented: Binding(
+        get: { session.closingTab != nil },
+        set: { if !$0 { session.closingTab = nil } }
+      ),
+      presenting: session.closingTab,
+      actions: { closing in
+        Button("Cancel", role: .cancel) {}
+        Button("Close tab", role: .destructive) { session.close(closing.tab) }
+      },
+      message: { closing in Text(closing.consequence) }
+    )
+    .onDisappear { session.dropCloseRequest() }
     .sheet(isPresented: $showAssistant) {
       AssistantView(assistant: assistant)
     }
@@ -119,6 +135,32 @@ struct SessionView: View {
     }
     .onChange(of: session.phase) {
       if session.phase == .connected, !showAssistant { session.selectedTab?.focus() }
+    }
+  }
+
+  /// Says for a moment that tabs kept running.
+  private var notice: some View {
+    Group {
+      if let notice = session.notice {
+        Label(
+          title: { Text(notice.text).foregroundStyle(Theme.text) },
+          icon: { Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.success) }
+        )
+        .font(.system(size: 13, weight: .medium))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .glassEffect(in: .capsule)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 12)
+        .transition(.opacity)
+        .accessibilityElement(children: .combine)
+      }
+    }
+    .animation(.default, value: session.notice)
+    .allowsHitTesting(false)
+    .onChange(of: session.notice) {
+      guard let notice = session.notice else { return }
+      AccessibilityNotification.Announcement(notice.text).post()
     }
   }
 
@@ -214,12 +256,34 @@ struct SessionView: View {
           if let banner = session.serverBanner, !banner.isEmpty {
             Label(banner, systemImage: "server.rack")
           }
+          if let tmux = session.tmuxForNewTabs {
+            let kept = session.keptTabCount
+            menuButton(
+              "Persistent sessions on",
+              detail: kept > 0 ? "\(tmux.label), \(KeptTabsText.count(kept))" : tmux.label,
+              systemImage: "rectangle.split.2x1"
+            ) {
+              model.hostEditor = .edit(host)
+            }
+            .tint(Theme.success)
+          }
         }
-        if let tab = session.selectedTab, session.tabs.count > 1 {
-          Button("Close tab", systemImage: "xmark") { session.close(tab) }
+        if let tab = session.selectedTab, session.tabs.count > 1 || tab.tmuxSession != nil {
+          menuButton(
+            "Close tab",
+            detail: tab.tmuxSession == nil ? nil : "Ends what's running in it",
+            systemImage: "xmark"
+          ) {
+            Task { await session.requestClose(tab) }
+          }
         }
         if session.isLive {
-          Button("Disconnect", systemImage: "bolt.horizontal.circle", role: .destructive) {
+          menuButton(
+            "Disconnect",
+            detail: KeptTabsText.running(kept: session.keptTabCount, of: session.tabs.count),
+            systemImage: "bolt.horizontal.circle",
+            role: .destructive
+          ) {
             session.disconnect()
           }
         } else {
@@ -233,6 +297,29 @@ struct SessionView: View {
       }
     )
     .accessibilityLabel("Session")
+  }
+
+  /// A menu item with a smaller second line.
+  ///
+  /// - Parameters:
+  ///   - title: The first line.
+  ///   - detail: The second line, or nil for none.
+  ///   - systemImage: The name of the SF Symbol next to them.
+  ///   - role: What kind of button it is, or nil for a plain one.
+  ///   - action: Runs when the user picks the item.
+  /// - Returns: The item.
+  private func menuButton(
+    _ title: String,
+    detail: String?,
+    systemImage: String,
+    role: ButtonRole? = nil,
+    action: @escaping () -> Void
+  ) -> some View {
+    Button(role: role, action: action) {
+      Text(title)
+      if let detail { Text(detail) }
+      Image(systemName: systemImage)
+    }
   }
 }
 
@@ -298,25 +385,15 @@ private struct TabStrip: View {
       Text("\(index + 1)")
         .font(.mono(12, weight: .semibold))
         .foregroundStyle(selected ? Theme.accent : Theme.textMuted)
-      Text(tab.title)
+      Text(tab.label)
         .font(.system(size: 13))
         .foregroundStyle(selected ? Theme.text : Theme.textSecondary)
         .lineLimit(1)
         .frame(maxWidth: 140)
-      Button(
-        action: {
-          session.close(tab)
-        },
-        label: {
-          Image(systemName: "xmark")
-            .font(.system(size: 10, weight: .bold))
-            .foregroundStyle(Theme.textMuted)
-            .frame(width: 20, height: 20)
-            .contentShape(Rectangle())
-        }
-      )
-      .buttonStyle(.plain)
-      .accessibilityLabel("Close tab \(index + 1)")
+      Image(systemName: "xmark")
+        .font(.system(size: 10, weight: .bold))
+        .foregroundStyle(Theme.textMuted)
+        .frame(width: 20, height: 20)
     }
     .padding(.leading, 10)
     .padding(.trailing, 4)
@@ -329,11 +406,30 @@ private struct TabStrip: View {
       RoundedRectangle(cornerRadius: 8, style: .continuous)
         .stroke(selected ? Theme.accent.opacity(0.5) : Theme.border, lineWidth: 1)
     )
-    .contentShape(Rectangle())
-    .onTapGesture { session.selectedTabID = tab.id }
-    .accessibilityElement(children: .combine)
-    .accessibilityLabel("Tab \(index + 1): \(tab.title)")
+    .overlay {
+      GeometryReader { chip in
+        // One gesture for both. iOS widens the touch area of a small button to 44 points, which is
+        // half of a tab with a short name.
+        Color.clear
+          .contentShape(Rectangle())
+          .onTapGesture { location in
+            if location.x > chip.size.width - 28 {
+              close(tab)
+            } else {
+              session.selectedTabID = tab.id
+            }
+          }
+      }
+    }
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel("Tab \(index + 1): \(tab.label)")
     .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+    .accessibilityAction { session.selectedTabID = tab.id }
+    .accessibilityAction(named: "Close tab") { close(tab) }
+  }
+
+  private func close(_ tab: ShellTab) {
+    Task { await session.requestClose(tab) }
   }
 }
 
@@ -388,30 +484,43 @@ struct ConnectionOverlay: View {
               .buttonStyle(.tern(.primary, height: 44))
           }
         }
-      case .disconnected(let reason), .lost(let reason):
-        VStack {
-          Spacer()
-          HStack(spacing: 12) {
-            Image(systemName: "bolt.horizontal.circle")
-              .foregroundStyle(Theme.danger)
-            VStack(alignment: .leading, spacing: 2) {
-              Text("Disconnected")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(Theme.text)
-              Text(reason)
-                .font(.system(size: 12.5))
-                .foregroundStyle(Theme.textMuted)
-                .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer()
-            Button("Reconnect") { Task { await session.connect() } }
-              .buttonStyle(.tern(.primary, height: 36, radius: 10, expand: false))
-          }
-          .padding(14)
-          .card(radius: 14, fill: Theme.surface, stroke: Theme.border)
-          .padding(12)
-        }
+      case .disconnected(let reason):
+        disconnected(reason)
+      case .lost(let reason):
+        disconnected(
+          KeptTabsText.lost(
+            reason,
+            kept: session.keptTabCount,
+            of: session.tabs.count,
+            on: session.hostName
+          )
+        )
       }
+    }
+  }
+
+  private func disconnected(_ reason: String) -> some View {
+    VStack {
+      Spacer()
+      HStack(spacing: 12) {
+        Image(systemName: "bolt.horizontal.circle")
+          .foregroundStyle(Theme.danger)
+        VStack(alignment: .leading, spacing: 2) {
+          Text("Disconnected")
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(Theme.text)
+          Text(reason)
+            .font(.system(size: 12.5))
+            .foregroundStyle(Theme.textMuted)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        Spacer()
+        Button("Reconnect") { Task { await session.connect() } }
+          .buttonStyle(.tern(.primary, height: 36, radius: 10, expand: false))
+      }
+      .padding(14)
+      .card(radius: 14, fill: Theme.surface, stroke: Theme.border)
+      .padding(12)
     }
   }
 

@@ -32,6 +32,13 @@ work="$(mktemp -d)"
 sshd_pid=""
 cleanup() {
   if [ -n "$sshd_pid" ]; then kill "$sshd_pid" 2>/dev/null || true; fi
+  if [ "$server" = local ] && [ -n "${tmux:-}" ]; then
+    # Tests that were cut off leave their tmux server behind, and tmux leaves its sockets.
+    for socket in "/tmp/tmux-$(id -u)/tern-test-$port-"*; do
+      tmux -S "$socket" kill-server 2>/dev/null || true
+      rm -f "$socket"
+    done
+  fi
   if [ "$server" = docker ]; then docker rm -f "$name" >/dev/null 2>&1 || true; fi
   rm -rf "$work"
 }
@@ -55,6 +62,7 @@ case "$server" in
     docker run -d --name "$name" -p "127.0.0.1:$port:22" -e AUTHORIZED_KEYS="$(cat "$work/authorized_keys")" "$name" >/dev/null
     user=tern
     os=Alpine
+    tmux=1
     ;;
   local)
     ssh-keygen -q -t ecdsa -b 384 -N '' -C tern-tests-host -f "$work/host_key"
@@ -73,11 +81,17 @@ UsePAM no
 StrictModes no
 # Some tests sign in with the wrong key. A few of those, and sshd would lock out the rest.
 PerSourcePenalties no
+# The tests type into shells and kill them. With an empty configuration for zsh, they leave your
+# history alone, and a lock on it that a killed shell leaves behind can't hold up the next ones.
+SetEnv ZDOTDIR=$work/shell
 EOF
+    mkdir "$work/shell"
+    echo "unset HISTFILE" > "$work/shell/.zshrc"
     /usr/sbin/sshd -D -e -f "$work/sshd_config" 2>"$work/sshd.log" &
     sshd_pid=$!
     user="$(id -un)"
     os=macOS
+    tmux="$(command -v tmux >/dev/null && echo 1 || true)"
     ;;
   *) echo "TERN_TEST_SSH_SERVER must be docker or local" >&2; exit 2 ;;
 esac
@@ -103,6 +117,7 @@ fi
 TEST_RUNNER_TERN_TEST_SSH_PORT="$port" \
 TEST_RUNNER_TERN_TEST_SSH_USER="$user" \
 TEST_RUNNER_TERN_TEST_SSH_OS="$os" \
+TEST_RUNNER_TERN_TEST_TMUX="$tmux" \
 TEST_RUNNER_TERN_TEST_SSH_KEY="$(encode "$work/key")" \
 TEST_RUNNER_TERN_TEST_SSH_OTHER_KEYS="$(encode "$work/key_p521"),$(encode "$work/key_rsa")" \
   xcodebuild "${action[@]}" -destination "$destination" ${extra[@]+"${extra[@]}"} "$@"
