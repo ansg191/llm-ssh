@@ -1,8 +1,8 @@
 name: Claude Code Review
 
 # Claude reviews each pull request and comments on the lines where it finds a problem.
-# Set up as in https://code.claude.com/docs/en/github-actions. It needs the Claude GitHub App and one
-# of the two secrets below.
+# Set up as in https://code.claude.com/docs/en/github-actions. It needs the Claude GitHub App and the
+# secret below, which `claude setup-token` makes from a Claude subscription.
 #
 # The app only trusts this file when it matches the copy on main. On a pull request that changes it,
 # the review is skipped and the job still passes.
@@ -42,9 +42,7 @@ jobs:
       - name: Review
         uses: anthropics/claude-code-action@v1.0.298
         with:
-          # Only one of these has to be set.
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           plugin_marketplaces: https://github.com/anthropics/claude-plugins-official.git
           plugins: code-review@claude-plugins-official
           prompt: "/code-review:code-review --comment ${{ github.repository }}/pull/${{ github.event.pull_request.number }}"
