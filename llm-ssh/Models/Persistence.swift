@@ -485,6 +485,62 @@ enum SampleData {
     )
     try? context.save()
   }
+
+  /// Adds coding agents and sessions with them to the demo hosts, for previews and UI tests.
+  static func insertAgents(into context: ModelContext) {
+    let hosts = (try? context.fetch(FetchDescriptor<HostRecord>())) ?? []
+    guard let web = hosts.first(where: { $0.name == "web-01" }),
+      let nas = hosts.first(where: { $0.name == "homelab-nas" })
+    else { return }
+    web.agents.programs = [
+      FoundProgram(name: "opencode", path: "/home/agupta/.opencode/bin/opencode"),
+      FoundProgram(name: "fx", path: "/usr/local/bin/fx"),
+      FoundProgram(name: "claude", path: "/home/agupta/.local/bin/claude"),
+    ]
+    web.agents.add(name: "goose", command: "goose acp")
+    nas.agents.programs = [FoundProgram(name: "opencode", path: "/usr/local/bin/opencode")]
+
+    func add(
+      _ title: String,
+      agent index: Int = 0,
+      on host: HostRecord,
+      phase: AgentState.Phase,
+      preview: String = "",
+      minutesAgo: Double
+    ) {
+      let record = AgentSessionRecord(agent: host.agents.all[index])
+      context.insert(record)
+      record.host = host
+      record.title = title
+      record.phase = phase
+      record.preview = preview
+      record.folder = "/home/agupta/src/api"
+      record.sessionID = title
+      record.address = host.address
+      if phase.isBusy {
+        record.holderID = UUID().uuidString.lowercased()
+        record.isKept = true
+      }
+      record.updatedAt = Date.now.addingTimeInterval(-60 * minutesAgo)
+    }
+
+    add(
+      "Add a health check to the API",
+      on: web,
+      phase: .needsYou,
+      preview: "Wants to run npm test",
+      minutesAgo: 2
+    )
+    add(
+      "Find out why backups are slow",
+      on: nas,
+      phase: .working,
+      preview: "Reading the logs of the last run",
+      minutesAgo: 12
+    )
+    add("Update the dependencies", agent: 1, on: web, phase: .idle, minutesAgo: 180)
+    try? context.save()
+  }
 }
 
 @MainActor
@@ -503,6 +559,7 @@ enum PreviewContainer {
       fatalError("Couldn't set up the preview data: \(error)")
     }
     SampleData.insert(into: container.mainContext)
+    SampleData.insertAgents(into: container.mainContext)
     let identity = IdentityRecord(
       name: "preview p384",
       kind: .ecdsaP384,

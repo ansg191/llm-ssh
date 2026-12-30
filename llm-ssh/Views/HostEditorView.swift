@@ -35,6 +35,8 @@ struct HostEditorView: View {
   @State private var detectedAddress: String
   /// Addresses whose tabs are forgotten on Save.
   @State private var forgottenAddresses: Set<String> = []
+  /// The programs of coding agents that a test found, and the address where it did.
+  @State private var foundAgents: (programs: [FoundProgram], address: String)?
   @State private var confirmDelete = false
   @State private var tester = HostTester()
 
@@ -200,6 +202,7 @@ struct HostEditorView: View {
         )
 
         sessionsSection
+        agentsSection
 
         Section(
           content: {
@@ -332,6 +335,48 @@ struct HostEditorView: View {
     )
   }
 
+  /// The host's coding agents as they will be once this is saved.
+  private var agents: HostAgents {
+    var agents = existing?.agents ?? HostAgents()
+    if let foundAgents, foundAgents.address == userAddress {
+      agents.programs = foundAgents.programs
+    } else if existing?.address != userAddress {
+      // What was found is about another server.
+      agents.programs = nil
+    }
+    return agents
+  }
+
+  private var agentsSection: some View {
+    let agents = agents
+    let summary = agents.summary(isProd: isProd || group?.isProd == true)
+    return Section(
+      content: {
+        if let existing {
+          NavigationLink {
+            HostAgentsView(host: existing)
+          } label: {
+            LabeledContent("Agents", value: summary)
+          }
+        } else {
+          LabeledContent("Agents", value: summary)
+        }
+      },
+      footer: {
+        if agents.programs != nil, agents.all.isEmpty {
+          Text(
+            """
+            Install an agent on \(trimmedName.isEmpty ? "the server" : trimmedName), such as \
+            opencode or fx, or add one by its command.
+            """
+          )
+        } else {
+          Text("Coding agents on this server that you can talk to in the Agents tab.")
+        }
+      }
+    )
+  }
+
   private var tmuxPathPrompt: String {
     guard let detection = currentTmuxDetection, !detection.isInconclusive else {
       return "Automatic"
@@ -391,6 +436,7 @@ struct HostEditorView: View {
         tmuxDetection = tmux
         detectedAddress = address
       }
+      if let programs = findings.agents { foundAgents = (programs, address) }
     }
   }
 
@@ -402,6 +448,8 @@ struct HostEditorView: View {
       host = HostRecord()
       context.insert(host)
     }
+    // This compares with the address that the host had so far.
+    let programs = agents.programs
     host.name = trimmedName
     host.hostname = trimmedHostname
     host.user = trimmedUser
@@ -415,6 +463,7 @@ struct HostEditorView: View {
     host.usesPersistentSessions = usesPersistentSessions
     host.tmuxPath = trimmedTmuxPath
     host.tmuxDetection = currentTmuxDetection
+    host.agents.programs = programs
     // The user may have gone back to one of them since.
     host.keptTabs.forgetTabs(at: forgottenAddresses.subtracting([host.address]))
     try? context.save()

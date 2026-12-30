@@ -157,6 +157,17 @@ struct HostAgentsTests {
     #expect(agents.folders == ["/a", "/b"])
   }
 
+  @Test("The host's settings say how many agents are on")
+  func sumsUp() {
+    var agents = HostAgents()
+    #expect(agents.summary(isProd: false) == "Not checked yet")
+    agents.programs = []
+    #expect(agents.summary(isProd: false) == "None found")
+    agents.programs = [FoundProgram(name: "fx", path: "/bin/fx")]
+    #expect(agents.summary(isProd: false) == "1 on")
+    #expect(agents.summary(isProd: true) == "Off")
+  }
+
   @Test("A host keeps its agents")
   func isStored() throws {
     let host = HostRecord(name: "box")
@@ -221,5 +232,71 @@ struct AgentTextTests {
       AgentText.exited(status: 1, complaint: "", isSaved: true)
         == "It exited with status 1. Your conversation is saved on the server."
     )
+  }
+
+  @Test("Characters that can't be seen get a mark")
+  func marksHiddenCharacters() {
+    #expect(AgentText.visible("ls -la\n\tpwd é 日本") == "ls -la\n\tpwd é 日本")
+    #expect(AgentText.visible("a\u{202E}b\u{200B}c") == "a⟨U+202E⟩b⟨U+200B⟩c")
+    #expect(AgentText.visible("a\u{A0}b\u{1B}c\r") == "a⟨U+A0⟩b⟨U+1B⟩c⟨U+D⟩")
+  }
+
+  @Test("Paths in the user's home are short")
+  func shortensFolders() {
+    #expect(AgentText.folder("/home/ops/src", user: "ops") == "~/src")
+    #expect(AgentText.folder("/Users/ops", user: "ops") == "~")
+    #expect(AgentText.folder("/root/a", user: "root") == "~/a")
+    #expect(AgentText.folder("/home/opsy", user: "ops") == "/home/opsy")
+    #expect(AgentText.folder("/ops/a", user: "ops") == "/ops/a")
+  }
+
+  @Test("What an agent does in a row is one card, and finished changes have their own")
+  func groupsTools() {
+    let diff = AgentDiff(path: "a", isNew: false, added: 0, removed: 0, hunks: [], isCut: false)
+    var change = tool(.done)
+    change.diffs = [diff]
+    var openChange = change
+    openChange.status = .running
+    let contents: [AgentItem.Content] = [
+      .user("Hi"), .tool(tool(.done)), .tool(tool(.failed)), .tool(change), .tool(openChange),
+      .agent("Done"),
+    ]
+    let items = contents.enumerated().map { AgentItem(id: $0.offset, content: $0.element) }
+    let segments = AgentSegment.all(of: items)
+    #expect(segments.map(\.id) == [0, 1, 3, 4, 5])
+    guard case .tools(let steps) = segments[1] else {
+      Issue.record("\(segments[1]) isn't a group")
+      return
+    }
+    #expect(steps.map(\.id) == [1, 2])
+    #expect(segments[2] == .changes(id: 3, change))
+  }
+
+  @Test("Saved sessions are grouped by week")
+  func groupsSavedSessions() throws {
+    var calendar = Calendar(identifier: .iso8601)
+    calendar.timeZone = .gmt
+    // A Wednesday.
+    let now = try Date("2026-12-30T12:00:00Z", strategy: .iso8601)
+    func session(_ id: String, _ date: String?) -> SavedAgentSession {
+      SavedAgentSession(id: id, folder: "/", title: nil, updatedAt: date)
+    }
+    let groups = ResumeAgentView.groups(
+      of: [
+        session("undated", nil), session("sunday", "2026-12-27T23:00:00Z"),
+        session("monday", "2026-12-28T01:00:00Z"), session("today", "2026-12-30T11:00:00Z"),
+        session("old", "2026-12-20T23:00:00Z"),
+      ],
+      now: now,
+      calendar: calendar
+    )
+    #expect(groups.map(\.title) == ["This week", "Last week", "Earlier"])
+    #expect(
+      groups.map { $0.sessions.map(\.id) } == [
+        ["today", "monday"], ["sunday"], ["old", "undated"],
+      ]
+    )
+    let yesterday = now.addingTimeInterval(-86_400)
+    #expect(ResumeAgentView.day(of: yesterday, now: now, calendar: calendar) == "Yesterday")
   }
 }

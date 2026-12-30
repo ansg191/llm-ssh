@@ -175,6 +175,18 @@ nonisolated struct HostAgents: Codable, Equatable {
   }
 }
 
+extension HostAgents {
+  /// What the row that leads to a host's agents says, such as "3 on".
+  ///
+  /// - Parameter isProd: Whether it's a production host.
+  /// - Returns: A few words.
+  func summary(isProd: Bool) -> String {
+    if found.isEmpty, added.isEmpty { return programs == nil ? "Not checked yet" : "None found" }
+    let count = enabled(isProd: isProd).count
+    return count == 0 ? "Off" : "\(count) on"
+  }
+}
+
 extension HostRecord {
   /// The host's coding agents, as this device knows them.
   ///

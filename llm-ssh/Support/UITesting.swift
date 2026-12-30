@@ -17,13 +17,16 @@
       return defaults
     }
 
-    /// -sample-data loads the sample hosts.
+    /// -sample-data loads the sample hosts, and -sample-agents puts coding agents on them.
     ///
     /// TERN_TEST_SSH_KEY (a base64 private key) becomes the default key, for tests that sign in to
     /// the test server.
     @MainActor static func prepare(_ context: ModelContext) {
       if ProcessInfo.processInfo.arguments.contains("-sample-data") {
         SampleData.insert(into: context)
+      }
+      if ProcessInfo.processInfo.arguments.contains("-sample-agents") {
+        SampleData.insertAgents(into: context)
       }
       guard let encoded = ProcessInfo.processInfo.environment["TERN_TEST_SSH_KEY"],
         let data = Data(base64Encoded: encoded),
