@@ -162,7 +162,7 @@ jobs:
     needs: build
     runs-on: xcode-27
     # Well over what the steps may take: a job that runs into this limit loses its log and results.
-    timeout-minutes: 35
+    timeout-minutes: 45
     env:
       # macOS runners have no Docker, so the integration tests sign in to the runner's own sshd
       # (see scripts/test.sh).
@@ -196,9 +196,20 @@ jobs:
           xcrun simctl bootstatus "$udid" -b
           echo "DESTINATION=id=$udid" >> "$GITHUB_ENV"
 
+      # The simulator's own services go on for minutes after that, with a load of several hundred.
+      # Tests that wait for a server fail then. A machine that never gets quiet still has to try.
+      - name: Wait for the simulator to settle
+        run: |
+          for _ in $(seq 30); do
+            load=$(sysctl -n vm.loadavg | awk '{ print int($2) }')
+            echo "$(date +%T) load $load"
+            [ "$load" -ge 50 ] || break
+            sleep 10
+          done
+
       # The load tells a stuck test from a stuck machine if this runs into its limit.
       - name: Test
-        timeout-minutes: 12
+        timeout-minutes: 18
         run: |
           # The first sample of top has no CPU use for each process yet.
           while date; do
