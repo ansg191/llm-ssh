@@ -749,8 +749,18 @@ struct TmuxSessionTests: SessionTesting {
     }
   }
 
+  enum Leaving: CaseIterable {
+    /// The session is over when its last tab is closed.
+    case closingTheLastTab
+    /// Right after closing one of two tabs.
+    case disconnecting
+    /// The same, while a new tab waits for the closed one to end.
+    case disconnectingWhileOpening
+  }
+
   /// tmux may crash if one session starts while another ends, also on two connections.
-  @Test func opensTabsAfterTheOldOnesHaveEnded() async throws {
+  @Test(arguments: Leaving.allCases)
+  func opensTabsAfterTheOldOnesHaveEnded(leaving: Leaving) async throws {
     try await runWithTmux {
       let connection = try await TestServer.connect()
       defer { connection.close() }
@@ -760,7 +770,7 @@ struct TmuxSessionTests: SessionTesting {
       let script = """
         #!/bin/sh
         case "$*" in
-          *new-session*) echo start >>\(log) ;;
+          *new-session*|*attach-session*) echo start >>\(log) ;;
           *kill-session*) echo end >>\(log); sleep 1; \(real) "$@"; echo ended >>\(log); exit ;;
         esac
         exec \(real) "$@"
@@ -770,22 +780,96 @@ struct TmuxSessionTests: SessionTesting {
       )
       try host.tmuxPath = slow
       try await connect()
-      session.close(try #require(session.selectedTab))
+      let tab = try #require(session.selectedTab)
+      // How often a tab starts at least. A server that is too busy for it gets another try.
+      var startCount = 1
+      if leaving != .closingTheLastTab {
+        session.newTab()
+        startCount += 1
+        try await wait(for: "the second shell") { session.tabs.allSatisfy(\.isRunning) }
+      }
+      session.close(tab)
+      if leaving != .closingTheLastTab {
+        _ = try await connection.exec(
+          "until grep -q end \(log); do sleep 0.1; done",
+          timeout: .seconds(10)
+        )
+        if leaving == .disconnectingWhileOpening {
+          session.newTab()
+          try await Task.sleep(for: .milliseconds(100))
+        }
+        session.disconnect()
+      }
       #expect(!session.isLive)
 
       // A task connects without a terminal, and then the user wants one, and another.
+      let tabCount = max(session.tabs.count, 1) + 1
       await session.connect(openTerminal: false)
       session.openTabs()
       session.newTab()
+      startCount += tabCount
       try await wait(for: "the shells") {
-        session.tabs.count == 2 && session.tabs.allSatisfy(\.isRunning)
+        session.tabs.count == tabCount && session.tabs.allSatisfy(\.isRunning)
       }
       let output = try await connection.exec("cat \(log); rm -f \(slow) \(log)").output
       let events = output.split(separator: "\n")
-      // A server that is too busy for a start gets another one.
-      #expect(events.count { $0 == "start" } >= 3 && events.contains("ended"), "\(events)")
-      #expect(!zip(events, events.dropFirst()).contains { $0 == "end" && $1 != "ended" })
-      #expect(session.keptTabCount == 2)
+      #expect(events.count { $0 == "start" } >= startCount, "\(events)")
+      #expect(events.contains("ended"), "\(events)")
+      #expect(
+        !zip(events, events.dropFirst()).contains { $0 == "end" && $1 != "ended" },
+        "\(events)"
+      )
+      #expect(session.keptTabCount == tabCount)
+    }
+  }
+
+  /// The same goes for a tab that was still starting when the user disconnected.
+  @Test func opensTabsAfterOneThatWasStarting() async throws {
+    try await runWithTmux {
+      let connection = try await TestServer.connect()
+      defer { connection.close() }
+      let log = "/tmp/\(tmux.socket)-starts"
+      // Only clients in control mode have these options.
+      try await useTmux(
+        thatFirstRuns: "echo start >>\(log); sleep 1; echo started >>\(log)",
+        for: "-u\\ -C"
+      )
+      try await connect()
+      session.newTab()
+      _ = try await connection.exec(
+        "until [ $(grep -cx start \(log)) = 2 ]; do sleep 0.1; done",
+        timeout: .seconds(10)
+      )
+      session.disconnect()
+      try await connect()
+      try await wait(for: "the shells") {
+        session.tabs.count == 2 && session.tabs.allSatisfy(\.isRunning)
+      }
+      let output = try await connection.exec("cat \(log); rm -f \(log)").output
+      let events = output.split(separator: "\n")
+      #expect(events.count { $0 == "started" } >= 4, "\(events)")
+      #expect(
+        !zip(events, events.dropFirst()).contains { $0 == "start" && $1 != "started" },
+        "\(events)"
+      )
+    }
+  }
+
+  /// The connection lives on for a moment to end a closed tab, but not for a command that hasn't
+  /// left yet.
+  @Test func startsNoCommandAfterDisconnecting() async throws {
+    try await runWithTmux {
+      try await useTmux(thatFirstRuns: "sleep 1", for: "kill-session")
+      try await connect()
+      let tab = try #require(session.selectedTab)
+      session.newTab()
+      try await wait(for: "the second shell") { session.tabs.allSatisfy(\.isRunning) }
+      let command = Task { try await session.exec("echo ran", timeLimit: 5) }
+      // Long enough for it to ask for the user's shell first.
+      await Task.yield()
+      session.close(tab)
+      session.disconnect()
+      await #expect(throws: SSHClientError.self) { try await command.value }
     }
   }
 

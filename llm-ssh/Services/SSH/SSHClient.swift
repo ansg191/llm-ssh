@@ -459,6 +459,15 @@ nonisolated final class SSHConnection: Sendable {
     return Set(unsafe names.takeLines())
   }
 
+  /// Gets ready to close the connection: waits until everything is done that was to start or end in
+  /// tmux so far.
+  ///
+  /// From now on, shells that aren't opening yet fail as if the connection were closed. Sessions
+  /// can still be ended, but this doesn't wait for calls that come later.
+  func finishTmux() async {
+    await unsafe RustTask(handle.use { unsafe tern_tmux_finish($0) }).finish()
+  }
+
   /// Finds out which program has the terminal of a tmux session right now.
   ///
   /// - Parameters:

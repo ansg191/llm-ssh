@@ -101,8 +101,12 @@ final class ShellTab: Identifiable {
     // works right away even in the middle of a flood.
     reader = Task { [weak self] in
       while let event = await shell.read() {
-        // Detached meanwhile, and maybe showing another shell already.
-        guard let self, self.shell === shell else { return }
+        guard let self, self.shell === shell else {
+          // Detached meanwhile, and maybe showing another shell already. A tmux client that can't
+          // get rid of its output could hang, so this goes on until the channel closes.
+          if case .closed = event { return }
+          continue
+        }
         switch event {
         case .output(let bytes):
           receive(bytes)
@@ -376,9 +380,14 @@ final class ShellSession {
   @ObservationIgnored private var openingCount = 0
   /// Why the session ends if those tabs get no shell either.
   @ObservationIgnored private var endReason: String?
-  /// The connection of a session that is over, while it still ends what ran in closed tabs.
+  /// The latest work on this connection that ends closed tabs, which waits for all before it.
+  ///
+  /// Tabs that open on the same connection don't have to wait for it: there, Rust does one after
+  /// the other.
+  @ObservationIgnored private var cleanup: Task<Void, Never>?
+  /// The last connection, while it still finishes what was starting or ending in tmux.
   @ObservationIgnored private weak var endingConnection: SSHConnection?
-  /// The work that still ends closed tabs on the last connection.
+  /// The work that still starts or ends something in tmux on earlier connections.
   ///
   /// The next connection waits for it: tmux may crash if things start or end at the same time.
   @ObservationIgnored private var ending: Task<Void, Never>?
@@ -490,8 +499,8 @@ final class ShellSession {
       guard attempt == generation else { return }
       // This attempt is over. Its host key check may only get to run now, and mustn't ask any more.
       generation += 1
-      connection?.close()
-      connection = nil
+      leaveConnection()
+      detachRunningTabs()
       // The server may have hung up while the prompt was open.
       answerHostKeyPrompt(trust: false)
       if case HostKeyError.mismatch(let stored, let presented)? = error as? HostKeyError {
@@ -524,8 +533,7 @@ final class ShellSession {
 
   func disconnect() {
     generation += 1
-    connection?.close()
-    connection = nil
+    leaveConnection()
     for tab in tabs { tab.detach() }
     answerHostKeyPrompt(trust: false)
     phase = .idle
@@ -611,6 +619,8 @@ final class ShellSession {
     if remoteShell == nil {
       // Parses the same in sh, bash, zsh and fish.
       let probe = try? await connection.exec("echo $SHELL", timeout: .seconds(10))
+      // Disconnected meanwhile. The connection may still be there to end closed tabs.
+      guard self.connection === connection else { throw SSHClientError.connectionClosed }
       let path = probe?.output.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
       remoteShell = path.hasPrefix("/") && !path.contains(where: \.isWhitespace) ? path : "/bin/sh"
     }
@@ -893,6 +903,8 @@ final class ShellSession {
     {
       throw error
     }
+    // Disconnected meanwhile.
+    guard self.connection === connection else { return 0 }
     for (tab, error) in failures { noteFailure(error, in: tab) }
     return returned
   }
@@ -1124,6 +1136,8 @@ final class ShellSession {
       }
       let failure = (error as? SSHClientError)?.tmuxSummary
       if failure != nil, self.connection === connection { isTmuxFailing = true }
+      // Closed or disconnected meanwhile, so nobody needs another shell.
+      guard isOpen(tab, on: connection) else { return .opened(isReturning: false) }
       return .unavailable(
         "\(failure ?? "tmux didn't start"), so this shell ends with the connection"
       )
@@ -1187,16 +1201,14 @@ final class ShellSession {
     updateKeptTabs { $0.remove(session) }
   }
 
-  /// Ends the sessions of closed tabs, if there are any, and then closes the connection if nobody
-  /// needs it any more.
+  /// Ends the sessions of closed tabs, if there are any.
   ///
   /// Those that it doesn't get to are ended at the next connection. A tmux client goes in turn,
   /// like everything else that starts or ends.
   ///
-  /// - Parameters:
-  ///   - shell: What ran in a tab that was closed just now, or nil if there's nothing to close.
-  ///   - isLast: Whether nobody needs the connection any more.
-  private func endClosedTabs(leaving shell: SSHChannel? = nil, thenClose isLast: Bool = false) {
+  /// - Parameter shell: What ran in a tab that was closed just now, or nil if there's nothing to
+  ///   close.
+  private func endClosedTabs(leaving shell: SSHChannel? = nil) {
     let client = shell?.tmux == nil ? nil : shell
     if client == nil { shell?.close() }
     guard let connection else {
@@ -1205,11 +1217,8 @@ final class ShellSession {
     }
     let address = address
     let closed = host?.keptTabs.closed.map(\.session) ?? []
-    guard !closed.isEmpty || client != nil else {
-      if isLast { connection.close() }
-      return
-    }
-    let task = Task { [ending] in
+    guard !closed.isEmpty || client != nil else { return }
+    cleanup = Task { [ending, cleanup] in
       await ending?.value
       var server = client?.tmux
       if server == nil { server = await findTmuxServer(over: connection) }
@@ -1217,11 +1226,33 @@ final class ShellSession {
       if let server {
         ended = try? await connection.endTmux(sessions: closed, on: server, leaving: client)
       }
-      if isLast { connection.close() }
-      guard let ended, !closed.isEmpty else { return }
-      updateKeptTabs { $0.forget(closed, ended: ended, at: address) }
+      if let ended, !closed.isEmpty {
+        updateKeptTabs { $0.forget(closed, ended: ended, at: address) }
+      }
+      await cleanup?.value
     }
-    if isLast { ending = task }
+  }
+
+  /// Lets go of the connection, and closes it once it has ended the tabs that were closed on it.
+  ///
+  /// A tab that is starting in tmux gets to finish that as well. Those that wait for their turn
+  /// don't start any more.
+  private func leaveConnection() {
+    guard let connection else { return }
+    self.connection = nil
+    guard cleanup != nil || isBusy || openingCount > 0 else {
+      connection.close()
+      return
+    }
+    endingConnection = connection
+    ending = Task { [ending, cleanup] in
+      await connection.finishTmux()
+      await ending?.value
+      await cleanup?.value
+      connection.close()
+      _ = await connection.waitUntilClosed()
+    }
+    cleanup = nil
   }
 
   // MARK: Endings
@@ -1250,23 +1281,25 @@ final class ShellSession {
 
   private func endSession(reason: String, leaving shell: SSHChannel? = nil) {
     generation += 1
-    endClosedTabs(leaving: shell, thenClose: true)
-    // It's over already when the last tab is closed later.
-    if let connection { endingConnection = connection }
-    connection = nil
+    endClosedTabs(leaving: shell)
+    leaveConnection()
     for tab in tabs { tab.detach() }
     phase = tabs.isEmpty ? .idle : .disconnected(reason)
   }
 
   private func connectionClosed(error: Error?, attempt: Int) {
     guard attempt == generation, phase == .connected else { return }
-    connection = nil
-    let reason = error?.localizedDescription ?? "The connection was lost."
+    leaveConnection()
+    detachRunningTabs()
+    phase = .lost(error?.localizedDescription ?? "The connection was lost.")
+  }
+
+  /// Lets go of the shells that went away with the connection, and says so in their tabs.
+  private func detachRunningTabs() {
     for tab in tabs where tab.isRunning {
       tab.detach()
       tab.note("disconnected")
     }
-    phase = .lost(reason)
   }
 
   // MARK: Host keys

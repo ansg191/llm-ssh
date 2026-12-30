@@ -552,6 +552,44 @@ async fn one_at_a_time_in_the_order_of_the_calls() {
     assert!(first.is_active() && second.is_active() && third.is_active());
 }
 
+/// The server goes on with a start that nobody waits for any more.
+#[tokio::test(start_paused = true)]
+async fn a_start_that_was_given_up_keeps_its_turn() {
+    let test = Test::new().await;
+    let mut opening = Box::pin(test.open("a"));
+    poll_until_run(&mut opening, "tmux start a", &test.log).await;
+    drop(opening);
+    let _shell = test.open("b").await.unwrap();
+    assert_eq!(test.runs(), ["start a", "ready a", "start b", "ready b"]);
+    test.log.wait_for("close").await;
+}
+
+/// Whoever closes the connection after this doesn't cut off anything.
+#[tokio::test]
+async fn finishing_waits_for_all_but_starts_nothing() {
+    let test = Test::new().await;
+    let mut opening = Box::pin(test.open("a"));
+    assert!(ssh_tests::poll_once(&mut opening).await.is_none());
+    let (ending, waiting) = (test.end(&["a"], None), test.open("b"));
+    let finishing = test.tmux.finish();
+    let late = test.open("c");
+    let finishing = async {
+        finishing.await;
+        test.runs()
+    };
+    let all = async { tokio::join!(opening, ending, waiting, finishing, late) };
+    let (opening, ending, waiting, runs, late) = ssh_tests::within(SOON, all).await;
+    assert!(opening.is_ok());
+    assert_eq!(ending.unwrap(), ["a"]);
+    assert_eq!(code(waiting), Some(TernErrorCode::ConnectionClosed));
+    assert_eq!(code(late), Some(TernErrorCode::ConnectionClosed));
+    assert_eq!(runs, ["start a", "ready a", "end a"]);
+    // Something that was closed only now ends as well.
+    test.end(&["a"], None).await.unwrap();
+    assert_eq!(test.runs().last().unwrap(), "end a");
+    assert!(test.connection.is_active());
+}
+
 /// One finds out that tmux hangs, and the others don't wait as long again.
 #[tokio::test(start_paused = true)]
 async fn a_hung_tmux_only_costs_time_once() {

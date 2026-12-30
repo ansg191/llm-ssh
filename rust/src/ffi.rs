@@ -1570,7 +1570,7 @@ pub unsafe extern "C" fn tern_tmux_find(
 }
 
 /// Opens the shell in a tmux session, or makes the session if it isn't there. Freeing the task
-/// early lets go of it.
+/// early lets go of it, but once the server is starting it, that gets to its end first.
 ///
 /// tmux may crash if two things start or end at the same time. So this waits for the ones before
 /// it on this connection, and for `tern_tmux_end`, in the order of the calls. If tmux didn't answer
@@ -1596,7 +1596,8 @@ pub unsafe extern "C" fn tern_tmux_find(
 /// - `TmuxSilent`: tmux didn't answer in time, this call or one that it was waiting for.
 /// - `ChannelRefused`: the server refused to open a channel. The detail says why.
 /// - `ExecRefused`: the server refused the command.
-/// - `ConnectionClosed`, or what `tern_connection_wait_closed` reports: the connection ended.
+/// - `ConnectionClosed`, or what `tern_connection_wait_closed` reports: the connection ended, or
+///   `tern_tmux_finish` was called before this began to open the shell.
 /// - `Internal`: something in this library went wrong.
 ///
 /// # Safety
@@ -1727,6 +1728,28 @@ pub unsafe extern "C" fn tern_tmux_end(
     // SAFETY: both stay valid for as long as the task exists.
     let (out, error) = unsafe { (Out::new(out), Out::new(error)) };
     task(async move { ending.await.map(lines) }, out, error)
+}
+
+/// Gets ready to close the connection: waits until everything is done that was to start or end in
+/// tmux so far.
+///
+/// From this call on, shells that `tern_tmux_open` hasn't begun to open fail with
+/// `ConnectionClosed`. `tern_tmux_end` still works, but this doesn't wait for calls that come
+/// later.
+///
+/// # Arguments
+/// - `connection`: the connection that will be closed.
+///
+/// # Returns
+/// A task to poll with `tern_task_poll` and to free with `tern_task_free`. Never NULL.
+///
+/// # Safety
+/// `connection` must point to a live connection.
+#[must_use]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tern_tmux_finish(connection: *const TernConnection) -> NonNull<TernTask> {
+    // SAFETY: the caller passes a live connection.
+    TernTask::new(unsafe { &*connection }.tmux.finish()).into_raw()
 }
 
 /// The way that names go to C.

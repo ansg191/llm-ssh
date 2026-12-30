@@ -2,8 +2,10 @@
 //! sessions.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use tokio::sync::oneshot;
 use tokio::time::{self, Instant};
 
 use crate::error::{Error, Result, TernErrorCode};
@@ -25,12 +27,15 @@ const OUTPUT_LIMIT: usize = 256 * 1024;
 
 /// Does things with tmux over one connection.
 ///
-/// The futures that this gives out do nothing until the first poll, with one exception: whoever has
-/// to wait for a turn is in the queue from the start.
+/// The futures that this gives out do nothing until the first poll, with two exceptions: whoever
+/// has to wait for a turn is in the queue from the start, and [`finish`](Self::finish) keeps others
+/// from starting.
 #[derive(Debug, Clone)]
 pub struct Tmux {
     connection: Arc<Connection>,
     turns: Turns,
+    /// Set once nothing may start any more.
+    is_finishing: Arc<AtomicBool>,
 }
 
 impl Tmux {
@@ -39,6 +44,7 @@ impl Tmux {
         Self {
             connection,
             turns: Turns::default(),
+            is_finishing: Arc::default(),
         }
     }
 
@@ -58,7 +64,9 @@ impl Tmux {
 
     /// Attaches to a session, or makes it if it isn't there.
     ///
-    /// The session exists once this is done. Dropping the future lets go of it.
+    /// The session exists once this is done. Dropping the future lets go of it. But if the server
+    /// is starting it already, that still gets to its end first, and nobody else has a turn until
+    /// then.
     pub fn open(
         &self,
         server: &Server,
@@ -70,17 +78,28 @@ impl Tmux {
         let seconds_between_signs = server.check_interval.as_secs() * 2 / 3;
         let session = session.to_owned();
         let connection = self.connection.clone();
+        let is_finishing = self.is_finishing.clone();
         let turn = self.turns.queue_up();
         async move {
             let mut turn = turn.await;
+            if is_finishing.load(Ordering::SeqCst) {
+                return Err(TernErrorCode::ConnectionClosed.into());
+            }
             turn.check()?;
             let limit = turn.limit(START_TIME);
-            let new_conversation = || Conversation::new(&session, size, seconds_between_signs);
-            let is_cut_short = |failure: &str| command::is_cut_short(failure, &session);
-            let shell =
-                Shell::open(&connection, &command, new_conversation, is_cut_short, limit).await;
-            turn.record(&shell);
+            let (done, shell) = oneshot::channel();
+            task::spawn(async move {
+                let new_conversation = || Conversation::new(&session, size, seconds_between_signs);
+                let is_cut_short = |failure: &str| command::is_cut_short(failure, &session);
+                let shell =
+                    Shell::open(&connection, &command, new_conversation, is_cut_short, limit).await;
+                turn.record(&shell);
+                // If nobody takes it, this drops it, which closes it.
+                let _ = done.send(shell);
+            });
             shell
+                .await
+                .unwrap_or_else(|_| Err(TernErrorCode::Internal.into()))
         }
     }
 
@@ -137,6 +156,17 @@ impl Tmux {
                 }
             }
         }
+    }
+
+    /// Gets ready to close the connection: waits until everything is done that was to start or end
+    /// so far.
+    ///
+    /// From this call on, shells that aren't opening yet fail as if the connection were closed.
+    /// Sessions can still be ended, but this doesn't wait for calls that come later.
+    pub fn finish(&self) -> impl Future<Output = ()> + Send + use<> {
+        self.is_finishing.store(true, Ordering::SeqCst);
+        let turn = self.turns.queue_up();
+        async move { drop(turn.await) }
     }
 
     /// Finds out which program has the terminal of a session.
