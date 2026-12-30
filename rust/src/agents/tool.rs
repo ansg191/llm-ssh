@@ -101,7 +101,8 @@ impl Tool {
         }
         if let Some(content) = fields.content {
             self.set_content(&content, folder);
-        } else if self.output.is_empty()
+        }
+        if !self.is_output_for_people
             && let Some(Value::String(output)) = fields.raw_output
         {
             self.set_output(&output);
@@ -122,7 +123,9 @@ impl Tool {
                 ToolCallContent::Terminal(_) | ToolCallContent::Session(_) | _ => {}
             }
         }
-        self.set_output(&texts.join("\n"));
+        let output = texts.join("\n");
+        self.is_output_for_people = !output.is_empty();
+        self.set_output(&output);
     }
 
     fn set_output(&mut self, output: &str) {
@@ -193,6 +196,7 @@ mod tests {
             command: Some("wc -l a".to_owned()),
             output: "3 a\n".to_owned(),
             line_count: 1,
+            is_output_for_people: true,
             ..Tool::default()
         };
         assert_eq!(tool, expected);
@@ -205,6 +209,21 @@ mod tests {
         ]);
         assert_eq!(tool.command.as_deref(), Some("rm -r b"));
         assert_eq!(tool.folder.as_deref(), Some("/etc"));
+    }
+
+    #[test]
+    fn the_latest_output_counts() {
+        let content = json!([{"type": "content", "content": {"type": "text", "text": "2 files"}}]);
+        let mut updates = vec![
+            json!({"kind": "execute", "rawOutput": "a\n"}),
+            json!({"status": "completed", "rawOutput": "a\nb\n"}),
+        ];
+        let returned = tool(&updates);
+        assert_eq!((&*returned.output, returned.line_count), ("a\nb\n", 2));
+        // What the agent wrote for people comes first, whatever the tool returns after that.
+        updates.push(json!({"content": content}));
+        updates.push(json!({"rawOutput": "{}"}));
+        assert_eq!(tool(&updates).output, "2 files");
     }
 
     #[test]

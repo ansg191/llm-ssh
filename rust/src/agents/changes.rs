@@ -145,6 +145,9 @@ pub struct Tool {
     /// How many lines came out of it in all. `output` may have less.
     pub line_count: usize,
     pub diffs: Vec<Diff>,
+    /// Whether `output` is what the agent wants people to see, and not just what the tool returned.
+    #[serde(skip)]
+    pub is_output_for_people: bool,
 }
 
 /// Something that the agent only does if the user lets it.
