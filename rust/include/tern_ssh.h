@@ -11,11 +11,17 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/// The agent needs the user to sign in.
+#define AUTHENTICATION_REQUIRED -32000
+
+/// Nobody knows this method here.
+#define METHOD_NOT_FOUND -32601
+
 /// Why an operation failed. Swift maps each code to its own error type and wording.
 ///
 /// The numbers are part of the C interface: add new ones, never renumber. `code >> 4` is the
-/// group: 1 for the handshake, 2 for signing in, 3 for the connection, 4 for channels, 5 for keys
-/// and 6 for tmux.
+/// group: 1 for the handshake, 2 for signing in, 3 for the connection, 4 for channels, 5 for keys,
+/// 6 for tmux and 7 for agents.
 typedef enum TernErrorCode {
   /// Something in this library went wrong that no one planned for (AWS-LC failing, say).
   TernErrorCode_Internal = 1,
@@ -79,6 +85,12 @@ typedef enum TernErrorCode {
   TernErrorCode_TmuxFailed = 96,
   /// tmux didn't answer in time.
   TernErrorCode_TmuxSilent = 97,
+  /// The server couldn't do something with an agent. The detail is its reason, if it gave one.
+  TernErrorCode_AgentFailed = 112,
+  /// The server didn't answer in time.
+  TernErrorCode_AgentSilent = 113,
+  /// The folder that an agent is to work in isn't there, or the user may not enter it.
+  TernErrorCode_FolderMissing = 114,
 } TernErrorCode;
 
 /// How a receive or a send went.
@@ -104,6 +116,9 @@ typedef enum TernKeyKind {
   /// Post-quantum ML-DSA-87. Only as an external key, as above.
   TernKeyKind_MlDsa87 = 5,
 } TernKeyKind;
+
+/// An agent that Tern is attached to.
+typedef struct TernAgent TernAgent;
 
 /// One shell or command.
 typedef struct TernChannel TernChannel;
@@ -407,6 +422,22 @@ typedef struct TernTmuxOccupant {
   /// knows it. To free with `tern_buffer_free`.
   struct TernBuffer program;
 } TernTmuxOccupant;
+
+/// What it takes to start an agent. All of it is UTF-8, and borrowed during the call.
+typedef struct TernAgentStart {
+  /// What to call it from here on: letters, digits and hyphens, and nothing that was used before.
+  struct TernSlice id;
+  /// The agent's name, for people. One line.
+  struct TernSlice name;
+  /// The folder it works in. `~` is the user's home.
+  struct TernSlice folder;
+  /// The command line that speaks ACP, for the user's shell. One line.
+  struct TernSlice command;
+  /// Where tmux is on the host. Empty to let the agent end with its connection.
+  struct TernSlice tmux_path;
+  /// The name of the tmux server's socket. It has to be another one than for `tern_tmux_open`.
+  struct TernSlice tmux_socket;
+} TernAgentStart;
 
 /// Wipes a buffer and frees it.
 ///
@@ -1201,5 +1232,236 @@ struct TernTask *tern_tmux_occupant(const struct TernConnection *connection,
                                     struct TernSlice session,
                                     struct TernTmuxOccupant *out,
                                     struct TernError **error);
+
+/// Looks for programs on the server, without starting them. It looks where the user's own shell
+/// does, and in usual places.
+///
+/// # Arguments
+/// - `connection`: the connection to look on.
+/// - `names`: the names of the programs as UTF-8, one per line. They are copied.
+/// - `out`: gets those that are there as JSON, a list of objects with a `name` and a `path`, to free
+///   with `tern_buffer_free`. Set only on success. NULL if nobody wants it.
+/// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
+///   nobody wants it.
+///
+/// # Returns
+/// A task to poll with `tern_task_poll` and to free with `tern_task_free`. Never NULL.
+///
+/// # Errors
+/// - `AgentFailed`: the server didn't run the search to its end. Some only offer a menu, say.
+/// - `AgentSilent`: the server didn't answer in time.
+/// - `ChannelRefused`: the server refused to open a channel. The detail says why.
+/// - `ExecRefused`: the server refused the command.
+/// - `ConnectionClosed`, or what `tern_connection_wait_closed` reports: the connection ended.
+/// - `Internal`: something in this library went wrong.
+///
+/// # Safety
+/// `connection` must point to a live connection. `names` must be readable, and not change, during
+/// the call. `out` and `error` must each be NULL or valid for writes from any thread until the task
+/// has finished or is freed.
+struct TernTask *tern_agents_find(const struct TernConnection *connection,
+                                  struct TernSlice names,
+                                  struct TernBuffer *out,
+                                  struct TernError **error);
+
+/// Looks into a folder on the server.
+///
+/// # Arguments
+/// - `connection`: the connection to look on.
+/// - `path`: the folder, as UTF-8. `~` is the user's home. It is copied.
+/// - `out`: gets the folder as JSON, an object with its full `path` and the names of the `folders`
+///   in it, to free with `tern_buffer_free`. Set only on success. NULL if nobody wants it.
+/// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
+///   nobody wants it.
+///
+/// # Returns
+/// A task to poll with `tern_task_poll` and to free with `tern_task_free`. Never NULL.
+///
+/// # Errors
+/// - `FolderMissing`: there is no such folder, or the user may not enter it.
+/// - `AgentFailed`: the server didn't list it to its end.
+/// - `AgentSilent`: the server didn't answer in time.
+/// - `ChannelRefused`: the server refused to open a channel. The detail says why.
+/// - `ExecRefused`: the server refused the command.
+/// - `ConnectionClosed`, or what `tern_connection_wait_closed` reports: the connection ended.
+/// - `Internal`: something in this library went wrong.
+///
+/// # Safety
+/// `connection` must point to a live connection. `path` must be readable, and not change, during
+/// the call. `out` and `error` must each be NULL or valid for writes from any thread until the task
+/// has finished or is freed.
+struct TernTask *tern_agents_folder(const struct TernConnection *connection,
+                                    struct TernSlice path,
+                                    struct TernBuffer *out,
+                                    struct TernError **error);
+
+/// Lists the agents on the server that Tern started, on this phone or another.
+///
+/// # Arguments
+/// - `connection`: the connection to ask on.
+/// - `out`: gets them as JSON, a list of objects with an `id`, `isRunning`, a `name` and a `folder`,
+///   to free with `tern_buffer_free`. Set only on success. NULL if nobody wants it.
+/// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
+///   nobody wants it.
+///
+/// # Returns
+/// A task to poll with `tern_task_poll` and to free with `tern_task_free`. Never NULL.
+///
+/// # Errors
+/// - `AgentFailed`: the server didn't list them to the end.
+/// - `AgentSilent`: the server didn't answer in time.
+/// - `ChannelRefused`: the server refused to open a channel. The detail says why.
+/// - `ExecRefused`: the server refused the command.
+/// - `ConnectionClosed`, or what `tern_connection_wait_closed` reports: the connection ended.
+/// - `Internal`: something in this library went wrong.
+///
+/// # Safety
+/// `connection` must point to a live connection. `out` and `error` must each be NULL or valid for
+/// writes from any thread until the task has finished or is freed.
+struct TernTask *tern_agents_list(const struct TernConnection *connection,
+                                  struct TernBuffer *out,
+                                  struct TernError **error);
+
+/// Starts an agent. It runs until it's stopped, or without tmux only while Tern is attached to it.
+///
+/// # Arguments
+/// - `connection`: the connection to start it on.
+/// - `start`: what to start, and where.
+/// - `out`: gets the full path of the folder as UTF-8, to free with `tern_buffer_free`. Set only on
+///   success. NULL if nobody wants it.
+/// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
+///   nobody wants it.
+///
+/// # Returns
+/// A task to poll with `tern_task_poll` and to free with `tern_task_free`. Never NULL.
+///
+/// # Errors
+/// - `FolderMissing`: there is no such folder, or the user may not enter it.
+/// - `AgentFailed`: the server couldn't start it. The detail is its reason, if it gave one. A
+///   program that isn't there only shows once Tern is attached.
+/// - `AgentSilent`: the server didn't answer in time.
+/// - `ChannelRefused`: the server refused to open a channel. The detail says why.
+/// - `ExecRefused`: the server refused the command.
+/// - `ConnectionClosed`, or what `tern_connection_wait_closed` reports: the connection ended.
+/// - `Internal`: the ID isn't valid, or something in this library went wrong.
+///
+/// # Safety
+/// `connection` must point to a live connection. The text in `start` must be readable, and not
+/// change, during the call. `out` and `error` must each be NULL or valid for writes from any thread
+/// until the task has finished or is freed.
+struct TernTask *tern_agents_start(const struct TernConnection *connection,
+                                   struct TernAgentStart start,
+                                   struct TernBuffer *out,
+                                   struct TernError **error);
+
+/// Stops agents, and deletes what the server kept of them. The sessions that the agents saved
+/// themselves stay.
+///
+/// # Arguments
+/// - `connection`: the connection to use.
+/// - `ids`: their IDs as UTF-8, one per line. Those that aren't there are fine.
+/// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
+///   nobody wants it.
+///
+/// # Returns
+/// A task to poll with `tern_task_poll` and to free with `tern_task_free`. Never NULL.
+///
+/// # Errors
+/// - `AgentFailed`: the server couldn't do it.
+/// - `AgentSilent`: the server didn't answer in time.
+/// - `ChannelRefused`: the server refused to open a channel. The detail says why.
+/// - `ExecRefused`: the server refused the command.
+/// - `ConnectionClosed`, or what `tern_connection_wait_closed` reports: the connection ended.
+/// - `Internal`: something in this library went wrong.
+///
+/// # Safety
+/// `connection` must point to a live connection. `ids` must be readable, and not change, during the
+/// call. `error` must be NULL or valid for writes from any thread until the task has finished or is
+/// freed.
+struct TernTask *tern_agents_stop(const struct TernConnection *connection,
+                                  struct TernSlice ids,
+                                  struct TernError **error);
+
+/// Attaches to an agent, or starts it now if it has no tmux.
+///
+/// # Arguments
+/// - `connection`: the connection to use.
+/// - `id`: the agent's ID, as UTF-8. It is copied.
+/// - `previous`: an attachment to the same agent, of a connection that may be gone, to go on from
+///   there: only what is new since then will be read. It closes. It still has to be freed. NULL if
+///   there is none, to read the conversation from its start.
+/// - `out`: gets the agent, to free with `tern_agent_free`. Set only on success. NULL if nobody
+///   wants it, which lets go of it.
+/// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
+///   nobody wants it.
+///
+/// # Returns
+/// A task to poll with `tern_task_poll` and to free with `tern_task_free`. Never NULL.
+///
+/// # Errors
+/// An agent that isn't there is no error: reading it says so.
+/// - `ChannelRefused`: the server refused to open a channel. The detail says why.
+/// - `ExecRefused`: the server refused the command.
+/// - `ConnectionClosed`, or what `tern_connection_wait_closed` reports: the connection ended.
+/// - `Internal`: the ID isn't valid, or something in this library went wrong.
+///
+/// # Safety
+/// `connection` must point to a live connection, and `previous` must be NULL or point to a live
+/// agent. `id` must be readable, and not change, during the call. `out` and `error` must each be
+/// NULL or valid for writes from any thread until the task has finished or is freed.
+struct TernTask *tern_agent_open(const struct TernConnection *connection,
+                                 struct TernSlice id,
+                                 const struct TernAgent *previous,
+                                 struct TernAgent **out,
+                                 struct TernError **error);
+
+/// Waits for news from an agent. Nothing comes until all that happened before is read.
+///
+/// # Arguments
+/// - `agent`: the agent to read. One read at a time. Closing or freeing it ends the read.
+/// - `changes`: gets the changes as JSON, a list with at least one, to free with
+///   `tern_buffer_free`. After one of the type `closed` there is nothing more to read. NULL if
+///   nobody wants them, which loses them.
+///
+/// # Returns
+/// A task to poll with `tern_task_poll` and to free with `tern_task_free`. Never NULL.
+///
+/// # Safety
+/// `agent` must point to a live agent. `changes` must be NULL or valid for writes from any thread
+/// until the task has finished or is freed.
+struct TernTask *tern_agent_read(const struct TernAgent *agent, struct TernBuffer *changes);
+
+/// Does what the user wants with an agent. What comes of it is among the changes. If the connection
+/// is lost before the agent has heard of it, it will once Tern attaches again.
+///
+/// # Arguments
+/// - `agent`: the agent.
+/// - `action`: what to do as JSON, an object with a `type`. It is copied.
+///
+/// # Returns
+/// False if that isn't possible right now, or the action makes no sense. Then nothing happens.
+///
+/// # Safety
+/// `agent` must point to a live agent. `action` must be readable, and not change, during the call.
+bool tern_agent_act(const struct TernAgent *agent, struct TernSlice action);
+
+/// Lets go of an agent. It goes on, unless it has no tmux. Reading it ends at once.
+///
+/// # Arguments
+/// - `agent`: the agent. If it's closed already, nothing happens.
+///
+/// # Safety
+/// `agent` must point to a live agent.
+void tern_agent_close(const struct TernAgent *agent);
+
+/// Lets go of an agent, if that hasn't happened yet, and frees it.
+///
+/// # Arguments
+/// - `agent`: the agent to free. NULL is fine, and nothing happens.
+///
+/// # Safety
+/// `agent` must be NULL or an agent from this library that nobody freed yet. Nobody may be using
+/// it, and nobody may use it again. Its tasks may still be running.
+void tern_agent_free(struct TernAgent *agent);
 
 #endif  /* TERN_SSH_H */

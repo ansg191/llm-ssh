@@ -5,8 +5,8 @@ use std::{error, fmt, result};
 /// Why an operation failed. Swift maps each code to its own error type and wording.
 ///
 /// The numbers are part of the C interface: add new ones, never renumber. `code >> 4` is the
-/// group: 1 for the handshake, 2 for signing in, 3 for the connection, 4 for channels, 5 for keys
-/// and 6 for tmux.
+/// group: 1 for the handshake, 2 for signing in, 3 for the connection, 4 for channels, 5 for keys,
+/// 6 for tmux and 7 for agents.
 #[repr(C)]
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -79,6 +79,13 @@ pub enum TernErrorCode {
     TmuxFailed = 0x60,
     /// tmux didn't answer in time.
     TmuxSilent = 0x61,
+
+    /// The server couldn't do something with an agent. The detail is its reason, if it gave one.
+    AgentFailed = 0x70,
+    /// The server didn't answer in time.
+    AgentSilent = 0x71,
+    /// The folder that an agent is to work in isn't there, or the user may not enter it.
+    FolderMissing = 0x72,
 }
 
 /// A [`TernErrorCode`] with the text that goes with it.

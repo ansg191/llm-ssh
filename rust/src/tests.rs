@@ -23,6 +23,7 @@ use tokio::io::{self, AsyncRead, AsyncWrite, DuplexStream, ReadBuf, ReadHalf, Wr
 use tokio::sync::{mpsc, watch};
 use tokio::time;
 
+use crate::agents::tests::Programs;
 use crate::error::{Error, TernErrorCode};
 use crate::keys::{SigningKey, TernKeyKind};
 use crate::ssh::{Channel, Connection, HostKey, Login, Output};
@@ -83,6 +84,8 @@ pub(crate) struct Server {
     /// How many more channels to refuse.
     pub(crate) refusals: Arc<AtomicUsize>,
     pub(crate) tmux: Arc<FakeTmux>,
+    /// Runs commands for real, if there is one.
+    pub(crate) programs: Option<Programs>,
     log: Arc<Log>,
 }
 
@@ -221,6 +224,10 @@ impl server::Handler for Server {
             return Ok(());
         }
         session.channel_success(channel)?;
+        if let Some(programs) = &self.programs {
+            programs.run(channel, &command, session.handle());
+            return Ok(());
+        }
         if self.tmux.run(channel, &command, &self.log, session)? {
             return Ok(());
         }
@@ -275,6 +282,10 @@ impl server::Handler for Server {
         data: &[u8],
         session: &mut server::Session,
     ) -> Result<(), ServerError> {
+        if let Some(programs) = &self.programs {
+            programs.receive(channel, data);
+            return Ok(());
+        }
         if self.tmux.receive(channel, data, &self.log, session)? {
             return Ok(());
         }
@@ -287,18 +298,24 @@ impl server::Handler for Server {
 
     async fn channel_eof(
         &mut self,
-        _channel: ChannelId,
+        channel: ChannelId,
         _session: &mut server::Session,
     ) -> Result<(), ServerError> {
+        if let Some(programs) = &self.programs {
+            programs.close(channel);
+        }
         self.log.push("eof".to_owned());
         Ok(())
     }
 
     async fn channel_close(
         &mut self,
-        _channel: ChannelId,
+        channel: ChannelId,
         _session: &mut server::Session,
     ) -> Result<(), ServerError> {
+        if let Some(programs) = &self.programs {
+            programs.close(channel);
+        }
         self.log.push("close".to_owned());
         Ok(())
     }

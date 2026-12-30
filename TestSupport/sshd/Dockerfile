@@ -11,5 +11,6 @@ RUN apk add --no-cache openssh-server bash tmux \
  # Some tests sign in with the wrong key. A few of those, and sshd would lock out the rest.
  && printf 'PerSourcePenalties no\n' >> /etc/ssh/sshd_config
 COPY entrypoint.sh /entrypoint.sh
+COPY acp-agent /usr/local/bin/acp-agent
 EXPOSE 22
 ENTRYPOINT ["/bin/sh", "/entrypoint.sh"]

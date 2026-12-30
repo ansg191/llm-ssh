@@ -1,0 +1,543 @@
+{
+  "changes": [
+    {
+      "type": "state",
+      "phase": "starting",
+      "problem": null,
+      "sessionId": null,
+      "title": null,
+      "folder": null,
+      "agentName": null,
+      "agentVersion": null,
+      "canLoad": false,
+      "canList": false,
+      "signIn": []
+    },
+    {
+      "type": "caughtUp",
+      "quietSeconds": 7
+    },
+    {
+      "type": "state",
+      "phase": "idle",
+      "problem": null,
+      "sessionId": null,
+      "title": null,
+      "folder": null,
+      "agentName": "OpenCode",
+      "agentVersion": "2.5.1",
+      "canLoad": true,
+      "canList": true,
+      "signIn": [
+        {
+          "name": "Sign in",
+          "description": null,
+          "arguments": [
+            "login"
+          ]
+        }
+      ]
+    },
+    {
+      "type": "sessions",
+      "sessions": [
+        {
+          "id": "s0",
+          "folder": "/home/a",
+          "title": "Old",
+          "updatedAt": "2026-12-30T12:13:02Z"
+        }
+      ],
+      "isFirst": true,
+      "isLast": true
+    },
+    {
+      "type": "state",
+      "phase": "opening",
+      "problem": null,
+      "sessionId": null,
+      "title": null,
+      "folder": "/home/a/project",
+      "agentName": "OpenCode",
+      "agentVersion": "2.5.1",
+      "canLoad": true,
+      "canList": true,
+      "signIn": [
+        {
+          "name": "Sign in",
+          "description": null,
+          "arguments": [
+            "login"
+          ]
+        }
+      ]
+    },
+    {
+      "type": "state",
+      "phase": "idle",
+      "problem": {
+        "kind": "signIn",
+        "message": "Sign in"
+      },
+      "sessionId": null,
+      "title": null,
+      "folder": "/home/a/project",
+      "agentName": "OpenCode",
+      "agentVersion": "2.5.1",
+      "canLoad": true,
+      "canList": true,
+      "signIn": [
+        {
+          "name": "Sign in",
+          "description": null,
+          "arguments": [
+            "login"
+          ]
+        }
+      ]
+    },
+    {
+      "type": "state",
+      "phase": "opening",
+      "problem": null,
+      "sessionId": null,
+      "title": null,
+      "folder": "/home/a/project",
+      "agentName": "OpenCode",
+      "agentVersion": "2.5.1",
+      "canLoad": true,
+      "canList": true,
+      "signIn": [
+        {
+          "name": "Sign in",
+          "description": null,
+          "arguments": [
+            "login"
+          ]
+        }
+      ]
+    },
+    {
+      "type": "options",
+      "options": [
+        {
+          "id": "model",
+          "name": "Model",
+          "description": null,
+          "category": "model",
+          "value": "x",
+          "choices": [
+            {
+              "value": "x",
+              "name": "X",
+              "description": "The big one",
+              "group": "Lab"
+            }
+          ],
+          "isToggle": false
+        },
+        {
+          "id": "fast",
+          "name": "Fast",
+          "description": null,
+          "category": "other",
+          "value": "true",
+          "choices": [],
+          "isToggle": true
+        }
+      ]
+    },
+    {
+      "type": "state",
+      "phase": "ready",
+      "problem": null,
+      "sessionId": "s1",
+      "title": null,
+      "folder": "/home/a/project",
+      "agentName": "OpenCode",
+      "agentVersion": "2.5.1",
+      "canLoad": true,
+      "canList": true,
+      "signIn": [
+        {
+          "name": "Sign in",
+          "description": null,
+          "arguments": [
+            "login"
+          ]
+        }
+      ]
+    },
+    {
+      "type": "commands",
+      "commands": [
+        {
+          "name": "review",
+          "description": "Review",
+          "hint": "branch"
+        }
+      ]
+    },
+    {
+      "type": "item",
+      "id": 0,
+      "kind": "user",
+      "text": "Fix the tests"
+    },
+    {
+      "type": "state",
+      "phase": "working",
+      "problem": null,
+      "sessionId": "s1",
+      "title": null,
+      "folder": "/home/a/project",
+      "agentName": "OpenCode",
+      "agentVersion": "2.5.1",
+      "canLoad": true,
+      "canList": true,
+      "signIn": [
+        {
+          "name": "Sign in",
+          "description": null,
+          "arguments": [
+            "login"
+          ]
+        }
+      ]
+    },
+    {
+      "type": "item",
+      "id": 1,
+      "kind": "thought",
+      "text": "Hm"
+    },
+    {
+      "type": "item",
+      "id": 1,
+      "kind": "thought",
+      "text": "Hmm."
+    },
+    {
+      "type": "item",
+      "id": 2,
+      "kind": "plan",
+      "entries": [
+        {
+          "text": "Look",
+          "status": "done"
+        },
+        {
+          "text": "Fix",
+          "status": "running"
+        }
+      ]
+    },
+    {
+      "type": "item",
+      "id": 3,
+      "kind": "agent",
+      "text": "I'll run them."
+    },
+    {
+      "type": "item",
+      "id": 4,
+      "kind": "tool",
+      "tool": "other",
+      "status": "pending",
+      "title": "shell",
+      "command": null,
+      "folder": null,
+      "path": null,
+      "output": "",
+      "lineCount": 0,
+      "diffs": []
+    },
+    {
+      "type": "item",
+      "id": 4,
+      "kind": "tool",
+      "tool": "execute",
+      "status": "pending",
+      "title": "Run the tests",
+      "command": "cargo test",
+      "folder": null,
+      "path": null,
+      "output": "",
+      "lineCount": 0,
+      "diffs": []
+    },
+    {
+      "type": "permissions",
+      "permissions": [
+        {
+          "id": "answer-30",
+          "tool": {
+            "tool": "execute",
+            "status": "pending",
+            "title": "Run the tests",
+            "command": "cargo test",
+            "folder": null,
+            "path": null,
+            "output": "",
+            "lineCount": 0,
+            "diffs": []
+          },
+          "input": "{\n  \"command\": \"cargo test\",\n  \"cwd\": \"/home/a/project\"\n}",
+          "options": [
+            {
+              "id": "once",
+              "name": "Allow once",
+              "kind": "allowOnce"
+            },
+            {
+              "id": "later",
+              "name": "Tomorrow",
+              "kind": "other"
+            },
+            {
+              "id": "no",
+              "name": "Reject",
+              "kind": "rejectOnce"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "state",
+      "phase": "needsYou",
+      "problem": null,
+      "sessionId": "s1",
+      "title": null,
+      "folder": "/home/a/project",
+      "agentName": "OpenCode",
+      "agentVersion": "2.5.1",
+      "canLoad": true,
+      "canList": true,
+      "signIn": [
+        {
+          "name": "Sign in",
+          "description": null,
+          "arguments": [
+            "login"
+          ]
+        }
+      ]
+    },
+    {
+      "type": "permissions",
+      "permissions": []
+    },
+    {
+      "type": "state",
+      "phase": "working",
+      "problem": null,
+      "sessionId": "s1",
+      "title": null,
+      "folder": "/home/a/project",
+      "agentName": "OpenCode",
+      "agentVersion": "2.5.1",
+      "canLoad": true,
+      "canList": true,
+      "signIn": [
+        {
+          "name": "Sign in",
+          "description": null,
+          "arguments": [
+            "login"
+          ]
+        }
+      ]
+    },
+    {
+      "type": "item",
+      "id": 4,
+      "kind": "tool",
+      "tool": "execute",
+      "status": "done",
+      "title": "Run the tests",
+      "command": "cargo test",
+      "folder": null,
+      "path": null,
+      "output": "ok",
+      "lineCount": 1,
+      "diffs": [
+        {
+          "path": "b",
+          "isNew": false,
+          "added": 1,
+          "removed": 1,
+          "hunks": [
+            [
+              {
+                "kind": "removed",
+                "number": 1,
+                "text": "1"
+              },
+              {
+                "kind": "added",
+                "number": 1,
+                "text": "2"
+              }
+            ]
+          ],
+          "isCut": false
+        }
+      ]
+    },
+    {
+      "type": "usage",
+      "used": 38,
+      "size": 200
+    },
+    {
+      "type": "item",
+      "id": 5,
+      "kind": "stopped",
+      "reason": "refusal"
+    },
+    {
+      "type": "state",
+      "phase": "ready",
+      "problem": null,
+      "sessionId": "s1",
+      "title": null,
+      "folder": "/home/a/project",
+      "agentName": "OpenCode",
+      "agentVersion": "2.5.1",
+      "canLoad": true,
+      "canList": true,
+      "signIn": [
+        {
+          "name": "Sign in",
+          "description": null,
+          "arguments": [
+            "login"
+          ]
+        }
+      ]
+    },
+    {
+      "type": "item",
+      "id": 6,
+      "kind": "user",
+      "text": "Again"
+    },
+    {
+      "type": "state",
+      "phase": "working",
+      "problem": null,
+      "sessionId": "s1",
+      "title": null,
+      "folder": "/home/a/project",
+      "agentName": "OpenCode",
+      "agentVersion": "2.5.1",
+      "canLoad": true,
+      "canList": true,
+      "signIn": [
+        {
+          "name": "Sign in",
+          "description": null,
+          "arguments": [
+            "login"
+          ]
+        }
+      ]
+    },
+    {
+      "type": "item",
+      "id": 7,
+      "kind": "failed",
+      "message": "Overloaded"
+    },
+    {
+      "type": "state",
+      "phase": "ready",
+      "problem": null,
+      "sessionId": "s1",
+      "title": null,
+      "folder": "/home/a/project",
+      "agentName": "OpenCode",
+      "agentVersion": "2.5.1",
+      "canLoad": true,
+      "canList": true,
+      "signIn": [
+        {
+          "name": "Sign in",
+          "description": null,
+          "arguments": [
+            "login"
+          ]
+        }
+      ]
+    },
+    {
+      "type": "reset"
+    },
+    {
+      "type": "closed",
+      "reason": "exited",
+      "status": 1,
+      "complaint": "no luck"
+    },
+    {
+      "type": "closed",
+      "reason": "gone"
+    },
+    {
+      "type": "closed",
+      "reason": "detached"
+    }
+  ],
+  "actions": [
+    {
+      "type": "newSession",
+      "folder": "/a"
+    },
+    {
+      "type": "loadSession",
+      "id": "s0",
+      "folder": "/a"
+    },
+    {
+      "type": "listSessions"
+    },
+    {
+      "type": "prompt",
+      "text": "Hi"
+    },
+    {
+      "type": "cancel"
+    },
+    {
+      "type": "answer",
+      "permission": "answer-30",
+      "option": "once"
+    },
+    {
+      "type": "setOption",
+      "id": "model",
+      "value": "x"
+    }
+  ],
+  "programs": [
+    {
+      "name": "fx",
+      "path": "/bin/fx"
+    }
+  ],
+  "folder": {
+    "path": "/a",
+    "folders": [
+      "b"
+    ]
+  },
+  "agents": [
+    {
+      "id": "one",
+      "isRunning": true,
+      "name": "fx",
+      "folder": "/a"
+    }
+  ]
+}
