@@ -28,6 +28,7 @@ mod error;
 pub mod ffi;
 mod keys;
 mod object;
+mod remote;
 mod ssh;
 mod task;
 // Miri can't run AWS-LC, which is C and assembly.
