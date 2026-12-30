@@ -70,9 +70,7 @@ struct HostEditorView: View {
       _persistentSessions = State(initialValue: host.persistentSessions)
       _tmuxPath = State(initialValue: host.tmuxPath)
       _tmuxDetection = State(initialValue: host.tmuxDetection)
-      _detectedAddress = State(
-        initialValue: Self.address(hostname: host.hostname, port: host.port)
-      )
+      _detectedAddress = State(initialValue: host.address)
     }
   }
 
@@ -110,13 +108,11 @@ struct HostEditorView: View {
 
   private var trimmedTmuxPath: String { tmuxPath.trimmingCharacters(in: .whitespaces) }
 
-  private static func address(hostname: String, port: Int) -> String {
-    HostKeyTrust.identity(host: hostname, port: port)
-  }
-
   /// What was found, or nil if the address has changed since.
+  ///
+  /// The user is part of it: another one can have another PATH, or a tmux of their own.
   private var currentTmuxDetection: TmuxDetection? {
-    Self.address(hostname: trimmedHostname, port: port) == detectedAddress ? tmuxDetection : nil
+    userAddress == detectedAddress ? tmuxDetection : nil
   }
 
   private var tmux: TmuxAvailability {
@@ -383,11 +379,17 @@ struct HostEditorView: View {
         osFamily = os.family
         osVersion = os.version
       }
-      // What was found before still counts if this look didn't get to its end.
-      let isKnown = currentTmuxDetection?.isInconclusive == false
-      if let tmux = findings.tmux, !tmux.isInconclusive || !isKnown {
+      let address = HostRecord.address(
+        user: settings.user,
+        hostname: settings.hostname,
+        port: settings.port
+      )
+      // If this look didn't get to its end, what was found before still counts. That may be about
+      // the address that was in the form before.
+      let isNews = address == userAddress && currentTmuxDetection?.isInconclusive != false
+      if let tmux = findings.tmux, !tmux.isInconclusive || isNews {
         tmuxDetection = tmux
-        detectedAddress = Self.address(hostname: settings.hostname, port: settings.port)
+        detectedAddress = address
       }
     }
   }

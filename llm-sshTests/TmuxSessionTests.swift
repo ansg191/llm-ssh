@@ -37,6 +37,22 @@ struct TmuxSessionTests: SessionTesting {
     get throws { try #require(try context.fetch(FetchDescriptor<HostRecord>()).first) }
   }
 
+  /// Makes the host use a tmux that runs something else before one of its commands.
+  private func useTmux(thatFirstRuns script: String, for command: String) async throws {
+    let connection = try await TestServer.connect()
+    defer { connection.close() }
+    let real = try #require(try await tmux.program(over: connection)).path
+    let path = "/tmp/\(tmux.socket)-tmux"
+    let text = """
+      #!/bin/sh
+      case "$*" in *\(command)*) \(script) ;; esac
+      exec \(real) "$@"
+      """
+    let quoted = ShellSession.shellQuote(text)
+    _ = try await connection.exec("echo \(quoted) >\(path); chmod +x \(path)")
+    try host.tmuxPath = path
+  }
+
   /// Waits until the tab shows what tmux has for it, row by row.
   private func waitForTheSameScreen(in tab: ShellTab) async throws {
     let name = try #require(tab.tmuxSession)
@@ -403,19 +419,7 @@ struct TmuxSessionTests: SessionTesting {
     try await runWithTmux {
       try await connect()
       try await lose(session)
-      // A tmux that takes its time to say which sessions there are.
-      let connection = try await TestServer.connect()
-      defer { connection.close() }
-      let real = try #require(try await tmux.program(over: connection)).path
-      let slow = "/tmp/\(tmux.socket)-slow"
-      let script = """
-        #!/bin/sh
-        case "$*" in *list-sessions*) sleep 5 ;; *) exec \(real) "$@" ;; esac
-        """
-      _ = try await connection.exec(
-        "echo \(ShellSession.shellQuote(script)) >\(slow); chmod +x \(slow)"
-      )
-      try host.tmuxPath = slow
+      try await useTmux(thatFirstRuns: "sleep 5; exit 0", for: "list-sessions")
       try host.persistentSessions = false
       let attempt = Task { await session.connect() }
       try await wait(for: "the look for the session") {
@@ -427,7 +431,71 @@ struct TmuxSessionTests: SessionTesting {
       await attempt.value
       #expect(try host.keptTabs.count == 1)
       #expect(session.selectedTab?.tmuxSession != nil)
-      _ = try await connection.exec("rm -f \(slow)")
+    }
+  }
+
+  /// The answer about a tab's program can take a while, and much can happen meanwhile.
+  @Test func onlyClosesTheTabThatItAskedAbout() async throws {
+    try await runWithTmux {
+      // Tern stops waiting after 3 seconds.
+      try await useTmux(thatFirstRuns: "sleep 2", for: "display-message")
+      try await connect()
+      let tab = try #require(session.selectedTab)
+      try await waitForPrompt(in: tab)
+
+      // The user leaves the screen.
+      let request = Task { await session.requestClose(tab) }
+      try await Task.sleep(for: .milliseconds(500))
+      session.dropCloseRequest()
+      await request.value
+      #expect(session.closingTab == nil)
+      #expect(session.tabs.map(\.id) == [tab.id])
+
+      // The tab gets another shell. It only does if that doesn't happen all the time.
+      try await Task.sleep(for: .seconds(3))
+      let old = try await tmux.clients()
+      let name = try #require(tab.tmuxSession)
+      let detach = #""$0" "$1" "$2" detach-client -s '=\#(name)'"#
+      try await useTmux(thatFirstRuns: "\(detach); sleep 2", for: "display-message")
+      await session.requestClose(tab)
+      #expect(try await tmux.clients() != old)
+      #expect(session.tabs.map(\.id) == [tab.id])
+      #expect(session.closingTab?.tab.id == tab.id)
+      session.dropCloseRequest()
+
+      // If nothing happens meanwhile, the answer closes it.
+      try await wait(for: "the shell") { tab.isRunning }
+      try await useTmux(thatFirstRuns: ":", for: "display-message")
+      await session.requestClose(tab)
+      #expect(session.closingTab == nil)
+      try await waitForSessions([])
+    }
+  }
+
+  /// Another user can have another tmux, or none.
+  @Test func onlySavesWhatItFoundForTheSameAddress() async throws {
+    try await runWithTmux {
+      try await connect()
+      let detection = try #require(try host.tmuxDetection)
+      #expect(detection.found != nil && detection.custom == nil)
+      let path = try #require(detection.found?.path)
+
+      // It looks again because of the path, but on the connection of the old user.
+      let user = try host.user
+      try host.user = "somebody"
+      try host.tmuxPath = path
+      session.newTab()
+      try await wait(for: "the second shell") { session.selectedTab?.isRunning == true }
+      #expect(try host.tmuxDetection == detection)
+
+      try host.user = user
+      try host.tmuxPath = ""
+      session.newTab()
+      try await wait(for: "the third shell") { session.selectedTab?.isRunning == true }
+      try host.tmuxPath = path
+      session.newTab()
+      try await wait(for: "the fourth shell") { session.selectedTab?.isRunning == true }
+      #expect(try host.tmuxDetection?.custom?.path == path)
     }
   }
 
@@ -1097,13 +1165,20 @@ nonisolated struct TmuxTestServer {
 
   /// Ends the server and all of its sessions, and returns once it's gone.
   ///
-  /// It stays until its last client has left, and turns new ones away meanwhile. What a test wrote
-  /// next to the socket's name in /tmp goes as well.
+  /// It stays until its last client has left, and turns new ones away meanwhile. A client never
+  /// leaves if its connection closed before its last line was read, so it's ended after a while.
+  /// What a test wrote next to the socket's name in /tmp goes as well.
   func end() async throws {
     try await run("kill-server; sh -c 'rm -f /tmp/\(socket)-*'")
-    for _ in 0..<40 {
+    for round in 0..<40 {
       let answer = try await run("list-sessions 2>&1").output
       if !answer.contains("exited") { return }
+      if round == 10 {
+        let connection = try await TestServer.connect()
+        defer { connection.close() }
+        // Written like this, the pattern doesn't match the shell that runs it.
+        _ = try await connection.exec("pkill -9 -f '[t]\(socket.dropFirst())'")
+      }
       try await Task.sleep(for: .milliseconds(50))
     }
   }

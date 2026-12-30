@@ -730,14 +730,17 @@ final class ShellSession {
     if let connection, let server = shell?.tmux {
       occupant = (try? await connection.tmuxOccupant(of: session, on: server)) ?? occupant
     }
-    guard tabs.contains(where: { $0.id == tab.id }) else { return }
-    if occupant == .shell {
+    guard request == closeRequests, tabs.contains(where: { $0.id == tab.id }) else { return }
+    // The answer is only about the shell that the tab had then.
+    let isCurrent = tab.shell === shell
+    let hasEnded = tab.tmuxSession == nil && !tab.isRunning
+    if hasEnded || (occupant == .shell && isCurrent) {
       close(tab)
-    } else if request == closeRequests {
+    } else {
       let consequence = KeptTabsText.closing(
         occupant,
         on: hostName,
-        isInReach: shell?.tmux != nil && tab.shell === shell
+        isInReach: shell?.tmux != nil && isCurrent
       )
       closingTab = ClosingTab(tab: tab, consequence: consequence)
     }
@@ -1003,12 +1006,11 @@ final class ShellSession {
     let detection = try? await connection.findTmux(customPath: customPath, limit: .seconds(limit))
     // Meanwhile there may be another connection, to another server.
     guard let detection, self.connection === connection, let host else { return }
-    if !detection.isInconclusive {
-      tmuxDetection = detection
-      host.tmuxDetection = detection
-    } else if host.tmux == .notChecked {
-      host.tmuxDetection = detection
-    }
+    if !detection.isInconclusive { tmuxDetection = detection }
+    // The host's settings may be about another server or user by now.
+    guard address == host.address, !detection.isInconclusive || host.tmux == .notChecked
+    else { return }
+    host.tmuxDetection = detection
     try? context.save()
   }
 
