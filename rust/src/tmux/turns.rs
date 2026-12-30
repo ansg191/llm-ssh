@@ -1,13 +1,13 @@
 //! Whose turn it is to start or end something in tmux, and how long tmux gets for it.
 
 use std::sync::Arc;
-use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use tokio::sync::OwnedMutexGuard;
 use tokio::time::Instant;
 
 use crate::error::{Result, TernErrorCode};
+use crate::task;
 
 /// How long tmux gets if it didn't answer the last time, or while somebody waits for a dialog.
 pub(super) const SHORT_TIME: Duration = Duration::from_secs(3);
@@ -26,15 +26,10 @@ impl Turns {
     /// future is polled first.
     pub(super) fn queue_up(&self) -> impl Future<Output = Turn> + Send + use<> {
         let asked = Instant::now();
-        let mut lock = Box::pin(self.0.clone().lock_owned());
-        let free = lock.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+        let lock = task::begin(self.0.clone().lock_owned());
         async move {
-            let last_timeout = match free {
-                Poll::Ready(guard) => guard,
-                Poll::Pending => lock.await,
-            };
             Turn {
-                last_timeout,
+                last_timeout: lock.await,
                 asked,
             }
         }

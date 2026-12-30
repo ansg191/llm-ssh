@@ -848,6 +848,10 @@ void tern_connection_free(struct TernConnection *connection);
 
 /// Opens a login shell in a terminal. Freeing the task early closes the shell.
 ///
+/// The server is asked for the channel during this call, so channels open in the order of the
+/// calls. That counts if the server allows only so many. If ten messages are waiting to leave
+/// already, the order isn't certain.
+///
 /// # Arguments
 /// - `connection`: the connection to open it on.
 /// - `columns`: the width of the terminal in characters.
@@ -877,6 +881,8 @@ struct TernTask *tern_connection_open_shell(const struct TernConnection *connect
                                             struct TernError **error);
 
 /// Runs a command with an empty stdin and no terminal. Freeing the task early closes its channel.
+///
+/// The server is asked for the channel during this call, as in `tern_connection_open_shell`.
 ///
 /// # Arguments
 /// - `connection`: the connection to run it on.

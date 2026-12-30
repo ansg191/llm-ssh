@@ -12,7 +12,7 @@ use std::ffi::c_void;
 use std::pin::{Pin, pin};
 use std::ptr::NonNull;
 use std::sync::{Arc, OnceLock};
-use std::task::{Context, Wake, Waker};
+use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 use std::{fmt, future, thread};
 
@@ -185,6 +185,27 @@ where
     drop(russh_util::runtime::spawn(future));
 }
 
+/// Polls a future once during this call, and leaves the rest to whoever awaits what it returns.
+///
+/// So futures begin in the order of the calls, whichever is polled first after that.
+///
+/// The first poll must not set a timer: the Tokio clock may not be running here.
+pub fn begin<F>(future: F) -> impl Future<Output = F::Output> + Send + use<F>
+where
+    F: Future<Output: Send> + Send,
+{
+    let mut future = Box::pin(future);
+    let first = future
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()));
+    async move {
+        match first {
+            Poll::Ready(output) => output,
+            Poll::Pending => future.await,
+        }
+    }
+}
+
 /// Runs a future to its end, or gives up on it once it has taken too long.
 ///
 /// When the app was suspended, what the future waits for may be there but not read yet, so the time
@@ -254,6 +275,22 @@ mod tests {
         drop(task);
         assert_eq!(Arc::strong_count(&held), 1);
         assert_eq!(Arc::strong_count(&wakes), 1);
+    }
+
+    #[test]
+    fn a_future_begins_during_the_call() {
+        let steps = Arc::new(AtomicUsize::new(0));
+        let inside = steps.clone();
+        let future = begin(async move {
+            inside.fetch_add(1, Ordering::SeqCst);
+            tokio::task::yield_now().await;
+            inside.fetch_add(1, Ordering::SeqCst)
+        });
+        assert_eq!(steps.load(Ordering::SeqCst), 1);
+        // Without Tokio's I/O, which Miri can't run on macOS.
+        let runtime = runtime::Builder::new_current_thread().build().unwrap();
+        assert_eq!(runtime.block_on(future), 1);
+        assert_eq!(runtime.block_on(begin(future::ready(2))), 2);
     }
 
     async fn tokio_sleep(milliseconds: u64) {

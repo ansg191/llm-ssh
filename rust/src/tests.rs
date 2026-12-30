@@ -1094,6 +1094,26 @@ async fn refusals_are_told_apart() {
     assert_eq!(read_all(&channel).await.exit_status, Some(7));
 }
 
+/// The server hears of them in the order of the calls, whichever future is polled first. This one
+/// refuses the first two, and a real one those over its limit.
+#[tokio::test]
+async fn channels_open_in_the_order_of_the_calls() {
+    let setup = Setup::default();
+    setup.server.refusals.store(2, Ordering::SeqCst);
+    let live = setup.connect().await.unwrap();
+    let first = live.connection.open_shell(80, 24);
+    let second = live.connection.exec(b"wait".to_vec());
+    let third = live.connection.open_shell(80, 24);
+    assert!(
+        within(SOON, third).await.is_ok(),
+        "the last one was refused"
+    );
+    let error = within(SOON, second).await.err().unwrap();
+    assert_eq!(error.code, TernErrorCode::ChannelRefused);
+    let error = within(SOON, first).await.err().unwrap();
+    assert_eq!(error.code, TernErrorCode::ChannelRefused);
+}
+
 /// Output may come before the answer to the request, but only so much of it.
 #[tokio::test]
 async fn output_before_the_answer() {
@@ -1158,6 +1178,16 @@ async fn giving_up_on_a_channel_closes_it() {
     let mut opening = Box::pin(live.connection.exec(b"wait".to_vec()));
     assert!(poll_once(&mut opening).await.is_none());
     drop(opening);
+    live.log.wait_for("close").await;
+    assert!(!live.log.lines().contains(&"exec wait".into()));
+    assert!(live.connection.is_active());
+}
+
+/// The server is asked for the channel before the first poll.
+#[tokio::test]
+async fn giving_up_before_the_first_poll_closes_the_channel() {
+    let live = live().await;
+    drop(live.connection.exec(b"wait".to_vec()));
     live.log.wait_for("close").await;
     assert!(!live.log.lines().contains(&"exec wait".into()));
     assert!(live.connection.is_active());

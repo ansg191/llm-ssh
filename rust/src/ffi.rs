@@ -1122,6 +1122,10 @@ fn size(columns: u32, rows: u32) -> Size {
 
 /// Opens a login shell in a terminal. Freeing the task early closes the shell.
 ///
+/// The server is asked for the channel during this call, so channels open in the order of the
+/// calls. That counts if the server allows only so many. If ten messages are waiting to leave
+/// already, the order isn't certain.
+///
 /// # Arguments
 /// - `connection`: the connection to open it on.
 /// - `columns`: the width of the terminal in characters.
@@ -1161,6 +1165,8 @@ pub unsafe extern "C" fn tern_connection_open_shell(
 }
 
 /// Runs a command with an empty stdin and no terminal. Freeing the task early closes its channel.
+///
+/// The server is asked for the channel during this call, as in `tern_connection_open_shell`.
 ///
 /// # Arguments
 /// - `connection`: the connection to run it on.

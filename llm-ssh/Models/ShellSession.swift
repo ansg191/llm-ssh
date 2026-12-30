@@ -866,6 +866,8 @@ final class ShellSession {
     matchTabsToKeptSessions()
     let tabs = self.tabs.filter { tab in !others.contains { $0 === tab } }
     let selected = selectedTab
+    // Tasks on the main actor start in this order, and Rust asks for channels in the order of the
+    // calls, at least for the first ten.
     let ordered = tabs.filter { $0 === selected } + tabs.filter { $0 !== selected }
     var returned = 0
     var failures: [(tab: ShellTab, error: Error)] = []

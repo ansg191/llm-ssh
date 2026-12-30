@@ -624,6 +624,10 @@ impl Connection {
 
     /// Opens a login shell in a terminal of this size, in characters.
     ///
+    /// The server is asked for a channel during this call, so channels open in the order of the
+    /// calls, whichever future is polled first. That counts if the server allows only so many. If
+    /// ten messages are waiting to leave already, the order isn't certain.
+    ///
     /// Dropping the future closes the shell.
     pub fn open_shell(
         &self,
@@ -634,6 +638,8 @@ impl Connection {
     }
 
     /// Runs a command line with an empty stdin and no terminal.
+    ///
+    /// It gets its channel in the order of the calls, as [`open_shell`](Self::open_shell) does.
     ///
     /// Dropping the future closes its channel. A command that hasn't left yet doesn't run.
     pub fn exec(&self, command: Vec<u8>) -> impl Future<Output = Result<Channel>> + Send + 'static {
@@ -655,14 +661,22 @@ impl Connection {
 
     fn start(&self, program: Program) -> impl Future<Output = Result<Channel>> + Send + 'static {
         let inner = self.0.clone();
+        // Asks right away. The tasks below start in any order.
+        let opening = inner.is_active().then(|| {
+            let inner = inner.clone();
+            task::begin(async move { inner.handle.channel_open_session().await })
+        });
+        // In a task of its own, so that giving up halfway still closes the channel: a finished
+        // channel that nobody takes is dropped, and dropping it closes it.
+        let (mut done, channel) = oneshot::channel();
+        task::spawn(async move {
+            let started = match opening {
+                Some(opening) => inner.start(program, opening, &mut done).await,
+                None => Err(TernErrorCode::ConnectionClosed.into()),
+            };
+            let _ = done.send(started);
+        });
         async move {
-            // In a task of its own, so that giving up halfway still closes the channel: a finished
-            // channel that nobody takes is dropped, and dropping it closes it.
-            let (mut done, channel) = oneshot::channel();
-            task::spawn(async move {
-                let started = inner.start(program, &mut done).await;
-                let _ = done.send(started);
-            });
             channel
                 .await
                 .unwrap_or_else(|_| Err(TernErrorCode::Internal.into()))
@@ -713,16 +727,14 @@ impl Inner {
         !self.status.closing.load(Ordering::SeqCst) && self.status.is_open()
     }
 
-    /// Opens a channel and runs a program in it for whoever holds the other end of `done`.
+    /// Runs a program in the channel that is `opening`, for whoever holds the other end of `done`.
     async fn start(
         &self,
         program: Program,
+        opening: impl Future<Output = Result<russh::Channel<Msg>, russh::Error>>,
         done: &mut oneshot::Sender<Result<Channel>>,
     ) -> Result<Channel> {
-        if !self.is_active() {
-            return Err(TernErrorCode::ConnectionClosed.into());
-        }
-        let channel = match self.handle.channel_open_session().await {
+        let channel = match opening.await {
             Ok(channel) => channel,
             Err(russh::Error::ChannelOpenFailure(reason)) => {
                 return Err(Error::new(
