@@ -172,7 +172,7 @@ jobs:
           - part: rest
             tests: -skip-testing:llm-sshUITests -skip-testing:llm-sshTests/TmuxSessionTests
     # Well over what the steps may take: a job that runs into this limit loses its log and results.
-    timeout-minutes: 45
+    timeout-minutes: 35
     env:
       # macOS runners have no Docker, so the integration tests sign in to the runner's own sshd
       # (see scripts/test.sh).
@@ -210,20 +210,9 @@ jobs:
           xcrun simctl bootstatus "$udid" -b
           echo "DESTINATION=id=$udid" >> "$GITHUB_ENV"
 
-      # The simulator's own services go on for minutes after that, with a load of several hundred.
-      # Tests that wait for a server fail then. A machine that never gets quiet still has to try.
-      - name: Wait for the simulator to settle
-        run: |
-          for _ in $(seq 48); do
-            load=$(sysctl -n vm.loadavg | awk '{ print int($2) }')
-            echo "$(date +%T) load $load"
-            [ "$load" -ge 100 ] || break
-            sleep 10
-          done
-
       # The load tells a stuck test from a stuck machine if this runs into its limit.
       - name: Test
-        timeout-minutes: 18
+        timeout-minutes: 12
         env:
           TESTS: ${{ matrix.tests }}
         run: |
