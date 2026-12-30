@@ -1200,70 +1200,53 @@ pub unsafe extern "C" fn tern_connection_exec(
     object_task(opening, TernChannel::from, out, error)
 }
 
-/// What happened on a channel. A shell in tmux has more to tell than any other channel.
+/// What reading a channel gives. A shell in tmux has more to tell than any other channel.
+///
+/// In C, this is the `tag` of a `TernChannelEvent`. It says which member of the union is there, and
+/// only that one may be read. Buffers in it are to be freed with `tern_buffer_free`.
 #[repr(C)]
 #[non_exhaustive]
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TernChannelEventKind {
-    /// The program wrote `output`. stdout and stderr come interleaved.
-    Output = 1,
+#[derive(Debug)]
+pub enum TernChannelEvent {
     /// The channel is closed. There is nothing more to read.
-    #[default]
-    Closed = 2,
-    /// `output` replaces everything on screen and in the scrollback, and `unfinished` goes after
-    /// it. Only from tmux.
-    Screen = 3,
-    /// The terminal has become taller, and by now the cursor is on the row `cursor_row`. If the
-    /// terminal has it elsewhere, it shows something else than tmux: see `tern_channel_redraw`.
-    /// Only from tmux.
-    CursorRow = 4,
-    /// Another program has the terminal. `output` is its name as UTF-8, or empty if that's the
-    /// shell itself. Only from tmux.
-    Program = 5,
-}
-
-/// What reading a channel gives.
-#[repr(C)]
-#[non_exhaustive]
-#[derive(Debug, Default)]
-pub struct TernChannelEvent {
-    /// What happened. It decides which of the other fields count.
-    pub kind: TernChannelEventKind,
-    /// What the terminal has to print, or the name of a program.
-    pub output: TernBuffer,
-    /// For a `Screen`: the start of an escape sequence that the program hasn't finished yet. Print
-    /// it last, after anything that the screen doesn't know about the terminal.
-    pub unfinished: TernBuffer,
-    /// For a `Screen`: whether the terminal has shown all of the output so far, and only needs it
-    /// laid out again. Then it should keep the modes that tmux doesn't know.
-    pub is_redraw: bool,
-    /// For a `CursorRow`: the row, from 0 at the top of the screen.
-    pub cursor_row: u32,
-    /// For `Closed`: whether `exit_status` counts. False if a signal ended the program, or the
-    /// channel closed first. Always false in tmux.
-    pub has_exit_status: bool,
-    /// For `Closed`: what the program exited with.
-    pub exit_status: u32,
-    /// For `Closed`: whether the whole connection went away.
-    pub connection_lost: bool,
+    // It comes first, so that memory full of zeros means this one.
+    Closed {
+        /// Whether `exit_status` counts. False if a signal ended the program, or the channel closed
+        /// first. Always false in tmux.
+        has_exit_status: bool,
+        /// What the program exited with.
+        exit_status: u32,
+        /// Whether the whole connection went away.
+        connection_lost: bool,
+    },
+    /// The program wrote this, for the terminal to print. stdout and stderr come interleaved.
+    Output(TernBuffer),
+    /// A new start for everything on screen and in the scrollback. Only from tmux.
+    Screen {
+        /// What the terminal has to print for it.
+        output: TernBuffer,
+        /// The start of an escape sequence that the program hasn't finished yet. Print it last,
+        /// after anything that the screen doesn't know about the terminal.
+        unfinished: TernBuffer,
+        /// Whether the terminal has shown all of the output so far, and only needs it laid out
+        /// again. Then it should keep the modes that tmux doesn't know.
+        is_redraw: bool,
+    },
+    /// The terminal has become taller, and by now the cursor is on this row, counted from 0 at the
+    /// top of the screen. If the terminal has it elsewhere, it shows something else than tmux: see
+    /// `tern_channel_redraw`. Only from tmux.
+    CursorRow(u32),
+    /// Another program has the terminal. This is its name as UTF-8, or empty if that's the shell
+    /// itself. Only from tmux.
+    Program(TernBuffer),
 }
 
 impl TernChannelEvent {
-    fn output(kind: TernChannelEventKind, output: Vec<u8>) -> Self {
-        Self {
-            kind,
-            output: TernBuffer::new(output),
-            ..Self::default()
-        }
-    }
-
     fn closed(exit_status: Option<u32>, connection_lost: bool) -> Self {
-        Self {
-            kind: TernChannelEventKind::Closed,
+        Self::Closed {
             has_exit_status: exit_status.is_some(),
             exit_status: exit_status.unwrap_or(0),
             connection_lost,
-            ..Self::default()
         }
     }
 }
@@ -1271,7 +1254,7 @@ impl TernChannelEvent {
 impl From<Output> for TernChannelEvent {
     fn from(output: Output) -> Self {
         match output {
-            Output::Bytes(bytes) => Self::output(TernChannelEventKind::Output, bytes.into()),
+            Output::Bytes(bytes) => Self::Output(TernBuffer::new(Vec::from(bytes))),
             Output::Closed {
                 exit_status,
                 connection_lost,
@@ -1283,25 +1266,20 @@ impl From<Output> for TernChannelEvent {
 impl From<Event> for TernChannelEvent {
     fn from(event: Event) -> Self {
         match event {
-            Event::Output(bytes) => Self::output(TernChannelEventKind::Output, bytes),
+            Event::Output(bytes) => Self::Output(TernBuffer::new(bytes)),
             Event::Screen {
                 output,
                 unfinished,
                 is_redraw,
-            } => Self {
+            } => Self::Screen {
+                output: TernBuffer::new(output),
                 unfinished: TernBuffer::new(unfinished),
                 is_redraw,
-                ..Self::output(TernChannelEventKind::Screen, output)
             },
-            Event::CursorRow(cursor_row) => Self {
-                kind: TernChannelEventKind::CursorRow,
-                cursor_row,
-                ..Self::default()
-            },
-            Event::Program(name) => Self::output(
-                TernChannelEventKind::Program,
-                name.unwrap_or_default().into_bytes(),
-            ),
+            Event::CursorRow(row) => Self::CursorRow(row),
+            Event::Program(name) => {
+                Self::Program(TernBuffer::new(name.unwrap_or_default().into_bytes()))
+            }
             Event::Closed {
                 exit_status,
                 connection_lost,
@@ -1315,9 +1293,8 @@ impl From<Event> for TernChannelEvent {
 ///
 /// # Arguments
 /// - `channel`: the channel to read. One read at a time. Closing or freeing it ends the read.
-/// - `event`: gets the event, whose `output` and `unfinished` are to be freed with
-///   `tern_buffer_free`. After `Closed` there is nothing more to read. NULL if nobody wants it,
-///   which loses the output.
+/// - `event`: gets the event, whose buffers are to be freed with `tern_buffer_free`. After `Closed`
+///   there is nothing more to read. NULL if nobody wants it, which loses the output.
 ///
 /// # Returns
 /// A task to poll with `tern_task_poll` and to free with `tern_task_free`. Never NULL.
@@ -2069,36 +2046,49 @@ mod tests {
     }
 
     #[test]
-    fn events_from_tmux_fill_in_what_counts() {
+    fn events_from_tmux_hand_over_all_they_have() {
         let screen = TernChannelEvent::from(Event::Screen {
             output: b"screen".to_vec(),
             unfinished: b"\x1b[".to_vec(),
             is_redraw: true,
         });
-        assert_eq!(screen.kind, TernChannelEventKind::Screen);
-        assert!(screen.is_redraw);
-        assert_eq!(bytes(screen.output), b"screen");
-        assert_eq!(bytes(screen.unfinished), b"\x1b[");
+        let TernChannelEvent::Screen {
+            output,
+            unfinished,
+            is_redraw: true,
+        } = screen
+        else {
+            panic!("{screen:?}");
+        };
+        assert_eq!(bytes(output), b"screen");
+        assert_eq!(bytes(unfinished), b"\x1b[");
 
         let row = TernChannelEvent::from(Event::CursorRow(7));
-        assert_eq!(
-            (row.kind, row.cursor_row),
-            (TernChannelEventKind::CursorRow, 7)
-        );
+        assert!(matches!(row, TernChannelEvent::CursorRow(7)), "{row:?}");
 
-        let program = TernChannelEvent::from(Event::Program(Some("vim".to_owned())));
-        assert_eq!(program.kind, TernChannelEventKind::Program);
-        assert_eq!(bytes(program.output), b"vim");
-        let shell = TernChannelEvent::from(Event::Program(None));
-        assert_eq!(shell.kind, TernChannelEventKind::Program);
-        assert!(shell.output.data.is_none());
+        for (name, expected) in [(Some("vim".to_owned()), "vim"), (None, "")] {
+            let program = TernChannelEvent::from(Event::Program(name));
+            let TernChannelEvent::Program(name) = program else {
+                panic!("{program:?}");
+            };
+            assert_eq!(bytes(name), expected.as_bytes());
+        }
 
         let closed = TernChannelEvent::from(Event::Closed {
             exit_status: None,
             connection_lost: true,
         });
-        assert_eq!(closed.kind, TernChannelEventKind::Closed);
-        assert!(closed.connection_lost && !closed.has_exit_status);
+        assert!(
+            matches!(
+                closed,
+                TernChannelEvent::Closed {
+                    has_exit_status: false,
+                    connection_lost: true,
+                    ..
+                }
+            ),
+            "{closed:?}"
+        );
     }
 
     #[test]

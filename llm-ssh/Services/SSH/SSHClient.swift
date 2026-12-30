@@ -544,19 +544,27 @@ nonisolated final class SSHChannel: Sendable {
         .finishUnlessCancelled()
     else { return nil }
     let event = unsafe slot.value
-    let output = unsafe event.output.take(Array.init)
-    let unfinished = unsafe event.unfinished.take(Array.init)
-    return switch unsafe event.kind {
-    case TernChannelEventKind_Output: .output(output)
-    case TernChannelEventKind_Screen:
-      unsafe .screen(output, unfinished: unfinished, isRedraw: event.is_redraw)
-    case TernChannelEventKind_CursorRow: unsafe .cursorRow(Int(event.cursor_row))
-    case TernChannelEventKind_Program:
-      .program(output.isEmpty ? nil : String(decoding: output, as: UTF8.self))
+    // The fields are in a union, so each case may only touch its own.
+    switch unsafe event.tag {
+    case TernChannelEvent_Output:
+      return unsafe .output(event.output.take(Array.init))
+    case TernChannelEvent_Screen:
+      let screen = unsafe event.screen
+      return unsafe .screen(
+        screen.output.take(Array.init),
+        unfinished: screen.unfinished.take(Array.init),
+        isRedraw: screen.is_redraw
+      )
+    case TernChannelEvent_CursorRow:
+      return unsafe .cursorRow(Int(event.cursor_row))
+    case TernChannelEvent_Program:
+      let name = unsafe event.program.takeString()
+      return .program(name.isEmpty ? nil : name)
     default:
-      unsafe .closed(
-        exitStatus: event.has_exit_status ? Int(event.exit_status) : nil,
-        connectionLost: event.connection_lost
+      let closed = unsafe event.closed
+      return .closed(
+        exitStatus: closed.has_exit_status ? Int(closed.exit_status) : nil,
+        connectionLost: closed.connection_lost
       )
     }
   }

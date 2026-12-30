@@ -105,24 +105,6 @@ typedef enum TernKeyKind {
   TernKeyKind_MlDsa87 = 5,
 } TernKeyKind;
 
-/// What happened on a channel. A shell in tmux has more to tell than any other channel.
-typedef enum TernChannelEventKind {
-  /// The program wrote `output`. stdout and stderr come interleaved.
-  TernChannelEventKind_Output = 1,
-  /// The channel is closed. There is nothing more to read.
-  TernChannelEventKind_Closed = 2,
-  /// `output` replaces everything on screen and in the scrollback, and `unfinished` goes after
-  /// it. Only from tmux.
-  TernChannelEventKind_Screen = 3,
-  /// The terminal has become taller, and by now the cursor is on the row `cursor_row`. If the
-  /// terminal has it elsewhere, it shows something else than tmux: see `tern_channel_redraw`.
-  /// Only from tmux.
-  TernChannelEventKind_CursorRow = 4,
-  /// Another program has the terminal. `output` is its name as UTF-8, or empty if that's the
-  /// shell itself. Only from tmux.
-  TernChannelEventKind_Program = 5,
-} TernChannelEventKind;
-
 /// One shell or command.
 typedef struct TernChannel TernChannel;
 
@@ -325,27 +307,62 @@ typedef struct TernConnectOptions {
   uint32_t greeting_timeout_ms;
 } TernConnectOptions;
 
-/// What reading a channel gives.
-typedef struct TernChannelEvent {
-  /// What happened. It decides which of the other fields count.
-  enum TernChannelEventKind kind;
-  /// What the terminal has to print, or the name of a program.
-  struct TernBuffer output;
-  /// For a `Screen`: the start of an escape sequence that the program hasn't finished yet. Print
-  /// it last, after anything that the screen doesn't know about the terminal.
-  struct TernBuffer unfinished;
-  /// For a `Screen`: whether the terminal has shown all of the output so far, and only needs it
-  /// laid out again. Then it should keep the modes that tmux doesn't know.
-  bool is_redraw;
-  /// For a `CursorRow`: the row, from 0 at the top of the screen.
-  uint32_t cursor_row;
-  /// For `Closed`: whether `exit_status` counts. False if a signal ended the program, or the
-  /// channel closed first. Always false in tmux.
+/// What reading a channel gives. A shell in tmux has more to tell than any other channel.
+///
+/// In C, this is the `tag` of a `TernChannelEvent`. It says which member of the union is there, and
+/// only that one may be read. Buffers in it are to be freed with `tern_buffer_free`.
+typedef enum TernChannelEvent_Tag {
+  /// The channel is closed. There is nothing more to read.
+  TernChannelEvent_Closed,
+  /// The program wrote this, for the terminal to print. stdout and stderr come interleaved.
+  TernChannelEvent_Output,
+  /// A new start for everything on screen and in the scrollback. Only from tmux.
+  TernChannelEvent_Screen,
+  /// The terminal has become taller, and by now the cursor is on this row, counted from 0 at the
+  /// top of the screen. If the terminal has it elsewhere, it shows something else than tmux: see
+  /// `tern_channel_redraw`. Only from tmux.
+  TernChannelEvent_CursorRow,
+  /// Another program has the terminal. This is its name as UTF-8, or empty if that's the shell
+  /// itself. Only from tmux.
+  TernChannelEvent_Program,
+} TernChannelEvent_Tag;
+
+typedef struct TernChannelEvent_Closed_Body {
+  /// Whether `exit_status` counts. False if a signal ended the program, or the channel closed
+  /// first. Always false in tmux.
   bool has_exit_status;
-  /// For `Closed`: what the program exited with.
+  /// What the program exited with.
   uint32_t exit_status;
-  /// For `Closed`: whether the whole connection went away.
+  /// Whether the whole connection went away.
   bool connection_lost;
+} TernChannelEvent_Closed_Body;
+
+typedef struct TernChannelEvent_Screen_Body {
+  /// What the terminal has to print for it.
+  struct TernBuffer output;
+  /// The start of an escape sequence that the program hasn't finished yet. Print it last,
+  /// after anything that the screen doesn't know about the terminal.
+  struct TernBuffer unfinished;
+  /// Whether the terminal has shown all of the output so far, and only needs it laid out
+  /// again. Then it should keep the modes that tmux doesn't know.
+  bool is_redraw;
+} TernChannelEvent_Screen_Body;
+
+typedef struct TernChannelEvent {
+  TernChannelEvent_Tag tag;
+  union {
+    TernChannelEvent_Closed_Body closed;
+    struct {
+      struct TernBuffer output;
+    };
+    TernChannelEvent_Screen_Body screen;
+    struct {
+      uint32_t cursor_row;
+    };
+    struct {
+      struct TernBuffer program;
+    };
+  };
 } TernChannelEvent;
 
 /// A tmux on a host. Both buffers are to be freed with `tern_buffer_free`.
@@ -892,9 +909,8 @@ struct TernTask *tern_connection_exec(const struct TernConnection *connection,
 ///
 /// # Arguments
 /// - `channel`: the channel to read. One read at a time. Closing or freeing it ends the read.
-/// - `event`: gets the event, whose `output` and `unfinished` are to be freed with
-///   `tern_buffer_free`. After `Closed` there is nothing more to read. NULL if nobody wants it,
-///   which loses the output.
+/// - `event`: gets the event, whose buffers are to be freed with `tern_buffer_free`. After `Closed`
+///   there is nothing more to read. NULL if nobody wants it, which loses the output.
 ///
 /// # Returns
 /// A task to poll with `tern_task_poll` and to free with `tern_task_free`. Never NULL.
