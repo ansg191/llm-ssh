@@ -660,9 +660,15 @@ final class ShellSession {
     return result
   }
 
-  /// Single-quotes a string for sh, bash, zsh and fish.
+  /// Quotes a string for sh, bash, zsh and fish.
+  ///
+  /// Fish knows two escapes in between single quotes, `\\` and `\'`, and the other shells don't. A
+  /// text could use that to end the quotes. In double quotes, `\\` is the same everywhere.
   nonisolated static func shellQuote(_ text: String) -> String {
-    "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    let parts = text.components(separatedBy: "'").map {
+      $0.replacingOccurrences(of: #"\"#, with: #"'"\\"'"#)
+    }
+    return "'" + parts.joined(separator: #"'\''"#) + "'"
   }
 
   func recentTerminalText(lines: Int) -> String? {

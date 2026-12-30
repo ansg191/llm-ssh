@@ -1,7 +1,6 @@
 //! Runs scripts on a server, whichever shell the user has there.
 //!
-//! Every command line parses the same in sh, bash, zsh and fish. That takes scripts without `\\`
-//! and `\'`, the two escapes that fish knows in between single quotes.
+//! Every command line parses the same in sh, bash, zsh and fish, whatever is in it: see [`quote`].
 
 use std::time::Duration;
 
@@ -12,10 +11,15 @@ use crate::task;
 /// How much of a command's output is kept. More than this isn't an answer.
 const OUTPUT_LIMIT: usize = 256 * 1024;
 
-/// Single-quotes a string, for a shell or for tmux itself.
+/// Quotes a string, for a shell or for tmux itself.
+///
+/// Fish knows two escapes in between single quotes, `\\` and `\'`, and the other shells don't. A
+/// name from a server could use that to end the quotes. In double quotes, `\\` is the same
+/// everywhere.
 #[must_use]
 pub fn quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
+    let text = text.split('\'').map(|part| part.replace('\\', r#"'"\\"'"#));
+    format!("'{}'", text.collect::<Vec<_>>().join(r"'\''"))
 }
 
 /// The command line that runs a script with `arguments` from `$1` on.
@@ -76,18 +80,6 @@ pub mod tests {
 
     use super::*;
 
-    /// Checks that scripts mean the same in every shell.
-    ///
-    /// In single quotes, fish changes two escapes, and the other shells don't.
-    pub fn assert_portable(scripts: &[&str]) {
-        for script in scripts {
-            assert!(
-                !script.contains(r"\\") && !script.contains(r"\'"),
-                "{script}"
-            );
-        }
-    }
-
     /// Checks that the sh of any system can read the scripts. ksh is the pickiest.
     pub fn assert_readable(scripts: &[&str]) {
         let shells = ["sh", "bash", "dash", "zsh", "ksh"].map(|name| format!("/bin/{name}"));
@@ -108,9 +100,32 @@ pub mod tests {
     fn quotes_for_every_shell() {
         assert_eq!(quote("it's"), r"'it'\''s'");
         assert_eq!(quote(""), "''");
+        assert_eq!(quote(r"a\b"), r#"'a'"\\"'b'"#);
         assert_eq!(
             script("\necho \"$1\"\n", &["it's"]),
             r#"/bin/sh -c 'echo "$1"' tern 'it'\''s'"#
         );
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "runs a shell")]
+    fn nothing_gets_out_of_its_quotes() {
+        let texts = [
+            r"a\'; echo out; #",
+            r"a\\'; echo out; #",
+            r"\",
+            r"it's $HOME `id` \n",
+            "two\nlines\\\n",
+        ];
+        for shell in ["sh", "bash", "dash", "zsh", "ksh", "fish"] {
+            for text in texts {
+                let command = format!("printf %s {}", quote(text));
+                let Ok(output) = Command::new(shell).args(["-c", &command]).output() else {
+                    // Not every computer has them all.
+                    continue;
+                };
+                assert_eq!(String::from_utf8_lossy(&output.stdout), text, "{shell}");
+            }
+        }
     }
 }

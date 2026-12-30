@@ -437,11 +437,6 @@ mod tests {
     }
 
     #[test]
-    fn scripts_have_nothing_that_fish_reads_differently() {
-        remote::tests::assert_portable(&[FIND, START, SHELL, LIST, END, OCCUPANT]);
-    }
-
-    #[test]
     #[cfg_attr(miri, ignore = "runs a shell")]
     fn every_shell_can_read_the_scripts() {
         remote::tests::assert_readable(&[FIND, START, SHELL, LIST, END, OCCUPANT]);

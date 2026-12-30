@@ -743,13 +743,6 @@ mod tests {
     }
 
     #[test]
-    fn scripts_have_nothing_that_fish_reads_differently() {
-        let scripts = scripts();
-        let scripts: Vec<_> = scripts.iter().map(String::as_str).collect();
-        remote::tests::assert_portable(&scripts);
-    }
-
-    #[test]
     #[cfg_attr(miri, ignore = "runs a shell")]
     fn every_shell_can_read_the_scripts() {
         let scripts = scripts();
@@ -778,6 +771,7 @@ mod tests {
             ("'/opt/a b/goose' acp", Some("'/opt/a b'")),
             (r"'/opt/it'\''s/goose' acp", Some(r"'/opt/it'\''s'")),
             (r"/opt/a\ b/goose acp", Some("'/opt/a b'")),
+            (r#"'/opt/a'"\\"'b/goose' acp"#, Some(r#"'/opt/a'"\\"'b'"#)),
             ("A=/x/y B='1 2' /opt/a/goose acp", Some("'/opt/a'")),
             ("goose acp", None),
             ("MODE=plan goose /etc/acp", None),
