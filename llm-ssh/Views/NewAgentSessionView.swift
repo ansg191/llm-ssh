@@ -112,10 +112,10 @@ struct NewAgentSessionView: View {
       model.draftAgentSession(with: agent, on: host)
     } else {
       model.dropAgentDraft()
-      // Connecting finds out which agents there are.
-      let shell = model.shellSession(for: host)
-      if host.agents.programs == nil, !shell.isLive {
-        Task { await shell.connect(openTerminal: false) }
+      // There may be some by now.
+      if host.agents.all.isEmpty {
+        let shell = model.shellSession(for: host)
+        Task { await shell.lookForAgents() }
       }
     }
   }
@@ -170,7 +170,7 @@ struct NewAgentSessionView: View {
   private func noAgents(on host: HostRecord) -> some View {
     let agents = host.agents
     VStack(alignment: .leading, spacing: 10) {
-      if agents.programs == nil, shell?.isLive == true {
+      if agents.all.isEmpty, shell?.isLookingForAgents == true {
         HStack(spacing: 8) {
           ProgressView().controlSize(.small).tint(Theme.accent)
           Text("Looking for agents on \(host.name)…")

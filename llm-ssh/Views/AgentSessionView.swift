@@ -4,17 +4,63 @@ import SwiftUI
 
 /// The conversation with a coding agent.
 struct AgentSessionView: View {
+  /// What decides where the end of the conversation is on the screen.
+  private struct Extent: Equatable {
+    var content: CGFloat
+    var container: CGFloat
+  }
+
   @Bindable var session: AgentSession
   @Environment(AppModel.self)
   private var model
   @State private var showOptions = false
   @State private var confirmStop = false
+  /// Whether the end of the conversation stays in view, which it does until the user scrolls up.
+  @State private var followsEnd = true
   @FocusState private var isWriting: Bool
 
   private var agentName: String { session.agent.name }
   private var hostName: String { session.shell.hostName }
 
   var body: some View {
+    GeometryReader { geometry in content(height: geometry.size.height) }
+      .background(Theme.background.ignoresSafeArea())
+      .navigationTitle(session.displayTitle)
+      .toolbar {
+        ToolbarItem(placement: .principal) {
+          VStack(spacing: 2) {
+            Text(session.displayTitle)
+              .font(.system(size: 16, weight: .semibold))
+              .foregroundStyle(Theme.text)
+              .lineLimit(1)
+            Text("\(agentName) on \(hostName)")
+              .font(.system(size: 11.5))
+              .foregroundStyle(Theme.textMuted)
+              .lineLimit(1)
+          }
+          .frame(maxWidth: 250)
+          .accessibilityElement(children: .combine)
+        }
+        ToolbarItem(placement: .primaryAction) { menu }
+      }
+      #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
+        .toolbar(.hidden, for: .tabBar)
+        .toolbarBackground(Theme.background, for: .navigationBar)
+      #endif
+      .hostKeyPrompt(for: session.shell)
+      .sheet(isPresented: $showOptions) { AgentOptionsView(session: session) }
+      .onAppear { session.lastShown = .now }
+      .onDisappear { session.lastShown = .now }
+      .modifier(StopAlert(session: session, isPresented: $confirmStop))
+  }
+
+  /// The whole screen.
+  ///
+  /// - Parameter height: How much room there is, without the keyboard.
+  /// - Returns: The view.
+  private func content(height: CGFloat) -> some View {
     VStack(spacing: 0) {
       detailBar
       if let change = session.shell.hostKeyChange {
@@ -29,38 +75,9 @@ struct AgentSessionView: View {
       } else {
         conversation
       }
-      bottom
+      // The bars above and below the card take about this much.
+      bottom(cardHeight: height - 120)
     }
-    .background(Theme.background.ignoresSafeArea())
-    .navigationTitle(session.displayTitle)
-    .toolbar {
-      ToolbarItem(placement: .principal) {
-        VStack(spacing: 2) {
-          Text(session.displayTitle)
-            .font(.system(size: 16, weight: .semibold))
-            .foregroundStyle(Theme.text)
-            .lineLimit(1)
-          Text("\(agentName) on \(hostName)")
-            .font(.system(size: 11.5))
-            .foregroundStyle(Theme.textMuted)
-            .lineLimit(1)
-        }
-        .frame(maxWidth: 250)
-        .accessibilityElement(children: .combine)
-      }
-      ToolbarItem(placement: .primaryAction) { menu }
-    }
-    #if os(iOS)
-      .navigationBarTitleDisplayMode(.inline)
-      .toolbar(.visible, for: .navigationBar)
-      .toolbar(.hidden, for: .tabBar)
-      .toolbarBackground(Theme.background, for: .navigationBar)
-    #endif
-    .hostKeyPrompt(for: session.shell)
-    .sheet(isPresented: $showOptions) { AgentOptionsView(session: session) }
-    .onAppear { session.lastShown = .now }
-    .onDisappear { session.lastShown = .now }
-    .modifier(StopAlert(session: session, isPresented: $confirmStop))
   }
 
   // MARK: Around the conversation
@@ -161,9 +178,23 @@ struct AgentSessionView: View {
         if session.items.isEmpty { empty }
       }
       .overlay(alignment: .bottom) { NoticeToast(notice: session.notice) }
-      .onChange(of: session.queue.count) { proxy.scrollTo("end", anchor: .bottom) }
+      .onScrollGeometryChange(
+        for: Extent.self,
+        of: { Extent(content: $0.contentSize.height, container: $0.containerSize.height) },
+        action: { _, _ in if followsEnd { proxy.scrollTo("end", anchor: .bottom) } }
+      )
+      .onScrollPhaseChange { oldPhase, newPhase, context in
+        if newPhase == .interacting {
+          followsEnd = false
+        } else if newPhase == .idle, oldPhase != .animating {
+          let geometry = context.geometry
+          followsEnd = geometry.visibleRect.maxY >= geometry.contentSize.height - 40
+        }
+      }
       .onChange(of: isWriting) {
-        if isWriting { withAnimation { proxy.scrollTo("end", anchor: .bottom) } }
+        guard isWriting else { return }
+        followsEnd = true
+        withAnimation { proxy.scrollTo("end", anchor: .bottom) }
       }
     }
   }
@@ -242,14 +273,19 @@ struct AgentSessionView: View {
 
   // MARK: Below the conversation
 
-  private var bottom: some View {
+  /// What the agent wants, what waits for it, and where the user writes.
+  ///
+  /// - Parameter cardHeight: How high a question may get.
+  /// - Returns: The view.
+  private func bottom(cardHeight: CGFloat) -> some View {
     VStack(spacing: 0) {
       banner
       if let permission = session.permissions.first, session.isAttached {
         AgentPermissionCard(
           permission: permission,
           agentName: agentName,
-          count: session.permissions.count
+          count: session.permissions.count,
+          maxHeight: cardHeight
         ) { option in
           session.answer(permission, with: option)
         }
@@ -289,9 +325,13 @@ struct AgentSessionView: View {
           .padding(.vertical, 4)
           .card(radius: 14, fill: Theme.surface, dashed: true)
         }
-        Text(session.isAttached ? "Sent when \(agentName) is done" : "Sent once Tern is connected")
-          .font(.system(size: 11.5))
-          .foregroundStyle(Theme.textMuted)
+        // iOS doesn't let Tern do it in the background.
+        Text(
+          session.isAttached
+            ? "Sent when \(agentName) is done and Tern is open" : "Sent once Tern is connected"
+        )
+        .font(.system(size: 11.5))
+        .foregroundStyle(Theme.textMuted)
       }
       .frame(maxWidth: .infinity, alignment: .trailing)
       .padding(.horizontal, 12)
@@ -534,6 +574,8 @@ private struct AgentSignInView: View {
 private struct AgentInputBar: View {
   @Bindable var session: AgentSession
   @FocusState.Binding var isWriting: Bool
+  @Environment(\.horizontalSizeClass)
+  private var sizeClass
 
   private var isEmpty: Bool {
     session.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -570,6 +612,8 @@ private struct AgentInputBar: View {
         barButton("Send", systemImage: "arrow.up", size: 17, color: Theme.onAccent) {
           session.send(session.draft)
           session.draft = ""
+          // On a phone, the keyboard would hide most of what the agent does now.
+          if sizeClass == .compact { isWriting = false }
         }
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.accent))
         .opacity(canSend ? 1 : 0.5)

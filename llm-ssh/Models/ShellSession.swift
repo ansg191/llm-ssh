@@ -393,6 +393,8 @@ final class ShellSession {
   @ObservationIgnored private var ending: Task<Void, Never>?
   /// The coding agents that Tern is attached to over this connection.
   @ObservationIgnored private var attachedAgents: Set<UUID> = []
+  /// How many looks for agents are going on.
+  private var agentSearches = 0
   /// What the agents were started as that somebody uses, attached or not.
   @ObservationIgnored var usedHolderIDs: Set<String> = []
   /// Why the connection would have ended already if no agents used it, for the user.
@@ -411,6 +413,9 @@ final class ShellSession {
   }
 
   var isLive: Bool { phase == .connected || isBusy }
+
+  /// Whether it isn't known yet which coding agents the server has now.
+  var isLookingForAgents: Bool { isBusy || agentSearches > 0 }
 
   var selectedTab: ShellTab? {
     tabs.first { $0.id == selectedTabID } ?? tabs.first
@@ -761,10 +766,20 @@ final class ShellSession {
     endIfNothingRuns(reason: reason)
   }
 
+  /// Looks for agents on the server again, and connects for that if necessary.
+  ///
+  /// `isLookingForAgents` says when it's done.
+  func lookForAgents() async {
+    guard phase == .connected, let connection else { return await connect(openTerminal: false) }
+    lookAfterAgents(over: connection)
+  }
+
   /// Looks for agents on the server, and stops those that nobody needs any more.
   private func lookAfterAgents(over connection: SSHConnection) {
     let address = address
+    agentSearches += 1
     Task {
+      defer { agentSearches -= 1 }
       if let programs = try? await connection.findPrograms(KnownAgent.programs) {
         // The host's settings may be about another server by now.
         guard self.connection === connection, address == host?.address else { return }

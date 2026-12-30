@@ -190,9 +190,10 @@ private struct AgentPlanCard: View {
       }
       .foregroundStyle(Theme.textMuted)
       ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
-        HStack(alignment: .firstTextBaseline, spacing: 9) {
+        HStack(alignment: .top, spacing: 9) {
+          // As high as a line of the text.
           AgentStatusIcon(status: entry.status)
-            .frame(width: 15)
+            .frame(width: 15, height: 17)
           Text(entry.text)
             .font(.system(size: 13.5, weight: entry.status == .running ? .medium : .regular))
             .foregroundStyle(entry.status == .running ? Theme.text : Theme.textMuted)
@@ -284,41 +285,47 @@ private struct AgentToolRow: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      Button(
-        action: { withAnimation(.easeOut(duration: 0.15)) { isExpanded.toggle() } },
-        label: {
-          HStack(spacing: 9) {
-            Image(systemName: systemImage)
-              .font(.system(size: 13))
-              .foregroundStyle(Theme.textMuted)
-              .frame(width: 16)
-              .accessibilityHidden(true)
-            Text(subject)
-              .font(isCode ? .mono(12.5) : .system(size: 13.5))
-              .foregroundStyle(tool.status == .failed ? Theme.dangerSoft : Theme.text)
-              .lineLimit(1)
-              .truncationMode(isCode && tool.command == nil ? .head : .tail)
-            Spacer(minLength: 6)
-            if let detail {
-              Text(detail)
-                .font(.system(size: 12))
-                .foregroundStyle(Theme.textMuted)
-                .fixedSize()
-            }
-            AgentStatusIcon(status: tool.status)
-            if hasMore { Disclosure(isExpanded: isExpanded) }
-          }
-          .frame(minHeight: 34)
-          .contentShape(Rectangle())
+      if hasMore {
+        Button(
+          action: { withAnimation(.easeOut(duration: 0.15)) { isExpanded.toggle() } },
+          label: { row }
+        )
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+        if isExpanded {
+          AgentToolDetails(tool: tool).padding(.bottom, 8)
         }
-      )
-      .buttonStyle(.plain)
-      .disabled(!hasMore)
-      .accessibilityElement(children: .combine)
-      if isExpanded {
-        AgentToolDetails(tool: tool).padding(.bottom, 8)
+      } else {
+        row.accessibilityElement(children: .combine)
       }
     }
+  }
+
+  private var row: some View {
+    HStack(spacing: 9) {
+      Image(systemName: systemImage)
+        .font(.system(size: 13))
+        .foregroundStyle(Theme.textMuted)
+        .frame(width: 16)
+        .accessibilityHidden(true)
+      Text(subject)
+        .font(isCode ? .mono(12.5) : .system(size: 13.5))
+        .foregroundStyle(tool.status == .failed ? Theme.dangerSoft : Theme.text)
+        .lineLimit(1)
+        .truncationMode(isCode && tool.command == nil ? .head : .tail)
+      Spacer(minLength: 6)
+      if let detail {
+        Text(detail)
+          .font(.system(size: 12))
+          .foregroundStyle(Theme.textMuted)
+          .fixedSize()
+      }
+      AgentStatusIcon(status: tool.status)
+      if hasMore { Disclosure(isExpanded: isExpanded) }
+    }
+    .frame(minHeight: 34)
+    .contentShape(Rectangle())
   }
 }
 
@@ -451,13 +458,12 @@ struct AgentDiffView: View {
 
 /// Something that the agent only does if the user lets it.
 struct AgentPermissionCard: View {
-  /// How high the part about what it wants gets before it scrolls.
-  private static let maxHeight: CGFloat = 280
-
   let permission: AgentPermission
   let agentName: String
   /// How many the agent waits for.
   let count: Int
+  /// How high the card may get.
+  let maxHeight: CGFloat
   let onAnswer: (AgentPermission.Option) -> Void
   @State private var showInput: Bool
   @State private var height: CGFloat = 0
@@ -466,11 +472,13 @@ struct AgentPermissionCard: View {
     permission: AgentPermission,
     agentName: String,
     count: Int,
+    maxHeight: CGFloat,
     onAnswer: @escaping (AgentPermission.Option) -> Void
   ) {
     self.permission = permission
     self.agentName = agentName
     self.count = count
+    self.maxHeight = maxHeight
     self.onAnswer = onAnswer
     // If nothing else says what this is about, that does.
     let tool = permission.tool
@@ -501,6 +509,13 @@ struct AgentPermissionCard: View {
     return title.isEmpty || title == tool.command || title == tool.path ? nil : title
   }
 
+  /// Everything that the agent passes to the tool, unless that's only the command.
+  private var input: String? {
+    guard let input = permission.input else { return nil }
+    let fields = try? JSONDecoder().decode([String: String].self, from: Data(input.utf8))
+    return fields != nil && fields == tool.command.map { ["command": $0] } ? nil : input
+  }
+
   /// The two answers with buttons of their own.
   private var reject: AgentPermission.Option? {
     permission.options.first { $0.kind == .rejectOnce }
@@ -510,6 +525,14 @@ struct AgentPermissionCard: View {
 
   private var others: [AgentPermission.Option] {
     permission.options.filter { $0.id != reject?.id && $0.id != allow?.id }
+  }
+
+  /// How high the part about what the agent wants gets before it scrolls.
+  ///
+  /// The answers always have to be on the screen.
+  private var maxSubjectHeight: CGFloat {
+    let rest: CGFloat = 150 + 42 * CGFloat(others.count)
+    return min(280, max(60, maxHeight - rest))
   }
 
   var body: some View {
@@ -530,9 +553,9 @@ struct AgentPermissionCard: View {
         subject
           .onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: { height = $0 })
       }
-      .frame(height: min(height, Self.maxHeight))
+      .frame(height: min(height, maxSubjectHeight))
       .scrollBounceBehavior(.basedOnSize)
-      if height > Self.maxHeight {
+      if height > maxSubjectHeight {
         // Nobody should miss the end of a command.
         Label("Scroll to see all of it", systemImage: "arrow.up.arrow.down")
           .font(.system(size: 12))
@@ -563,7 +586,7 @@ struct AgentPermissionCard: View {
           .foregroundStyle(Theme.textMuted)
       }
       ForEach(Array(tool.diffs.enumerated()), id: \.offset) { _, diff in AgentDiffView(diff: diff) }
-      if let input = permission.input {
+      if let input {
         Button(
           action: { showInput.toggle() },
           label: {

@@ -64,7 +64,13 @@ final class AgentSession: Identifiable {
   /// The sessions that the agent has saved on the server.
   private(set) var savedSessions: [SavedAgentSession] = []
   private(set) var hasAllSavedSessions = false
-  private(set) var queue: [QueuedMessage] = []
+  private(set) var queue: [QueuedMessage] = [] {
+    didSet {
+      guard let record, !record.isDeleted else { return }
+      record.queuedMessages = queue.map(\.text)
+      try? context.save()
+    }
+  }
   private(set) var notice: ShellSession.Notice?
   /// When the agent was done, if that was while Tern was away.
   private(set) var finishedAt: Date?
@@ -132,6 +138,7 @@ final class AgentSession: Identifiable {
     title = record.title
     folder = record.folder
     isKept = record.isKept
+    queue = record.queuedMessages.map { QueuedMessage(text: $0) }
     state.phase = record.phase
     wasBusy = record.phase.isBusy && !holderID.isEmpty
     if !holderID.isEmpty { shell.usedHolderIDs.insert(holderID) }
@@ -698,7 +705,8 @@ enum AgentText {
     let how = status.map { "It exited with status \($0)." } ?? "It was ended on the server."
     let last = oneLine(complaint)
     let saved = isSaved ? "Your conversation is saved on the server." : nil
-    return [how, last.isEmpty ? nil : last, saved].compactMap(\.self).joined(separator: " ")
+    return [how, last.isEmpty ? nil : "Its last words: “\(last)”.", saved].compactMap(\.self)
+      .joined(separator: " ")
   }
 
   /// How long ago something was, in very few words.

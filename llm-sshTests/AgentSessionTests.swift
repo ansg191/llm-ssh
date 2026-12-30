@@ -164,6 +164,14 @@ struct AgentSessionTests: SessionTesting {
       #expect(agent.permissions.isEmpty)
       try await wait(for: "the end of the turn") { agent.state.phase == .ready }
       #expect(words(of: agent).last == "The answer was once.")
+
+      // This agent's next question has the same ID.
+      agent.send("ask")
+      try await wait(for: "the next question") { isWaiting(agent) }
+      let next = agent.permissions[0]
+      agent.answer(next, with: next.options[2])
+      try await wait(for: "the end of the turn") { agent.state.phase == .ready }
+      #expect(words(of: agent).last == "The answer was no.")
     }
   }
 
@@ -238,8 +246,11 @@ struct AgentSessionTests: SessionTesting {
       try await wait(for: "the conversation") { same.isAttached && same.state.phase == .ready }
       #expect(words(of: same) == ["> Hello", "You said: Hello"])
       #expect(same.displayTitle == "Hello")
+      same.send("slow")
       same.send("Again")
+      #expect(record.queuedMessages == ["Again"])
       try await wait(for: "the answer") { words(of: same).last == "You said: Again" }
+      #expect(record.queuedMessages.isEmpty)
       await same.letGo()
       other.shellSession(for: host).disconnect()
     }

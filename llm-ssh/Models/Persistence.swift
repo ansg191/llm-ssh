@@ -384,6 +384,8 @@ final class AgentSessionRecord {
   var phaseRaw: String = AgentState.Phase.starting.rawValue
   /// What it's about right now, in a line.
   var preview: String = ""
+  /// Messages that wait until the agent is done with the last one.
+  var queuedMessages: [String] = []
   /// When something last happened.
   var updatedAt: Date = Date.now
   var createdAt: Date = Date.now

@@ -232,6 +232,10 @@ struct AgentTextTests {
       AgentText.exited(status: 1, complaint: "", isSaved: true)
         == "It exited with status 1. Your conversation is saved on the server."
     )
+    #expect(
+      AgentText.exited(status: nil, complaint: "no\n luck", isSaved: false)
+        == "It was ended on the server. Its last words: “no luck”."
+    )
   }
 
   @Test("Characters that can't be seen get a mark")
