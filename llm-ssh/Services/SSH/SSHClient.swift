@@ -20,6 +20,12 @@ nonisolated enum SSHClientError: LocalizedError, Equatable {
   case tmuxFailed(String)
   /// tmux didn't say anything for too long.
   case tmuxSilent
+  /// The server couldn't do something with an agent, maybe with a reason.
+  case agentFailed(String)
+  /// The server didn't answer in time about an agent.
+  case agentSilent
+  /// The folder for an agent isn't there, or the user may not enter it.
+  case folderMissing
   case unsupportedKey(String)
   case proxyJumpUnsupported
   case connectFailed(String)
@@ -63,6 +69,14 @@ nonisolated enum SSHClientError: LocalizedError, Equatable {
       "The server refused to start a shell."
     case .tmuxFailed, .tmuxSilent:
       tmuxSummary.map { $0 + "." }
+    case .agentFailed(""):
+      "The server couldn't do that."
+    case .agentFailed(let reason):
+      "The server couldn't do that: \(reason)"
+    case .agentSilent:
+      "The server didn't answer in time."
+    case .folderMissing:
+      "There's no such folder on the server, or you may not open it."
     case .unsupportedKey(let type):
       "Tern can't sign in with \(type) keys. Pick another key for this host."
     case .proxyJumpUnsupported:
@@ -128,6 +142,9 @@ nonisolated enum SSHClientError: LocalizedError, Equatable {
       case TernErrorCode_ShellRefused: .shellRefused
       case TernErrorCode_TmuxFailed: .tmuxFailed(detail)
       case TernErrorCode_TmuxSilent: .tmuxSilent
+      case TernErrorCode_AgentFailed: .agentFailed(detail)
+      case TernErrorCode_AgentSilent: .agentSilent
+      case TernErrorCode_FolderMissing: .folderMissing
       case TernErrorCode_ExecRefused: .connectFailed("The server refused to run the command.")
       default: .connectFailed("Something went wrong inside Tern. \(detail)")
       }
@@ -496,9 +513,9 @@ nonisolated final class SSHConnection: Sendable {
   ///   - start: Makes the task, on the caller's actor.
   /// - Returns: What Rust wrote.
   /// - Throws: `CancellationError` if this task is cancelled first, an `SSHClientError` if the
-  ///   server or tmux refuses, tmux doesn't answer in time or the connection ends, or a
+  ///   server refuses, it or tmux doesn't answer in time or the connection ends, or a
   ///   `NetworkTransport.Failure` if the network fails.
-  private func ask<Value>(
+  func ask<Value>(
     _ initial: Value,
     _ start: (
       _ connection: OpaquePointer,

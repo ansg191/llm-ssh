@@ -308,11 +308,11 @@ nonisolated struct RustError: Error, Equatable {
   var detail: String { unsafe tern_error_detail(raw).string }
 }
 
-/// Owns a connection, a channel or a key from Rust.
+/// Owns a connection, a channel, an agent or a key from Rust.
 ///
 /// It can't be copied, so it is freed exactly once.
 ///
-/// `Sendable` because any thread may use these three, also several at once. The end of
+/// `Sendable` because any thread may use these four, also several at once. The end of
 /// rust/src/ffi.rs has Rust's compiler check that.
 @safe nonisolated struct RustHandle: ~Copyable, Sendable {
   nonisolated(unsafe) private let raw: OpaquePointer

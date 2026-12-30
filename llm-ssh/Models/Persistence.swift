@@ -6,7 +6,7 @@ import SwiftData
 enum AppSchema {
   static let models: [any PersistentModel.Type] = [
     HostRecord.self, HostGroupRecord.self, IdentityRecord.self, KnownHostRecord.self,
-    TaskRecord.self,
+    TaskRecord.self, AgentSessionRecord.self,
   ]
 }
 
@@ -78,6 +78,10 @@ final class HostRecord {
   var tmuxDetectionData: Data = Data()
   /// `KeptTabs` in JSON, or empty.
   var keptTabsData: Data = Data()
+  /// `HostAgents` in JSON, or empty.
+  var agentsData: Data = Data()
+  @Relationship(deleteRule: .cascade, inverse: \AgentSessionRecord.host)
+  var agentSessions: [AgentSessionRecord]? = []
 
   init(
     name: String = "",
@@ -352,6 +356,57 @@ final class KnownHostRecord {
   var presentedKey: PresentedHostKey { PresentedHostKey(keyType: keyType, blob: keyBlob) }
 
   var fingerprint: String { presentedKey.fingerprint }
+}
+
+/// A session with a coding agent on a host.
+///
+/// The conversation isn't in here: the agent has it, and tells it again.
+@Model
+final class AgentSessionRecord {
+  var recordID: UUID = UUID()
+  var host: HostRecord?
+  /// Which `CodingAgent` it is.
+  var agentID: String = ""
+  var agentName: String = ""
+  var command: String = ""
+  var loginCommand: String?
+  /// What Tern started the agent as, or empty if it's stopped.
+  var holderID: String = ""
+  /// Whether the agent goes on without a connection.
+  var isKept: Bool = false
+  /// The address of the server that the agent was started on.
+  var address: String = ""
+  /// The agent's own name for the session, or empty if it hasn't made it yet.
+  var sessionID: String = ""
+  /// Empty until the agent or the user has said something.
+  var title: String = ""
+  var folder: String = ""
+  var phaseRaw: String = AgentState.Phase.starting.rawValue
+  /// What it's about right now, in a line.
+  var preview: String = ""
+  /// When something last happened.
+  var updatedAt: Date = Date.now
+  var createdAt: Date = Date.now
+
+  init(agent: CodingAgent) {
+    agentID = agent.id
+    agentName = agent.name
+    command = agent.command
+    loginCommand = agent.loginCommand
+  }
+
+  /// Where the conversation stood when Tern last heard of it.
+  var phase: AgentState.Phase {
+    get { AgentState.Phase(rawValue: phaseRaw) ?? .idle }
+    set { phaseRaw = newValue.rawValue }
+  }
+
+  var agent: CodingAgent {
+    CodingAgent(id: agentID, name: agentName, command: command, loginCommand: loginCommand)
+  }
+
+  /// What to call the session in lists.
+  var displayTitle: String { title.isEmpty ? "New session" : title }
 }
 
 // MARK: - Sample and preview data

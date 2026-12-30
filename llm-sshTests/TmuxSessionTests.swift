@@ -1257,7 +1257,7 @@ struct TmuxSessionTests: SessionTesting {
 /// A server that was told to quit takes its time if a client is stuck, and would turn the next test
 /// away. scripts/test.sh ends those that are left, and goes by the start of the socket's name.
 nonisolated struct TmuxTestServer {
-  let socket = "tern-test-\(TestServer.port ?? 0)-\(UUID().uuidString.prefix(8))"
+  var socket = "tern-test-\(TestServer.port ?? 0)-\(UUID().uuidString.prefix(8))"
 
   /// Looks for the server's tmux.
   ///

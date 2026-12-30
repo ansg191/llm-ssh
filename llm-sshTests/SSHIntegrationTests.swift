@@ -22,6 +22,9 @@ nonisolated enum TestServer {
   /// Whether the server has a tmux, which Tern then has to find.
   static var hasTmux: Bool { environment["TERN_TEST_TMUX"] == "1" }
 
+  /// Where the coding agent for tests is on the server.
+  static var agentPath: String? { environment["TERN_TEST_AGENT"] }
+
   static var port: Int? { environment["TERN_TEST_SSH_PORT"].flatMap(Int.init) }
 
   static var keyText: String? {
