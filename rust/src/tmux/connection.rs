@@ -149,7 +149,7 @@ impl Tmux {
         let connection = self.connection.clone();
         async move {
             let answer = run(&connection, command, SHORT_TIME).await?;
-            command::occupant(&answer.output).ok_or_else(|| answer.failure())
+            command::occupant(answer.trusted_output()?).ok_or_else(|| answer.failure())
         }
     }
 }
@@ -166,8 +166,16 @@ struct Answer {
 impl Answer {
     /// The names it printed, if it did what it should.
     fn names(&self) -> Result<Vec<String>> {
+        self.trusted_output().map(command::names)
+    }
+
+    /// What it printed, if it did what it should.
+    ///
+    /// Otherwise the output may only be what the user's startup files print, and that can be
+    /// anything.
+    fn trusted_output(&self) -> Result<&str> {
         if self.exit_status == Some(0) {
-            Ok(command::names(&self.output))
+            Ok(&self.output)
         } else {
             Err(self.failure())
         }

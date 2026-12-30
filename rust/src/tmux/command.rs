@@ -214,14 +214,18 @@ exit $status
 /// Finds out which program has the terminal of the session `$3`.
 ///
 /// Prints "idle" while that's the shell, else "busy" and the program's name on the next line. Fails
-/// if it can't tell. tmux itself only knows the name, and for a script that's the shell's. A busy
-/// server may leave out its answer, so it gets a few tries.
+/// if it can't tell, but not if the program is gone before its name is known.
+///
+/// tmux itself only knows the name, and for a script that's the shell's. A busy server may leave
+/// out its answer, so it gets a few tries. Complaints are left out, since they'd look like the
+/// name.
 const OCCUPANT: &str = r##"
 echo
+exec 2>/dev/null
 unset TMUX
 n=0 p=
 while [ -z "$p" ] && [ $n -lt 5 ]; do
-  p=$("$1" -L "$2" display-message -p -t "=$3:" "#{pane_pid}" 2>/dev/null)
+  p=$("$1" -L "$2" display-message -p -t "=$3:" "#{pane_pid}")
   n=$((n+1))
 done
 case $p in ""|*[!0-9]*) exit 1 ;; esac
@@ -241,6 +245,7 @@ else
   c=$(ps -o comm= -p "$g")
   echo "${c##*/}"
 fi
+exit 0
 "##;
 
 /// Single-quotes a string, for a shell or for tmux itself.
@@ -377,6 +382,8 @@ pub fn occupant(output: &str) -> Option<Occupant> {
 #[cfg(test)]
 mod tests {
     use std::fs::{self, Permissions};
+    use std::os::unix;
+    use std::path::Path;
     use std::process::{self, Child, Command, Output};
     use std::time::Duration;
     use std::{env, thread};
@@ -650,6 +657,35 @@ mod tests {
             server.end_command(&sessions)
         });
         assert!(!output.status.success());
+    }
+
+    /// `ps` and `cat` complain if the program is gone by then, and on some systems everything
+    /// that runs prints a warning.
+    #[test]
+    #[cfg_attr(miri, ignore = "runs a script")]
+    fn a_complaint_is_not_the_name_of_a_program() {
+        let look = |name: &str, last: &str| {
+            // Nothing in /proc has these numbers, so the script asks `ps`.
+            let stand_in = format!(
+                "case $* in\n\
+                *pane_pid*) echo 99999998 ;;\n\
+                *tpgid*) echo 99999999 ;;\n\
+                *comm*) echo 'ps: no version information available' >&2; {last} ;;\n\
+                esac"
+            );
+            let output = run(&format!("name-{name}"), &stand_in, |server| {
+                let tmux = Path::new(&server.path);
+                unix::fs::symlink(tmux, tmux.with_file_name("ps")).unwrap();
+                let directory = quote(tmux.parent().unwrap().to_str().unwrap());
+                let command = server.occupant_command("tern-1");
+                format!("PATH={directory}:$PATH {command} 2>&1")
+            });
+            assert!(output.status.success());
+            occupant(&String::from_utf8(output.stdout).unwrap())
+        };
+        let program = |name: &str| Some(Occupant::Program(name.to_owned()));
+        assert_eq!(look("named", "echo /usr/bin/vim"), program("vim"));
+        assert_eq!(look("gone", "exit 1"), program(""));
     }
 
     #[test]

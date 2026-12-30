@@ -35,6 +35,8 @@ pub struct FakeTmux {
     /// The sessions that are there.
     sessions: Mutex<Vec<String>>,
     search: Mutex<SearchAnswer>,
+    /// What the user's startup files print before a look for the program in a terminal.
+    greeting: Mutex<String>,
     /// What the next clients say instead of having a session.
     complaints: Mutex<VecDeque<String>>,
     /// The clients by channel, each with the start of a line that it hasn't finished sending.
@@ -66,6 +68,7 @@ impl Default for FakeTmux {
                 output: search.to_owned(),
                 exit_status: Some(0),
             }),
+            greeting: Mutex::default(),
             complaints: Mutex::default(),
             clients: Mutex::default(),
         }
@@ -159,11 +162,13 @@ impl FakeTmux {
             }
         } else if script.contains("pane_pid") {
             log.push(format!("tmux occupant {}", arguments[2]));
-            if !hangs {
-                match sessions.iter().any(|name| name == arguments[2]) {
-                    true => answer(session, "\nbusy\nrsync\n", 0)?,
-                    false => answer(session, "\n", 1)?,
-                }
+            let greeting = self.greeting.lock().unwrap().clone();
+            if hangs {
+                session.data(channel, greeting.into_bytes())?;
+            } else if sessions.iter().any(|name| name == arguments[2]) {
+                answer(session, &(greeting + "\nbusy\nrsync\n"), 0)?;
+            } else {
+                answer(session, &(greeting + "\n"), 1)?;
             }
         } else {
             return Ok(false);
@@ -778,5 +783,34 @@ async fn asks_about_sessions() {
         start.elapsed().as_secs(),
         10 + 3,
         "somebody waits for the second answer before they can close a tab"
+    );
+}
+
+/// The user's startup files can print anything, also what Tern waits for.
+#[tokio::test(start_paused = true)]
+async fn only_believes_a_look_that_worked() {
+    let test = Test::new().await;
+    let _shell = test.open("tern-1").await.unwrap();
+    for greeting in ["idle\n", "busy\nvim\n"] {
+        greeting.clone_into(&mut test.fake.greeting.lock().unwrap());
+        let failed = test.tmux.occupant(&server(), "tern-2").await;
+        assert_eq!(
+            code(failed),
+            Some(TernErrorCode::TmuxFailed),
+            "{greeting:?}"
+        );
+        test.fake.hangs.store(true, Ordering::SeqCst);
+        let silent = test.tmux.occupant(&server(), "tern-1").await;
+        assert_eq!(
+            code(silent),
+            Some(TernErrorCode::TmuxSilent),
+            "{greeting:?}"
+        );
+        test.fake.hangs.store(false, Ordering::SeqCst);
+    }
+    "idle\n".clone_into(&mut test.fake.greeting.lock().unwrap());
+    assert_eq!(
+        test.tmux.occupant(&server(), "tern-1").await.unwrap(),
+        Occupant::Program("rsync".to_owned())
     );
 }
