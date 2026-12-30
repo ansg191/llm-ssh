@@ -86,6 +86,8 @@ pub struct Conversation {
     outgoing: String,
     requests: HashMap<String, Request>,
     unknown: Vec<Unknown>,
+    /// How many requests the agent has made with each ID. It may use one again after an answer.
+    asked: HashMap<String, usize>,
     /// The session to open once the agent is ready.
     opening: Option<Action>,
     /// Whether to list the sessions once the agent is ready.
@@ -122,13 +124,6 @@ where
     serde_json::from_value(value).ok()
 }
 
-/// The key for an answer to the agent. All Terns come to the same, so only the first one counts.
-fn answer_key(id: &Value) -> String {
-    let id = id.to_string();
-    let hex: String = id.bytes().map(|byte| format!("{byte:02x}")).collect();
-    format!("answer-{hex}")
-}
-
 impl Conversation {
     /// Starts to read a conversation. `prefix` has to be random.
     pub fn new(prefix: String) -> Self {
@@ -142,6 +137,7 @@ impl Conversation {
             outgoing: String::new(),
             requests: HashMap::new(),
             unknown: Vec::new(),
+            asked: HashMap::new(),
             opening: None,
             wants_list: false,
             is_initialized: false,
@@ -448,11 +444,10 @@ impl Conversation {
             Message::Request { id, method, params } if method == REQUEST_PERMISSION => {
                 self.ask(&id, params);
             }
-            Message::Request { id, method, .. } => self.unknown.push(Unknown {
-                key: answer_key(&id),
-                id,
-                method,
-            }),
+            Message::Request { id, method, .. } => {
+                let key = self.answer_key(&id);
+                self.unknown.push(Unknown { key, id, method });
+            }
             Message::Notification { method, params } if method == UPDATE => {
                 if let Some(notification) = parse::<SessionNotification>(params) {
                     // Agents also tell about the sessions of their subagents.
@@ -609,9 +604,23 @@ impl Conversation {
         }
     }
 
+    /// The key for the answer to a request that the agent just made with the ID `id`.
+    ///
+    /// Every Tern that reads the log comes to the same, so only the first answer counts.
+    fn answer_key(&mut self, id: &Value) -> String {
+        let id = id.to_string();
+        let hex: String = id.bytes().map(|byte| format!("{byte:02x}")).collect();
+        let count = self.asked.entry(id).or_default();
+        *count += 1;
+        match *count {
+            1 => format!("answer-{hex}"),
+            count => format!("answer-{hex}-{count}"),
+        }
+    }
+
     fn ask(&mut self, id: &Value, mut params: Value) {
         let mut permission = Permission {
-            id: answer_key(id),
+            id: self.answer_key(id),
             tool: Tool::default(),
             input: None,
             options: Vec::new(),
@@ -1443,6 +1452,43 @@ mod tests {
         chat.says(&request);
         assert_eq!(chat.phase(), Phase::NeedsYou);
         assert!(chat.texts().is_empty());
+    }
+
+    /// Once a request is answered, the agent may use its ID again.
+    #[test]
+    fn answers_every_request_with_the_same_id() {
+        let mut chat = Chat::ready();
+        turn(&mut chat);
+        for round in 0..3 {
+            assert_eq!(chat.phase(), Phase::NeedsYou, "round {round}");
+            let (_, permissions, _, _) = chat.view();
+            let answer =
+                json!({"type": "answer", "permission": permissions[0].id, "option": "once"});
+            assert!(chat.acts(&answer));
+            assert_eq!(chat.phase(), Phase::Working);
+            chat.says(&permission_request(&json!(0)));
+        }
+        chat.says(&json!({"jsonrpc": "2.0", "id": 7, "method": "fs/read", "params": {}}));
+        chat.says(&json!({"jsonrpc": "2.0", "id": 7, "method": "fs/read", "params": {}}));
+
+        let keys: Vec<_> = chat.server.sent.iter().map(|(_, key, _)| key).collect();
+        let unique: HashSet<_> = keys.iter().collect();
+        assert_eq!(
+            unique.len(),
+            keys.len(),
+            "the server skips what it has: {keys:?}"
+        );
+        let answers = keys.iter().filter(|key| key.starts_with("answer-"));
+        assert_eq!(answers.count(), 5);
+
+        // Another Tern comes to the same keys, so it doesn't answer again.
+        let transcript = chat.server.transcript(0);
+        let mut again = Conversation::new("b".to_owned());
+        again.attach();
+        again.receive(transcript.as_bytes());
+        assert_eq!(again.take_outgoing(), "");
+        assert_eq!(again.permissions, chat.tern.permissions);
+        assert_eq!(again.permissions.len(), 1);
     }
 
     /// Writes examples of everything for the Swift side, or checks that they are up to date.
