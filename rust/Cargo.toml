@@ -29,8 +29,8 @@ russh = { version = "=0.67.1", default-features = false, features = [
 ] }
 russh-util = "=0.66.0"
 sec1 = { version = "0.8.1", default-features = false, features = ["der"] }
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+serde = { version = "~1.0", features = ["derive"] }
+serde_json = "~1.0"
 similar = "3.3.0"
 # russh's own key crate. The extra feature adds the ML-DSA keys that the Secure Enclave makes.
 ssh-key = { version = "0.7.1", features = ["mldsa-standalone"] }
