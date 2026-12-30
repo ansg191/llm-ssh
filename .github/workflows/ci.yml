@@ -158,9 +158,19 @@ jobs:
           retention-days: 1
 
   unit:
-    name: Unit and integration tests
+    name: Unit and integration tests (${{ matrix.part }})
     needs: build
     runs-on: xcode-27
+    # The tests of tabs in tmux keep a runner busy on their own. Next to the others, both ran into
+    # their time limits.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: tabs
+            tests: -only-testing:llm-sshTests/TmuxSessionTests
+          - part: rest
+            tests: -skip-testing:llm-sshUITests -skip-testing:llm-sshTests/TmuxSessionTests
     # Well over what the steps may take: a job that runs into this limit loses its log and results.
     timeout-minutes: 45
     env:
@@ -186,6 +196,10 @@ jobs:
       - name: Install tmux
         run: command -v tmux || brew install tmux
 
+      # Nobody searches here, and indexing takes a third of a core.
+      - name: Turn off Spotlight
+        run: sudo mdutil -a -i off
+
       # Booting first lets the simulator finish its startup work before the tests time anything.
       - name: Boot the simulator
         run: |
@@ -200,16 +214,18 @@ jobs:
       # Tests that wait for a server fail then. A machine that never gets quiet still has to try.
       - name: Wait for the simulator to settle
         run: |
-          for _ in $(seq 30); do
+          for _ in $(seq 48); do
             load=$(sysctl -n vm.loadavg | awk '{ print int($2) }')
             echo "$(date +%T) load $load"
-            [ "$load" -ge 50 ] || break
+            [ "$load" -ge 100 ] || break
             sleep 10
           done
 
       # The load tells a stuck test from a stuck machine if this runs into its limit.
       - name: Test
         timeout-minutes: 18
+        env:
+          TESTS: ${{ matrix.tests }}
         run: |
           # The first sample of top has no CPU use for each process yet.
           while date; do
@@ -218,8 +234,8 @@ jobs:
           done > build/load.txt 2>&1 &
           recorder=$!
           trap 'kill "$recorder"' EXIT
-          scripts/test.sh ios \
-            -skip-testing:llm-sshUITests \
+          # Without quotes, since these are several arguments.
+          scripts/test.sh ios $TESTS \
             -collect-test-diagnostics never \
             -resultBundlePath build/UnitTests.xcresult
 
@@ -232,7 +248,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: unit-test-results
+          name: unit-test-results-${{ matrix.part }}
           path: |
             build/UnitTests.xcresult
             ~/Library/Logs/DiagnosticReports/llm-ssh*
