@@ -384,20 +384,10 @@ private struct TabStrip: View {
         .foregroundStyle(selected ? Theme.text : Theme.textSecondary)
         .lineLimit(1)
         .frame(maxWidth: 140)
-      Button(
-        action: {
-          Task { await session.requestClose(tab) }
-        },
-        label: {
-          Image(systemName: "xmark")
-            .font(.system(size: 10, weight: .bold))
-            .foregroundStyle(Theme.textMuted)
-            .frame(width: 20, height: 20)
-            .contentShape(Rectangle())
-        }
-      )
-      .buttonStyle(.plain)
-      .accessibilityLabel("Close tab \(index + 1)")
+      Image(systemName: "xmark")
+        .font(.system(size: 10, weight: .bold))
+        .foregroundStyle(Theme.textMuted)
+        .frame(width: 20, height: 20)
     }
     .padding(.leading, 10)
     .padding(.trailing, 4)
@@ -410,11 +400,30 @@ private struct TabStrip: View {
       RoundedRectangle(cornerRadius: 8, style: .continuous)
         .stroke(selected ? Theme.accent.opacity(0.5) : Theme.border, lineWidth: 1)
     )
-    .contentShape(Rectangle())
-    .onTapGesture { session.selectedTabID = tab.id }
-    .accessibilityElement(children: .combine)
+    .overlay {
+      GeometryReader { chip in
+        // One gesture for both. iOS widens the touch area of a small button to 44 points, which is
+        // half of a tab with a short name.
+        Color.clear
+          .contentShape(Rectangle())
+          .onTapGesture { location in
+            if location.x > chip.size.width - 28 {
+              close(tab)
+            } else {
+              session.selectedTabID = tab.id
+            }
+          }
+      }
+    }
+    .accessibilityElement(children: .ignore)
     .accessibilityLabel("Tab \(index + 1): \(tab.label)")
     .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+    .accessibilityAction { session.selectedTabID = tab.id }
+    .accessibilityAction(named: "Close tab") { close(tab) }
+  }
+
+  private func close(_ tab: ShellTab) {
+    Task { await session.requestClose(tab) }
   }
 }
 
