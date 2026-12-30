@@ -1243,7 +1243,10 @@ struct TmuxSessionTests: SessionTesting {
       try await connect()
       let tab = try #require(session.selectedTab)
       // More than fits in one command, and with characters that mean something to tmux and shells.
-      let text = String(repeating: "a;b \\ 'c' \"d\" #{e} é 😀 ~", count: 40)
+      // In several lines, because macOS drops what a line has over 1024 bytes if the shell isn't
+      // back at its prompt yet.
+      let line = String(repeating: "a;b \\ 'c' \"d\" #{e} é 😀 ~", count: 10)
+      let text = Array(repeating: line, count: 4).joined(separator: "\r")
       type("cat >/dev/null <<'END'; echo read-$((1+1))\r", in: tab)
       type("END\r", in: tab)
       try await waitForScreen(tab, toShow: "read-2")
