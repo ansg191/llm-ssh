@@ -72,9 +72,17 @@ extension SessionTesting {
     try await test()
   }
 
+  /// Waits until something is the case.
+  ///
+  /// - Parameters:
+  ///   - what: What it waits for, for the message if it takes too long.
+  ///   - limit: How long that may take. CI's runner is sometimes so busy that a shell needs more
+  ///     than 10 seconds to start.
+  ///   - isDone: Whether it's there.
+  /// - Throws: `TookTooLong` if it doesn't come.
   func wait(
     for what: Comment,
-    limit: Duration = .seconds(10),
+    limit: Duration = .seconds(30),
     until isDone: () -> Bool
   ) async throws {
     let start = ContinuousClock.now
@@ -95,7 +103,7 @@ extension SessionTesting {
       await session.connect()
       isDone = true
     }
-    try await wait(for: "the connection", limit: .seconds(20)) {
+    try await wait(for: "the connection", limit: .seconds(30)) {
       session.answerHostKeyPrompt(trust: true)
       return isDone
     }
@@ -114,7 +122,7 @@ extension SessionTesting {
   func waitForScreen(
     _ tab: ShellTab,
     toShow text: String,
-    limit: Duration = .seconds(10)
+    limit: Duration = .seconds(30)
   ) async throws {
     do {
       try await wait(for: "\(text) on screen", limit: limit) {

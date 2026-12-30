@@ -289,7 +289,8 @@ struct SSHIntegrationTests {
     let connection = try await TestServer.connect()
     defer { connection.close() }
     let command = Task { try await connection.exec("echo started; sleep 30") }
-    try await Task.sleep(for: .milliseconds(700))
+    // Nothing says when the output is here, and a busy server needs a while to run the command.
+    try await Task.sleep(for: .seconds(3))
     command.cancel()
     let result = try await command.value
     #expect(result.output == "started\n")
