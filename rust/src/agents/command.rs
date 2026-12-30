@@ -161,38 +161,49 @@ printf "__TERN_AGENT__ started %s\n" "$f"
 /// empty line is a sign of life. A phone can vanish without a word, and sshd may take hours to
 /// notice, so without such signs this ends by itself.
 ///
-/// The lock keeps two connections from writing into each other's lines: a pipe only keeps short
-/// ones in one piece.
+/// The turn keeps two connections from writing into each other's lines: a pipe only keeps short
+/// ones in one piece. The lock keeps `sent` and the length of the output in step. It's another one
+/// because an agent that doesn't read can hold up a turn for good, and attaching mustn't wait for
+/// that.
+///
+/// A message that is among those that were sent also has to arrive, all of it. So from there on,
+/// nothing ends the process that passes it on, even if the connection does.
+///
+/// An agent whose holder is gone without a word counts as gone, after a restart of the server, say.
 ///
 /// The end of the agent, or of its directory, is the last thing this prints, and by then nothing
 /// else writes to the same output.
 const ATTACH: &str = r##"
 d=$root/$1
-[ -p "$d/in" ] || { echo "__TERN_AGENT__ gone"; exit 1; }
+gone() { echo "__TERN_AGENT__ gone"; exit 1; }
+[ -p "$d/in" ] || gone
 h=
 if [ -e "$d/foreground" ] && ! [ -s "$d/exit" ]; then
-  [ -e "$d/pid" ] && { echo "__TERN_AGENT__ gone"; exit 1; }
+  [ -e "$d/pid" ] && gone
   /bin/sh -c "$3" tern "$d" </dev/null >/dev/null 2>&1 &
   h=$!
+  p=$h
+elif ! alive "$d" && ! [ -s "$d/exit" ]; then
+  gone
 fi
-lock() {
+take() {
   n=0
-  until mkdir "$d/lock" 2>/dev/null; do
+  until mkdir "$d/$1" 2>/dev/null; do
     [ -d "$d" ] || return
-    o=$(cat "$d/lock/pid" 2>/dev/null)
+    o=$(cat "$d/$1/pid" 2>/dev/null)
     n=$((n+1))
     if [ -n "$o" ]; then
-      kill -0 "$o" 2>/dev/null || rm -rf "$d/lock"
+      kill -0 "$o" 2>/dev/null || rm -rf "$d/$1"
     elif [ $n -gt 20 ]; then
-      rm -rf "$d/lock"
+      rm -rf "$d/$1"
     fi
     nap
   done
-  echo $$ >"$d/lock/pid"
+  /bin/sh -c "echo \$PPID" >"$d/$1/pid"
 }
 b=$d/beat.$$
 exec 4<&0 </dev/null
-lock
+take lock
 echo "__TERN_AGENT__ sent"
 cat "$d/sent"
 o=$(($(wc -c <"$d/out")))
@@ -208,16 +219,23 @@ echo "__TERN_AGENT__ out $o $a"
       echo $k >"$b"
       continue
     fi
-    lock
+    take turn
     if ! grep -q "^[0-9]* ${l%% *} " "$d/sent"; then
+      exec 5>"$d/in"
+      trap "" TERM
+      take lock
       o=$(($(wc -c <"$d/out")))
       printf "%s %s\n" "$o" "$l" >>"$d/sent"
-      printf "%s\n" "${l#* }" 1<>"$d/in"
+      rm -rf "$d/lock"
+      printf "%s\n" "${l#* }" >&5
+      exec 5>&-
+      trap - TERM
     fi
-    rm -rf "$d/lock"
+    rm -rf "$d/turn"
+    kill -0 $$ || exit
   done
   echo end >"$b"
-) <&4 2>/dev/null &
+) <&4 >/dev/null 2>&1 &
 r=$!
 exec 4<&-
 tail -c "+$(($2+1))" -f "$d/out" 2>/dev/null &
@@ -227,6 +245,11 @@ while :; do
   sleep 1
   if [ -s "$d/exit" ]; then sleep 1; end=exit; break; fi
   [ -p "$d/in" ] || { end=gone; break; }
+  if ! kill -0 "$p" 2>/dev/null; then
+    [ -s "$d/exit" ] && continue
+    end=gone
+    break
+  fi
   now=$(cat "$b" 2>/dev/null)
   [ "$now" = end ] && break
   if [ "$now" = "$last" ]; then quiet=$((quiet+1)); else quiet=0; fi
@@ -234,7 +257,7 @@ while :; do
   [ $quiet -lt "$4" ] || break
 done
 kill $t $r 2>/dev/null
-wait $t $r 2>/dev/null
+wait $t 2>/dev/null
 rm -f "$b"
 if [ "$end" != exit ] && [ -n "$h" ]; then
   kill $h 2>/dev/null
@@ -335,16 +358,51 @@ pub fn is_valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 100 && id.chars().all(is_plain) && !id.starts_with('-')
 }
 
+/// The words of a command line, without their quotes.
+fn words(command: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut open_quote = None;
+    let mut chars = command.chars();
+    while let Some(c) = chars.next() {
+        match open_quote {
+            Some(quote) if c == quote => open_quote = None,
+            None if c == '\'' || c == '"' => {
+                open_quote = Some(c);
+                word.get_or_insert_default();
+            }
+            None | Some('"') if c == '\\' => word.get_or_insert_default().extend(chars.next()),
+            None if c.is_whitespace() => words.extend(word.take()),
+            _ => word.get_or_insert_default().push(c),
+        }
+    }
+    words.extend(word);
+    words
+}
+
+/// Whether a word in front of a program sets a variable for it.
+fn is_assignment(word: &str) -> bool {
+    word.split_once('=').is_some_and(|(name, _)| {
+        !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
+}
+
 /// The command line for the login shell, so that a program finds what is installed next to it.
+///
+/// `env` is there for variables that the command sets: `exec` would take one for the program.
 fn launch_command(command: &str) -> String {
-    let program = command.split_whitespace().next().unwrap_or_default();
+    let program = words(command).into_iter().find(|word| !is_assignment(word));
     let directory = program
-        .rsplit_once('/')
-        .filter(|(directory, _)| directory.starts_with('/'))
-        .map(|(directory, _)| directory);
+        .as_deref()
+        .and_then(|program| program.rsplit_once('/'))
+        .map(|(directory, _)| directory)
+        .filter(|directory| directory.starts_with('/'));
     match directory {
-        Some(directory) => format!("exec env PATH=\"$PATH\":{directory} {command}"),
-        None => format!("exec {command}"),
+        Some(directory) => {
+            let directory = remote::quote(directory);
+            format!("exec env PATH=\"$PATH\":{directory} {command}")
+        }
+        None => format!("exec env {command}"),
     }
 }
 
@@ -581,7 +639,7 @@ mod tests {
                 .stderr(Stdio::null())
                 .spawn()
                 .unwrap();
-            wait_until(|| directory.join("pid").exists());
+            wait_until(|| fs::read(directory.join("pid")).is_ok_and(|pid| !pid.is_empty()));
             holder
         }
 
@@ -712,11 +770,31 @@ mod tests {
 
     #[test]
     fn a_program_finds_its_neighbors() {
-        assert_eq!(
-            launch_command("/opt/a/bin/goose acp"),
-            "exec env PATH=\"$PATH\":/opt/a/bin /opt/a/bin/goose acp"
+        for (command, directory) in [
+            ("/opt/a/bin/goose acp", Some("'/opt/a/bin'")),
+            ("'/opt/a b/goose' acp", Some("'/opt/a b'")),
+            (r"'/opt/it'\''s/goose' acp", Some(r"'/opt/it'\''s'")),
+            (r"/opt/a\ b/goose acp", Some("'/opt/a b'")),
+            ("A=/x/y B='1 2' /opt/a/goose acp", Some("'/opt/a'")),
+            ("goose acp", None),
+            ("MODE=plan goose /etc/acp", None),
+        ] {
+            let path = directory.map(|directory| format!("PATH=\"$PATH\":{directory} "));
+            let expected = format!("exec env {}{command}", path.unwrap_or_default());
+            assert_eq!(launch_command(command), expected);
+        }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "runs a script")]
+    fn a_command_can_set_variables() {
+        let home = Home::new("variables");
+        home.start("GREETING='hello there' /bin/sh -c 'echo \"$GREETING\"'");
+        let output = home.attach(0, 60).end();
+        assert!(
+            output.contains("hello there\n\n__TERN_AGENT__ exit 0 "),
+            "{output}"
         );
-        assert_eq!(launch_command("goose acp"), "exec goose acp");
     }
 
     #[test]
@@ -852,6 +930,52 @@ mod tests {
         }
         home.run(&stop(&["one"]));
         holder.wait().unwrap();
+    }
+
+    /// The connection ends while the agent is too busy to read a message that the pipe can't hold.
+    #[test]
+    #[cfg_attr(miri, ignore = "runs a script")]
+    fn a_message_arrives_whole_after_its_connection_ended() {
+        let home = Home::new("whole");
+        let go = home.0.join("go");
+        let command = format!(
+            "/bin/sh -c 'until [ -e \"{}\" ]; do sleep 0.1; done; \
+             while IFS= read -r l; do echo \"${{#l}} ${{l%%x*}}\"; done'",
+            go.display()
+        );
+        let mut holder = home.start_in_background(&command);
+        let message = format!("k1 one{}\n", "x".repeat(300_000));
+        let mut first = home.attach(0, 1);
+        first.send(&message);
+        let sent = home.directory().join("sent");
+        wait_until(|| fs::read_to_string(&sent).unwrap().ends_with('\n'));
+        first.end();
+
+        // Nobody has to wait for the agent to attach to it.
+        let mut second = home.attach(0, 60);
+        second.wait_for("__TERN_AGENT__ out 0 ");
+        fs::write(&go, "").unwrap();
+        second.send(&format!("{message}k2 two\n"));
+        let output = second.wait_for("3 two\n");
+        assert!(output.ends_with("\n300003 one\n3 two\n"), "wrong lines");
+        second.let_go();
+        home.run(&stop(&["one"]));
+        holder.wait().unwrap();
+    }
+
+    /// After a restart of the server, only the files are left.
+    #[test]
+    #[cfg_attr(miri, ignore = "runs a script")]
+    fn an_agent_without_its_holder_is_gone() {
+        let home = Home::new("killed");
+        let mut holder = home.start_in_background(ECHO);
+        let mut connection = home.attach(0, 60);
+        connection.wait_for("__TERN_AGENT__ out 0 ");
+        holder.kill().unwrap();
+        holder.wait().unwrap();
+        for output in [connection.end(), home.attach(0, 60).end()] {
+            assert!(output.ends_with("__TERN_AGENT__ gone\n"), "{output}");
+        }
     }
 
     #[test]
