@@ -1255,8 +1255,10 @@ mod tests {
         chat.says(&permission_request(&json!("later")));
         assert_eq!(chat.phase(), Phase::NeedsYou);
 
+        // Miri is too slow for all of them.
+        let (splits, losses) = if cfg!(miri) { (997, 1499) } else { (1, 7) };
         let transcript = chat.server.transcript(0);
-        for split in 0..=transcript.len() {
+        for split in (0..=transcript.len()).step_by(splits) {
             let mut again = Conversation::new("b".to_owned());
             again.attach();
             let (first, second) = transcript.as_bytes().split_at(split);
@@ -1274,7 +1276,7 @@ mod tests {
         }
 
         // The same, after the connection was lost in the middle.
-        for lost in (0..chat.server.out.len()).step_by(7) {
+        for lost in (0..chat.server.out.len()).step_by(losses) {
             let mut again = Conversation::new("b".to_owned());
             again.attach();
             let end = transcript.len() - chat.server.out.len() + lost;
