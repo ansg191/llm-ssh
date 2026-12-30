@@ -115,8 +115,6 @@ private struct AddAgentView: View {
   let onAdd: (_ name: String, _ command: String) -> Void
   @Environment(AppModel.self)
   private var model
-  @Environment(\.modelContext)
-  private var context
   @Environment(\.dismiss)
   private var dismiss
   @State private var name = ""
@@ -223,12 +221,7 @@ private struct AddAgentView: View {
   private func test() {
     verdict = nil
     let agent = CodingAgent(id: "trial", name: trimmedName, command: trimmedCommand)
-    let trial = AgentSession(
-      agent: agent,
-      host: host,
-      shell: model.shellSession(for: host),
-      context: context
-    )
+    let trial = model.makeAgentSession(with: agent, on: host)
     self.trial = trial
     trial.open()
     Task {

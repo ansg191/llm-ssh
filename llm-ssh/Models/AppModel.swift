@@ -182,23 +182,16 @@ final class AppModel {
       record: record,
       host: host,
       shell: shellSession(for: host),
-      context: context
+      context: context,
+      makeRoom: roomMaker
     )
-    manage(session)
+    agentSessions[session.id] = session
     return session
   }
 
   /// Whether Tern hears from the agent of a session right now.
   func isAttached(_ record: AgentSessionRecord) -> Bool {
     agentSessions[record.recordID]?.isAttached ?? false
-  }
-
-  private func manage(_ session: AgentSession) {
-    agentSessions[session.id] = session
-    session.makeRoom = { [weak self, weak session] in
-      guard let self, let session else { return }
-      try await makeRoom(for: session)
-    }
   }
 
   /// Shows a session in the Agents tab, and gets its agent on the line.
@@ -213,16 +206,22 @@ final class AppModel {
     agentPath = [session.id]
   }
 
+  /// Prepares a session with an agent, without starting it.
+  func makeAgentSession(with agent: CodingAgent, on host: HostRecord) -> AgentSession {
+    AgentSession(
+      agent: agent,
+      host: host,
+      shell: shellSession(for: host),
+      context: context,
+      makeRoom: roomMaker
+    )
+  }
+
   /// Starts an agent for a new session, so that it can say which sessions it has saved.
   func draftAgentSession(with agent: CodingAgent, on host: HostRecord) {
     if let agentDraft, agentDraft.host === host, agentDraft.agent == agent { return }
     dropAgentDraft()
-    let draft = AgentSession(
-      agent: agent,
-      host: host,
-      shell: shellSession(for: host),
-      context: context
-    )
+    let draft = makeAgentSession(with: agent, on: host)
     agentDraft = draft
     draft.open()
   }
@@ -239,7 +238,10 @@ final class AppModel {
   /// - Throws: `SSHClientError.folderMissing` if it isn't there, or an error from the connection.
   func startAgentSession(in folder: String) async throws {
     guard let draft = agentDraft else { return }
-    try await draft.begin(in: folder)
+    let path = try await draft.browse(folder).path
+    // The user may have cancelled meanwhile, and that has stopped the agent.
+    guard agentDraft === draft else { return }
+    draft.begin(in: path)
     keepAgentDraft(draft)
   }
 
@@ -260,13 +262,8 @@ final class AppModel {
   }
 
   private func keepAgentDraft(_ draft: AgentSession) {
-    // The user may have cancelled meanwhile.
-    guard agentDraft === draft else {
-      Task { await draft.stop() }
-      return
-    }
     agentDraft = nil
-    manage(draft)
+    agentSessions[draft.id] = draft
     isStartingAgent = false
     show(draft)
   }
@@ -332,22 +329,31 @@ final class AppModel {
     for record in busy.prefix(AgentSession.maxAttachedCount) { agentSession(for: record)?.open() }
   }
 
-  /// Lets go of an agent that has nothing to do if there are too many on a connection.
+  /// `makeRoom` for sessions, which don't keep this model alive.
+  private var roomMaker: (ShellSession) async throws -> Void {
+    { [weak self] shell in
+      guard let self else { throw CancellationError() }
+      try await makeRoom(on: shell)
+    }
+  }
+
+  /// Lets go of an agent that has nothing to do, since too many are on a connection.
   ///
-  /// - Parameter session: The one that is about to attach.
-  /// - Throws: `TooManyAgents` if all others are busy.
-  private func makeRoom(for session: AgentSession) async throws {
-    let attached = agentSessions.values.filter {
-      $0 !== session && $0.shell === session.shell && $0.isAttached
+  /// - Parameter shell: The connection.
+  /// - Throws: `TooManyAgents` if all are busy.
+  private func makeRoom(on shell: ShellSession) async throws {
+    let sessions = agentSessions.values.filter { $0.shell === shell && shell.hasAgentSlot($0.id) }
+    let resting = sessions.filter {
+      $0.isAttached && $0.state.phase == .ready && $0.queue.isEmpty && $0.id != agentPath.last
     }
-    guard attached.count >= AgentSession.maxAttachedCount else { return }
-    let resting = attached.filter {
-      $0.state.phase == .ready && $0.queue.isEmpty && $0.id != agentPath.last
+    if let oldest = resting.min(by: { $0.lastShown < $1.lastShown }) {
+      await oldest.rest()
+    } else if sessions.contains(where: { !$0.isAttached }) {
+      // That one may turn out to have nothing to do.
+      try await Task.sleep(for: .milliseconds(200))
+    } else {
+      throw TooManyAgents(hostName: shell.hostName)
     }
-    guard let oldest = resting.min(by: { $0.lastShown < $1.lastShown }) else {
-      throw TooManyAgents(hostName: session.shell.hostName)
-    }
-    await oldest.rest()
   }
 
   struct TooManyAgents: LocalizedError {

@@ -84,6 +84,8 @@ struct NewAgentSessionView: View {
       if host == nil { choose(suggestedHost) }
     }
     .onChange(of: agent) { startDraft() }
+    // The list of saved sessions has a choice of agents too.
+    .onChange(of: draft?.agent.id) { if let id = draft?.agent.id { agentID = id } }
   }
 
   // MARK: Choosing

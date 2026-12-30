@@ -91,7 +91,7 @@ final class AgentSession: Identifiable {
   /// When the user last had it on screen.
   @ObservationIgnored var lastShown = Date.distantPast
   /// Lets go of another agent if there are too many on the connection.
-  @ObservationIgnored var makeRoom: (() async throws -> Void)?
+  @ObservationIgnored private let makeRoom: (ShellSession) async throws -> Void
 
   /// Nil for a draft.
   @ObservationIgnored private(set) var record: AgentSessionRecord?
@@ -117,22 +117,50 @@ final class AgentSession: Identifiable {
   @ObservationIgnored private var starts: [Int: ContinuousClock.Instant] = [:]
 
   /// Prepares a new session.
-  init(agent: CodingAgent, host: HostRecord, shell: ShellSession, context: ModelContext) {
+  ///
+  /// - Parameters:
+  ///   - agent: The agent to start.
+  ///   - host: Where it runs.
+  ///   - shell: The host's connection.
+  ///   - context: Where the record goes.
+  ///   - makeRoom: Lets go of another agent on that connection, since it has too many.
+  init(
+    agent: CodingAgent,
+    host: HostRecord,
+    shell: ShellSession,
+    context: ModelContext,
+    makeRoom: @escaping (ShellSession) async throws -> Void
+  ) {
     id = UUID()
     self.agent = agent
     self.host = host
     self.shell = shell
     self.context = context
+    self.makeRoom = makeRoom
   }
 
   /// Goes on with a session from before.
-  init(record: AgentSessionRecord, host: HostRecord, shell: ShellSession, context: ModelContext) {
+  ///
+  /// - Parameters:
+  ///   - record: What is known about it.
+  ///   - host: Where its agent runs.
+  ///   - shell: The host's connection.
+  ///   - context: Where the record is.
+  ///   - makeRoom: Lets go of another agent on that connection, since it has too many.
+  init(
+    record: AgentSessionRecord,
+    host: HostRecord,
+    shell: ShellSession,
+    context: ModelContext,
+    makeRoom: @escaping (ShellSession) async throws -> Void
+  ) {
     id = record.recordID
     agent = record.agent
     self.record = record
     self.host = host
     self.shell = shell
     self.context = context
+    self.makeRoom = makeRoom
     holderID = record.holderID
     address = record.address
     sessionID = record.sessionID
@@ -164,6 +192,7 @@ final class AgentSession: Identifiable {
   func open() {
     guard reading == nil else { return }
     link = .connecting
+    if shell.phase == .connected { shell.attachAgent(id) }
     reading = Task {
       await follow()
       reading = nil
@@ -173,8 +202,7 @@ final class AgentSession: Identifiable {
   /// Ends the agent and starts it again, with the same session.
   func restart() async {
     link = .connecting
-    await letGo()
-    stopHolder()
+    await end()
     open()
   }
 
@@ -197,13 +225,21 @@ final class AgentSession: Identifiable {
   ///
   /// Its session can go on later if the agent saves them.
   func stop() async {
-    await letGo()
-    stopHolder()
+    await end()
     link = .off
     queue = []
     permissions = []
     state.phase = .idle
     store()
+  }
+
+  /// Lets go of the agent and ends it, over a connection that stays for that.
+  private func end() async {
+    let hold = UUID()
+    if shell.phase == .connected { shell.attachAgent(hold) }
+    await letGo()
+    stopHolder()
+    shell.detachAgent(hold)
   }
 
   /// Makes room for another agent.
@@ -222,6 +258,11 @@ final class AgentSession: Identifiable {
 
   /// Attaches to the agent and reads from it for as long as that goes well.
   private func follow() async {
+    // Not before it's over: without tabs, the connection ends once no agent needs it.
+    defer {
+      shell.freeAgentSlot(id)
+      shell.detachAgent(id)
+    }
     // Once is enough: an agent that disappears again and again has a problem.
     var canStartAgain = true
     while true {
@@ -230,7 +271,6 @@ final class AgentSession: Identifiable {
       do {
         closing = try await attach()
       } catch {
-        shell.detachAgent(id)
         if Task.isCancelled {
           link = .off
         } else if case .notConnected(let reason)? = error as? Failure {
@@ -242,7 +282,6 @@ final class AgentSession: Identifiable {
         }
         return
       }
-      shell.detachAgent(id)
       guard let closing, !Task.isCancelled else {
         attachment?.close()
         link = .off
@@ -297,7 +336,7 @@ final class AgentSession: Identifiable {
   /// - Throws: `Failure`, or an error from the connection.
   private func attach() async throws -> AgentClosing? {
     try await connect()
-    try await makeRoom?()
+    while !shell.takeAgentSlot(id) { try await makeRoom(shell) }
     shell.attachAgent(id)
     // Two agents mustn't work on the same session.
     await stopping?.value
@@ -378,7 +417,11 @@ final class AgentSession: Identifiable {
     shell.usedHolderIDs.remove(holderID)
     shell.updateAgents { $0.addLeftover(holderID, at: address) }
     store()
+    // The connection stays for this, even if nothing else needs it.
+    let hold = UUID()
+    if shell.phase == .connected { shell.attachAgent(hold) }
     stopping = Task { [stopping, shell] in
+      defer { shell.detachAgent(hold) }
       await stopping?.value
       guard shell.phase == .connected, shell.currentAddress == address,
         let access = try? await shell.agentAccess(),
@@ -392,11 +435,9 @@ final class AgentSession: Identifiable {
 
   /// Starts a new session.
   ///
-  /// - Parameter path: The folder to work in. `~` is the user's home.
-  /// - Throws: `SSHClientError.folderMissing` if it isn't there, or an error from the connection.
-  func begin(in path: String) async throws {
-    let access = try await shell.agentAccess()
-    folder = try await access.connection.folder(at: path).path
+  /// - Parameter folder: The full path of the folder to work in.
+  func begin(in folder: String) {
+    self.folder = folder
     keep()
     openSession()
   }

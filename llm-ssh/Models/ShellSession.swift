@@ -393,6 +393,8 @@ final class ShellSession {
   @ObservationIgnored private var ending: Task<Void, Never>?
   /// The coding agents that Tern is attached to over this connection.
   @ObservationIgnored private var attachedAgents: Set<UUID> = []
+  /// The coding agents that have a channel of this connection, or are about to.
+  @ObservationIgnored private var agentSlots: Set<UUID> = []
   /// How many looks for agents are going on.
   private var agentSearches = 0
   /// What the agents were started as that somebody uses, attached or not.
@@ -765,6 +767,22 @@ final class ShellSession {
     reasonWithoutTerminal = nil
     endIfNothingRuns(reason: reason)
   }
+
+  /// Sets a channel aside for an agent, unless too many have one.
+  ///
+  /// - Parameter id: The agent's session. One that has a slot keeps it.
+  /// - Returns: Whether it has a slot now.
+  func takeAgentSlot(_ id: UUID) -> Bool {
+    guard agentSlots.contains(id) || agentSlots.count < AgentSession.maxAttachedCount else {
+      return false
+    }
+    agentSlots.insert(id)
+    return true
+  }
+
+  func freeAgentSlot(_ id: UUID) { agentSlots.remove(id) }
+
+  func hasAgentSlot(_ id: UUID) -> Bool { agentSlots.contains(id) }
 
   /// Looks for agents on the server again, and connects for that if necessary.
   ///

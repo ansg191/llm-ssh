@@ -351,7 +351,7 @@ private struct AgentToolDetails: View {
           .fixedSize(horizontal: false, vertical: true)
       }
       if let folder = tool.folder {
-        Text("in \(folder)").font(.mono(11.5)).foregroundStyle(Theme.textMuted)
+        Text("in \(AgentText.visible(folder))").font(.mono(11.5)).foregroundStyle(Theme.textMuted)
       }
       ForEach(Array(tool.diffs.enumerated()), id: \.offset) { _, diff in AgentDiffView(diff: diff) }
       if !tool.output.isEmpty {
@@ -404,8 +404,8 @@ private struct AgentDiffView: View {
       .padding(.vertical, 8)
       .accessibilityElement(children: .ignore)
       .accessibilityLabel(
-        "\(diff.isNew ? "New file" : "Changed") \(diff.path), \(diff.added) added, "
-          + "\(diff.removed) removed"
+        "\(diff.isNew ? "New file" : "Changed") \(AgentText.visible(diff.path)), "
+          + "\(diff.added) added, \(diff.removed) removed"
       )
       if !diff.hunks.isEmpty {
         Rectangle().fill(Theme.divider).frame(height: 1)
@@ -450,13 +450,14 @@ private struct AgentDiffView: View {
       }
     let number = String(line.number)
     let padding = String(repeating: " ", count: max(0, numberWidth - number.count))
-    return Text("\(padding)\(number) \(mark)\(line.text)")
+    let text = AgentText.visible(line.text)
+    return Text("\(padding)\(number) \(mark)\(text)")
       .foregroundStyle(color)
       .padding(.horizontal, 10)
       .padding(.vertical, 1.5)
       .frame(maxWidth: .infinity, alignment: .leading)
       .background(background)
-      .accessibilityLabel("\(line.kind.rawValue), line \(line.number): \(line.text)")
+      .accessibilityLabel("\(line.kind.rawValue), line \(line.number): \(text)")
   }
 }
 
@@ -628,16 +629,16 @@ struct AgentPermissionCard: View {
     if reject != nil || allow != nil {
       HStack(spacing: 10) {
         if let reject {
-          Button(reject.name) { onAnswer(reject) }.buttonStyle(.tern(.reject))
+          Button(AgentText.visible(reject.name)) { onAnswer(reject) }.buttonStyle(.tern(.reject))
         }
         if let allow {
-          Button(allow.name) { onAnswer(allow) }.buttonStyle(.tern(.primary))
+          Button(AgentText.visible(allow.name)) { onAnswer(allow) }.buttonStyle(.tern(.primary))
         }
       }
     }
     ForEach(others) { option in
       let isRejection = option.kind == .rejectAlways
-      Button(option.name) { onAnswer(option) }
+      Button(AgentText.visible(option.name)) { onAnswer(option) }
         .font(.system(size: 13.5))
         .foregroundStyle(isRejection ? Theme.danger : Theme.textSecondary)
         .frame(maxWidth: .infinity, minHeight: 32)

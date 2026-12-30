@@ -123,6 +123,29 @@ struct AgentSessionTests: SessionTesting {
     return try await connection.agents().contains { $0.id == holderID }
   }
 
+  /// Ends the channel to an agent, and leaves the agent and the connection alone.
+  ///
+  /// - Parameter holderID: What the agent was started as.
+  /// - Throws: An error if the test server can't be reached.
+  private func cutChannel(to holderID: String) async throws {
+    let connection = try await TestServer.connect()
+    defer { connection.close() }
+    // The parent of what reads the agent's output is the script at the other end of the channel.
+    let processes = "(ps -A -o ppid,args 2>/dev/null || ps -o ppid,args)"
+    let find = "\(processes) | grep '[t]ail -c .*\(holderID)' | awk '{ print $1 }'"
+    let result = try await connection.exec("p=$(\(find)); pkill -P $p; kill $p")
+    try #require(result.exitStatus == 0, "\(result.output)")
+  }
+
+  /// Closes the only tab, which leaves the connection to the agents.
+  private func closeOnlyTab() async throws {
+    session.openTabs()
+    try await wait(for: "a shell") { session.selectedTab?.isRunning == true }
+    session.close(try #require(session.selectedTab))
+    #expect(session.phase == .connected)
+    #expect(session.reasonWithoutTerminal != nil)
+  }
+
   private func isWaiting(_ agent: AgentSession) -> Bool {
     agent.state.phase == .needsYou && agent.permissions.count == 1
   }
@@ -358,6 +381,22 @@ struct AgentSessionTests: SessionTesting {
     }
   }
 
+  @Test("Cancelling while a new session starts leaves none behind")
+  func dropsStartingDraft() async throws {
+    try await runWithAgents {
+      _ = try await makeDraft()
+      let starting = Task { try await model.startAgentSession(in: "~") }
+      // Now it waits for the server to look at the folder.
+      await Task.yield()
+      model.dropAgentDraft()
+      try await starting.value
+      try await wait(for: "the end of the agent") { host.agents.leftovers.isEmpty }
+      #expect(try context.fetch(FetchDescriptor<AgentSessionRecord>()).isEmpty)
+      #expect(model.agentPath.isEmpty)
+      #expect(session.usedHolderIDs.isEmpty)
+    }
+  }
+
   @Test("A saved session goes on, and only once")
   func resumes() async throws {
     try await runWithAgents {
@@ -423,12 +462,8 @@ struct AgentSessionTests: SessionTesting {
   func outlivesTabs() async throws {
     try await runWithAgents {
       let agent = try await makeAgent()
-      session.openTabs()
-      try await wait(for: "a shell") { session.selectedTab?.isRunning == true }
-      session.close(try #require(session.selectedTab))
+      try await closeOnlyTab()
       #expect(session.tabs.isEmpty)
-      #expect(session.phase == .connected)
-      #expect(session.reasonWithoutTerminal != nil)
       agent.send("Still there?")
       try await wait(for: "the answer") { words(of: agent).last == "You said: Still there?" }
 
@@ -436,8 +471,80 @@ struct AgentSessionTests: SessionTesting {
       try await wait(for: "another shell") { session.selectedTab?.isRunning == true }
       #expect(session.reasonWithoutTerminal == nil)
       session.close(try #require(session.selectedTab))
+      let holderID = try #require(agent.record?.holderID)
       await agent.stop()
-      #expect(session.phase == .idle)
+      // The agent ends first, and then the connection.
+      try await wait(for: "the end of the connection") { session.phase == .idle }
+      #expect(host.agents.leftovers.isEmpty)
+      #expect(try await !isRunning(holderID))
+    }
+  }
+
+  @Test("Only so many agents share a connection, however they start")
+  func limitsAgents() async throws {
+    try await runWithAgents {
+      let limit = AgentSession.maxAttachedCount
+      var agents: [AgentSession] = []
+      for _ in 0..<limit { agents.append(try await makeAgent()) }
+      func countAttached() -> Int { agents.count(where: \.isAttached) }
+      #expect(countAttached() == limit)
+      // Already the draft needs a channel.
+      let draft = try await makeDraft()
+      #expect(countAttached() == limit - 1)
+      model.dropAgentDraft()
+      try await wait(for: "the end of the draft") { draft.link == .off }
+
+      agents.append(try await makeAgent())
+      for agent in agents { await agent.letGo() }
+      for agent in agents { agent.open() }
+      var mostAttached = 0
+      try await wait(for: "all to settle") {
+        mostAttached = max(mostAttached, countAttached())
+        return !agents.contains { $0.link == .connecting }
+      }
+      #expect(mostAttached == limit)
+      #expect(countAttached() == limit)
+      #expect(agents.filter { $0.link == .off }.count == 1)
+    }
+  }
+
+  @Test(
+    "Without tabs, an agent comes back when only its channel is lost",
+    .enabled(if: TestServer.hasTmux)
+  )
+  func reattachesWithoutTabs() async throws {
+    try await runWithAgents {
+      let agent = try await makeAgent()
+      let holderID = try #require(agent.record?.holderID)
+      try await closeOnlyTab()
+      // A channel that is lost right away counts as a problem of the server.
+      try await Task.sleep(for: .seconds(5))
+      try await cutChannel(to: holderID)
+      try await wait(for: "the agent to notice") { !agent.isAttached }
+      try await wait(for: "the agent to be back") { agent.isAttached }
+      #expect(session.phase == .connected)
+      #expect(agent.record?.holderID == holderID)
+      agent.send("Hello")
+      try await wait(for: "the answer") { words(of: agent).last == "You said: Hello" }
+    }
+  }
+
+  @Test("Without tabs, an agent that can't start still says why")
+  func failsWithoutTabs() async throws {
+    let folder = "/tmp/tern-\(UUID().uuidString)"
+    let connection = try await TestServer.connect()
+    defer { connection.close() }
+    _ = try await connection.exec("mkdir \(folder)")
+    try await runWithAgents {
+      let agent = try await makeDraft()
+      try await model.startAgentSession(in: folder)
+      try await wait(for: "the new session") { agent.state.phase == .ready }
+      try await closeOnlyTab()
+      _ = try await connection.exec("rmdir \(folder)")
+      await agent.restart()
+      try await wait(for: "the problem") {
+        agent.link == .interrupted(.failed(SSHClientError.folderMissing.localizedDescription))
+      }
     }
   }
 }
