@@ -48,8 +48,12 @@ struct AgentSessionTests: SessionTesting {
   }
 
   private func stopAgents() async throws {
+    // Otherwise Tern sees its agents disappear, and starts them again.
+    session.disconnect()
     let records = try context.fetch(FetchDescriptor<AgentSessionRecord>())
-    let started = Array(session.usedHolderIDs) + records.map(\.holderID).filter { !$0.isEmpty }
+    let started =
+      Array(session.usedHolderIDs) + records.map(\.holderID).filter { !$0.isEmpty }
+      + host.agents.leftovers.map(\.holderID)
     let connection = try await TestServer.connect()
     defer { connection.close() }
     try await connection.stopAgents(started)
@@ -502,9 +506,10 @@ struct AgentSessionTests: SessionTesting {
         mostAttached = max(mostAttached, countAttached())
         return !agents.contains { $0.link == .connecting }
       }
-      #expect(mostAttached == limit)
-      #expect(countAttached() == limit)
-      #expect(agents.filter { $0.link == .off }.count == 1)
+      let links = agents.map(\.link)
+      #expect(mostAttached == limit, "\(links)")
+      #expect(countAttached() == limit, "\(links)")
+      #expect(links.count { $0 == .off } == 1, "\(links)")
     }
   }
 
