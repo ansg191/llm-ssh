@@ -1885,14 +1885,16 @@ pub unsafe extern "C" fn tern_agents_find(
     out: *mut TernBuffer,
     error: *mut Option<Box<TernError>>,
 ) -> NonNull<TernTask> {
-    // SAFETY: the caller passes a live connection, and `names` is valid during this call.
-    let finding = unsafe {
-        let names = names.to_text();
-        let names: Vec<_> = names.lines().collect();
-        (*connection).agents.find(&names)
-    };
-    // SAFETY: both stay valid for as long as the task exists.
-    let (out, error) = unsafe { (Out::new(out), Out::new(error)) };
+    // SAFETY: the caller passes a live connection.
+    let connection = unsafe { &*connection };
+    // SAFETY: `names` is valid during this call.
+    let names = unsafe { names.to_text() };
+    let names: Vec<_> = names.lines().collect();
+    let finding = connection.agents.find(&names);
+    // SAFETY: `out` stays valid for as long as the task exists.
+    let out = unsafe { Out::new(out) };
+    // SAFETY: `error` stays valid for as long as the task exists.
+    let error = unsafe { Out::new(error) };
     task(
         async move { finding.await.map(|programs| json(&programs)) },
         out,
@@ -1934,10 +1936,15 @@ pub unsafe extern "C" fn tern_agents_folder(
     out: *mut TernBuffer,
     error: *mut Option<Box<TernError>>,
 ) -> NonNull<TernTask> {
-    // SAFETY: the caller passes a live connection, and `path` is valid during this call.
-    let looking = unsafe { (*connection).agents.folder(&path.to_text()) };
-    // SAFETY: both stay valid for as long as the task exists.
-    let (out, error) = unsafe { (Out::new(out), Out::new(error)) };
+    // SAFETY: the caller passes a live connection.
+    let connection = unsafe { &*connection };
+    // SAFETY: `path` is valid during this call.
+    let path = unsafe { path.to_text() };
+    let looking = connection.agents.folder(&path);
+    // SAFETY: `out` stays valid for as long as the task exists.
+    let out = unsafe { Out::new(out) };
+    // SAFETY: `error` stays valid for as long as the task exists.
+    let error = unsafe { Out::new(error) };
     task(
         async move { looking.await.map(|folder| json(&folder)) },
         out,
@@ -1977,8 +1984,10 @@ pub unsafe extern "C" fn tern_agents_list(
 ) -> NonNull<TernTask> {
     // SAFETY: the caller passes a live connection.
     let listing = unsafe { &*connection }.agents.list();
-    // SAFETY: both stay valid for as long as the task exists.
-    let (out, error) = unsafe { (Out::new(out), Out::new(error)) };
+    // SAFETY: `out` stays valid for as long as the task exists.
+    let out = unsafe { Out::new(out) };
+    // SAFETY: `error` stays valid for as long as the task exists.
+    let error = unsafe { Out::new(error) };
     task(
         async move { listing.await.map(|agents| json(&agents)) },
         out,
@@ -2039,23 +2048,31 @@ pub unsafe extern "C" fn tern_agents_start(
     out: *mut TernBuffer,
     error: *mut Option<Box<TernError>>,
 ) -> NonNull<TernTask> {
-    // SAFETY: the caller passes a live connection, and the text is valid during this call.
-    let starting = unsafe {
-        let path = start.tmux_path.to_text();
-        let tmux = (!path.is_empty()).then(|| KeepingTmux {
-            path,
-            socket: start.tmux_socket.to_text(),
-        });
-        (*connection).agents.start(&Start {
-            id: start.id.to_text(),
-            name: start.name.to_text(),
-            folder: start.folder.to_text(),
-            command: start.command.to_text(),
-            tmux,
-        })
-    };
-    // SAFETY: both stay valid for as long as the task exists.
-    let (out, error) = unsafe { (Out::new(out), Out::new(error)) };
+    // SAFETY: the caller passes a live connection.
+    let connection = unsafe { &*connection };
+    // SAFETY: the ID is valid during this call.
+    let id = unsafe { start.id.to_text() };
+    // SAFETY: the name is valid during this call.
+    let name = unsafe { start.name.to_text() };
+    // SAFETY: the folder is valid during this call.
+    let folder = unsafe { start.folder.to_text() };
+    // SAFETY: the command is valid during this call.
+    let command = unsafe { start.command.to_text() };
+    // SAFETY: the path is valid during this call.
+    let path = unsafe { start.tmux_path.to_text() };
+    // SAFETY: the socket's name is valid during this call.
+    let socket = unsafe { start.tmux_socket.to_text() };
+    let starting = connection.agents.start(&Start {
+        id,
+        name,
+        folder,
+        command,
+        tmux: (!path.is_empty()).then_some(KeepingTmux { path, socket }),
+    });
+    // SAFETY: `out` stays valid for as long as the task exists.
+    let out = unsafe { Out::new(out) };
+    // SAFETY: `error` stays valid for as long as the task exists.
+    let error = unsafe { Out::new(error) };
     let folder = async move {
         let folder = starting.await?;
         Ok(TernBuffer::new(folder.into_bytes()))
@@ -2094,14 +2111,16 @@ pub unsafe extern "C" fn tern_agents_stop(
     ids: TernSlice,
     error: *mut Option<Box<TernError>>,
 ) -> NonNull<TernTask> {
-    // SAFETY: the caller passes a live connection, and `ids` is valid during this call.
-    let stopping = unsafe {
-        let ids = ids.to_text();
-        let ids: Vec<_> = ids.lines().collect();
-        (*connection).agents.stop(&ids)
-    };
-    // SAFETY: there is no result to write, and `error` stays valid for as long as the task exists.
-    let (out, error) = unsafe { (Out::new(ptr::null_mut()), Out::new(error)) };
+    // SAFETY: the caller passes a live connection.
+    let connection = unsafe { &*connection };
+    // SAFETY: `ids` is valid during this call.
+    let ids = unsafe { ids.to_text() };
+    let ids: Vec<_> = ids.lines().collect();
+    let stopping = connection.agents.stop(&ids);
+    // SAFETY: there is no result to write, and NULL is always fine.
+    let out = unsafe { Out::new(ptr::null_mut()) };
+    // SAFETY: `error` stays valid for as long as the task exists.
+    let error = unsafe { Out::new(error) };
     task(stopping, out, error)
 }
 
@@ -2147,10 +2166,15 @@ pub unsafe extern "C" fn tern_agent_open(
 ) -> NonNull<TernTask> {
     // SAFETY: the caller passes NULL or a live agent.
     let previous = unsafe { previous.as_ref() }.map(|agent| agent.0.clone());
-    // SAFETY: the caller passes a live connection, and `id` is valid during this call.
-    let opening = unsafe { (*connection).agents.open(&id.to_text(), previous) };
-    // SAFETY: both stay valid for as long as the task exists.
-    let (out, error) = unsafe { (Out::new(out), Out::new(error)) };
+    // SAFETY: the caller passes a live connection.
+    let connection = unsafe { &*connection };
+    // SAFETY: `id` is valid during this call.
+    let id = unsafe { id.to_text() };
+    let opening = connection.agents.open(&id, previous);
+    // SAFETY: `out` stays valid for as long as the task exists.
+    let out = unsafe { Out::new(out) };
+    // SAFETY: `error` stays valid for as long as the task exists.
+    let error = unsafe { Out::new(error) };
     object_task(opening, TernAgent, out, error)
 }
 
@@ -2196,9 +2220,11 @@ pub unsafe extern "C" fn tern_agent_read(
 #[must_use]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tern_agent_act(agent: *const TernAgent, action: TernSlice) -> bool {
-    // SAFETY: the caller passes a live agent, and `action` is valid during this call.
-    let (agent, action) = unsafe { (&(*agent).0, action.bytes()) };
-    serde_json::from_slice(action).is_ok_and(|action: Action| agent.act(action))
+    // SAFETY: the caller passes a live agent.
+    let agent = unsafe { &*agent };
+    // SAFETY: `action` is valid during this call.
+    let action = unsafe { action.bytes() };
+    serde_json::from_slice(action).is_ok_and(|action: Action| agent.0.act(action))
 }
 
 /// Lets go of an agent. It goes on, unless it has no tmux. Reading it ends at once.
@@ -2224,13 +2250,12 @@ pub unsafe extern "C" fn tern_agent_close(agent: *const TernAgent) {
 /// it, and nobody may use it again. Its tasks may still be running.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tern_agent_free(agent: Option<NonNull<TernAgent>>) {
-    // SAFETY: the caller owns it.
-    unsafe {
-        if let Some(agent) = agent {
-            tern_agent_close(agent.as_ptr());
-        }
-        free(agent);
+    if let Some(agent) = agent {
+        // SAFETY: the caller owns it, so it's live.
+        unsafe { tern_agent_close(agent.as_ptr()) };
     }
+    // SAFETY: the caller owns it, and nobody uses it again.
+    unsafe { free(agent) };
 }
 
 // Swift passes these between threads as `nonisolated(unsafe)`. Its compiler takes that on trust, so
