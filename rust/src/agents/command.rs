@@ -84,6 +84,9 @@ echo "__TERN_AGENT__ done"
 /// whoever comes and goes. When this is told to stop, it closes the pipe, which is how an agent
 /// learns that it's over. Most then save what they have and exit. One that doesn't is ended.
 ///
+/// It only writes down how the agent ended if that was the agent's own doing. One that was stopped,
+/// by the end of its connection, say, counts as gone, so that Tern starts it again.
+///
 /// The agent gets the PATH of the user's login shell, and the directory of its own program after
 /// that: one from npm needs the `node` that is next to it.
 pub(super) const HOLDER: &str = r##"
@@ -109,8 +112,8 @@ if [ -n "$stop" ]; then
   (sleep 5; kill $a; sleep 3; kill -9 $a) >/dev/null 2>&1 &
   k=$!
   wait $a
-  r=$?
   kill $k 2>/dev/null
+  exit
 fi
 echo $r >"$d/exit"
 "##;
@@ -1008,16 +1011,13 @@ mod tests {
         let directory = home.directory();
         let output = fs::read_to_string(directory.join("out")).unwrap();
         assert_eq!(output, "got one\nbye\n", "it had the time to finish");
-        assert_eq!(fs::read_to_string(directory.join("exit")).unwrap(), "0\n");
-        // What it wrote is still there to read.
-        let output = home.attach(8, 60).end();
-        assert!(
-            output.ends_with("bye\n\n__TERN_AGENT__ exit 0 12\n"),
-            "{output}"
-        );
-        home.run(&stop(&["one"]));
-        let output = home.attach(0, 60).end();
-        assert!(output.ends_with("__TERN_AGENT__ gone\n"), "{output}");
+        // It didn't end by itself, so whoever comes next has to start another one.
+        assert!(!directory.join("exit").exists());
+        for _ in 0..2 {
+            let output = home.attach(0, 60).end();
+            assert!(output.ends_with("__TERN_AGENT__ gone\n"), "{output}");
+            home.run(&stop(&["one"]));
+        }
     }
 
     #[test]
