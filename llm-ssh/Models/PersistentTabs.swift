@@ -1,5 +1,4 @@
 import Foundation
-import SwiftData
 
 /// The tabs of a host that run in tmux, as this device remembers them.
 ///
@@ -17,7 +16,7 @@ nonisolated struct KeptTabs: Codable, Equatable {
     var hasStarted = false
   }
 
-  /// In the order they were opened, wherever they are.
+  /// The open tabs, in the order they were opened, at any address.
   private(set) var open: [Tab] = []
   /// Sessions of closed tabs that may still have to be ended on the server.
   private(set) var closed: [Tab] = []
@@ -59,22 +58,29 @@ nonisolated struct KeptTabs: Codable, Equatable {
 
   /// Notes that Tern looked for the sessions at an address where it wasn't the last time.
   ///
-  /// `found` are all sessions on the server there. Those that it has come along, and those that it
-  /// should have but doesn't are gone. The others stay where they were, since this may be another
-  /// server.
+  /// Those that the server there has come along, and those that it should have but doesn't are
+  /// gone. The others stay where they were, since this may be another server.
+  ///
+  /// - Parameters:
+  ///   - address: Where Tern looked.
+  ///   - found: All sessions on the server there.
   mutating func arrive(at address: String, finding found: Set<String>) {
-    func sorted(_ tabs: [Tab]) -> [Tab] {
+    func relocated(_ tabs: [Tab]) -> [Tab] {
       tabs.compactMap { tab in
         guard found.contains(tab.session) else { return tab.address == address ? nil : tab }
         return Tab(session: tab.session, address: address, hasStarted: true)
       }
     }
-    open = sorted(open)
-    closed = sorted(closed)
+    open = relocated(open)
+    closed = relocated(closed)
     self.address = address
   }
 
   /// Adds a tab whose session is about to be made, unless it's in here already.
+  ///
+  /// - Parameters:
+  ///   - session: The name of the session.
+  ///   - address: Where Tern is about to make it.
   mutating func add(_ session: String, at address: String) {
     guard !open.contains(where: { $0.session == session }) else { return }
     open.append(Tab(session: session, address: address))
@@ -92,7 +98,9 @@ nonisolated struct KeptTabs: Codable, Equatable {
 
   /// Notes that a session has to end, now or at the next connection.
   ///
-  /// `address` is where it is if it isn't in here any more.
+  /// - Parameters:
+  ///   - session: The name of the session.
+  ///   - address: Where it is if it isn't in here any more.
   mutating func close(_ session: String, at address: String) {
     let tab = open.first { $0.session == session } ?? Tab(session: session, address: address)
     remove(session)
@@ -101,7 +109,10 @@ nonisolated struct KeptTabs: Codable, Equatable {
 
   /// Forgets closed tabs once the server at an address has been told to end their sessions.
   ///
-  /// `ended` are those that were there. Others may still run at the address where they were seen.
+  /// - Parameters:
+  ///   - sessions: Those that it was told to end.
+  ///   - ended: Those that were there. Others may still run at the address where they were seen.
+  ///   - address: Where the server is.
   mutating func forget(_ sessions: [String], ended: Set<String>, at address: String) {
     closed.removeAll {
       sessions.contains($0.session) && (ended.contains($0.session) || $0.address == address)
@@ -116,6 +127,9 @@ nonisolated struct KeptTabs: Codable, Equatable {
 }
 
 extension HostRecord {
+  /// The host's tabs that run in tmux, as this device remembers them.
+  ///
+  /// Every access decodes JSON, so read it once if you need it more than once.
   var keptTabs: KeptTabs {
     get { (try? JSONDecoder().decode(KeptTabs.self, from: keptTabsData)) ?? KeptTabs() }
     set {
@@ -125,6 +139,8 @@ extension HostRecord {
   }
 
   /// What the last look for tmux found, or nil if nobody looked yet.
+  ///
+  /// Every access decodes JSON.
   var tmuxDetection: TmuxDetection? {
     get { try? JSONDecoder().decode(TmuxDetection.self, from: tmuxDetectionData) }
     set {
@@ -133,6 +149,9 @@ extension HostRecord {
     }
   }
 
+  /// Whether tabs on the host can run in tmux, going by the last look for it.
+  ///
+  /// Every access decodes `tmuxDetection`.
   var tmux: TmuxAvailability { TmuxAvailability(tmuxDetection, customPath: tmuxPath) }
 }
 
@@ -145,8 +164,15 @@ struct PersistenceNote: Equatable {
 
   /// Explains what tabs on a host do with the settings as they are.
   ///
-  /// `foundPath` is where Tern found a tmux by itself. `keptTabs` is how many tabs run in tmux at
-  /// the host's address, and `elsewhere` how many do at others that it had before.
+  /// - Parameters:
+  ///   - isOn: Whether the setting is on.
+  ///   - tmux: Whether tabs on the host can run in tmux.
+  ///   - customPath: The path to tmux in the settings, or empty if there is none.
+  ///   - foundPath: Where Tern found a tmux by itself, or nil if it hasn't.
+  ///   - host: What to call the host.
+  ///   - keptTabs: How many tabs run in tmux at the host's address.
+  ///   - elsewhere: How many do at other addresses that it had before.
+  /// - Returns: The notes, in the order to show them.
   static func notes(
     isOn: Bool,
     tmux: TmuxAvailability,
@@ -167,7 +193,7 @@ struct PersistenceNote: Equatable {
       )
       return here
         + elsewhere.compactMap { place in
-          KeptTabsText.keepRunning(kept: place.count, of: place.count)
+          KeptTabsText.running(kept: place.count, of: place.count)
             .map { Self(text: "\($0) at \(place.address).") }
         }
     }
@@ -252,30 +278,46 @@ struct PersistenceNote: Equatable {
 
 /// What the app says about tabs that run on without a connection.
 enum KeptTabsText {
-  /// "1 tab", "2 tabs".
+  /// Returns a number of tabs in words, such as "1 tab" or "2 tabs".
   static func count(_ tabs: Int) -> String { tabs == 1 ? "1 tab" : "\(tabs) tabs" }
 
-  /// Who keeps running, as in "Your 2 tabs keep running", or nil if none of them do.
-  static func keepRunning(kept: Int, of total: Int) -> String? {
+  /// Who keeps running, as in "Your 2 tabs keep running".
+  ///
+  /// - Parameters:
+  ///   - kept: How many tabs keep running.
+  ///   - total: How many tabs there are in all, or 0 if none are open yet.
+  /// - Returns: The sentence without its end, or nil if no tab keeps running.
+  static func running(kept: Int, of total: Int) -> String? {
     subject(kept, of: total).map { "\($0) \(kept == 1 ? "keeps" : "keep") running" }
   }
 
   /// What to say when the connection is gone, starting with the reason.
+  ///
+  /// - Parameters:
+  ///   - reason: Why it's gone, with or without a period at the end.
+  ///   - kept: How many tabs keep running.
+  ///   - total: How many tabs there are in all, or 0 if none are open yet.
+  ///   - host: The name of the host.
+  /// - Returns: The reason, and then which tabs keep running, if any do.
   static func lost(_ reason: String, kept: Int, of total: Int, on host: String) -> String {
-    guard let tabs = keepRunning(kept: kept, of: total) else { return reason }
+    guard let tabs = running(kept: kept, of: total) else { return reason }
     // Some reasons are the server's own words.
     let end = reason.last?.isPunctuation == true ? "" : "."
     return "\(reason)\(end) \(tabs) on \(host)."
   }
 
-  /// What closing a tab would end, or might end if `occupant` is nil because nobody knows.
+  /// What closing a tab would end, or might end if nobody knows what runs in it.
   ///
-  /// `isInReach` is false if Tern can't get to the tab's session now.
+  /// - Parameters:
+  ///   - occupant: The program that has the tab's terminal, or nil if nobody knows.
+  ///   - host: The name of the host.
+  ///   - isInReach: Whether Tern can get to the tab's session now.
+  /// - Returns: A sentence about what runs in the tab, and one about when closing the tab ends it.
   static func closing(_ occupant: TerminalOccupant?, on host: String, isInReach: Bool) -> String {
     let running =
       switch occupant {
       case .program(let name):
-        "\(name.isEmpty ? "A program" : name) \(isInReach ? "is still" : "was") running on \(host)."
+        "\(name ?? "A program") \(isInReach ? "is still" : "was") running on \(host)."
       case .shell, nil:
         "Something may still be running in it on \(host)."
       }
@@ -293,7 +335,7 @@ enum KeptTabsText {
   static func deletion(of host: HostRecord) -> String {
     // Closed ones that are still in here couldn't be ended yet.
     let tabs = host.keptTabs.count + host.keptTabs.closed.count
-    let server = keepRunning(kept: tabs, of: tabs).map { "\($0) on the server." }
+    let server = running(kept: tabs, of: tabs).map { "\($0) on the server." }
     return "This only removes it from Tern. \(server ?? "Nothing changes on the server.")"
   }
 

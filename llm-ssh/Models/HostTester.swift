@@ -44,12 +44,13 @@ final class HostTester {
     return false
   }
 
-  /// Runs the test; onDetected gets what it found once it could sign in.
-  func test(
-    _ settings: Settings,
-    context: ModelContext,
-    onDetected: @escaping (Findings) -> Void
-  ) {
+  /// Runs the test, and cancels the one before.
+  ///
+  /// - Parameters:
+  ///   - settings: What to try.
+  ///   - context: Has the keys to sign in with, and the host keys that the user trusts.
+  ///   - onDetected: Gets what the test found once it could sign in.
+  func test(_ settings: Settings, context: ModelContext, onDetected: @escaping (Findings) -> Void) {
     task?.cancel()
     attempt += 1
     // The test before this one takes its question with it.
@@ -130,10 +131,7 @@ final class HostTester {
       let tmux = try? await connection?.findTmux(customPath: settings.tmuxPath)
       connection?.close()
       guard attempt == self.attempt else { return }
-      let findings = Findings(
-        os: (os?.output).flatMap(OSDetector.parse),
-        tmux: tmux
-      )
+      let findings = Findings(os: (os?.output).flatMap(OSDetector.parse), tmux: tmux)
       onDetected(findings)
       state = .succeeded(Self.report(findings, settings: settings))
     } catch {

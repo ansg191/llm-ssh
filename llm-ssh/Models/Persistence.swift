@@ -71,7 +71,7 @@ final class HostRecord {
   /// nil means "use the default identity".
   var identity: IdentityRecord?
   /// Whether new tabs run in tmux, if the server has it.
-  var persistentSessions: Bool = true
+  var usesPersistentSessions: Bool = true
   /// Where tmux is, or empty to use the one that Tern finds.
   var tmuxPath: String = ""
   /// A `TmuxDetection` in JSON, or empty.

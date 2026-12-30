@@ -28,7 +28,7 @@ struct HostEditorView: View {
   @State private var isProd: Bool
   @State private var group: HostGroupRecord?
   @State private var identity: IdentityRecord?
-  @State private var persistentSessions: Bool
+  @State private var usesPersistentSessions: Bool
   @State private var tmuxPath: String
   @State private var tmuxDetection: TmuxDetection?
   /// The address that `tmuxDetection` is about.
@@ -52,7 +52,7 @@ struct HostEditorView: View {
       _isProd = State(initialValue: false)
       _group = State(initialValue: group)
       _identity = State(initialValue: nil)
-      _persistentSessions = State(initialValue: true)
+      _usesPersistentSessions = State(initialValue: true)
       _tmuxPath = State(initialValue: "")
       _tmuxDetection = State(initialValue: nil)
       _detectedAddress = State(initialValue: "")
@@ -67,7 +67,7 @@ struct HostEditorView: View {
       _isProd = State(initialValue: host.isProd)
       _group = State(initialValue: host.group)
       _identity = State(initialValue: host.identity)
-      _persistentSessions = State(initialValue: host.persistentSessions)
+      _usesPersistentSessions = State(initialValue: host.usesPersistentSessions)
       _tmuxPath = State(initialValue: host.tmuxPath)
       _tmuxDetection = State(initialValue: host.tmuxDetection)
       _detectedAddress = State(initialValue: host.address)
@@ -297,10 +297,10 @@ struct HostEditorView: View {
       content: {
         Toggle(
           "Persistent sessions",
-          isOn: tmux.allowsPersistentSessions ? $persistentSessions : .constant(false)
+          isOn: tmux.allowsPersistentSessions ? $usesPersistentSessions : .constant(false)
         )
         .disabled(!tmux.allowsPersistentSessions)
-        if persistentSessions || !tmux.allowsPersistentSessions || !trimmedTmuxPath.isEmpty {
+        if usesPersistentSessions || !tmux.allowsPersistentSessions || !trimmedTmuxPath.isEmpty {
           LabeledContent("tmux path") {
             TextField("tmux path", text: $tmuxPath, prompt: Text(tmuxPathPrompt))
               .font(.mono(14))
@@ -354,7 +354,7 @@ struct HostEditorView: View {
   private var persistenceNotes: [PersistenceNote] {
     let name = trimmedName.isEmpty ? trimmedHostname : trimmedName
     return PersistenceNote.notes(
-      isOn: persistentSessions,
+      isOn: usesPersistentSessions,
       tmux: tmux,
       customPath: trimmedTmuxPath,
       foundPath: currentTmuxDetection?.found?.path,
@@ -412,7 +412,7 @@ struct HostEditorView: View {
     host.isProd = isProd
     host.group = group
     host.identity = identity
-    host.persistentSessions = persistentSessions
+    host.usesPersistentSessions = usesPersistentSessions
     host.tmuxPath = trimmedTmuxPath
     host.tmuxDetection = currentTmuxDetection
     // The user may have gone back to one of them since.

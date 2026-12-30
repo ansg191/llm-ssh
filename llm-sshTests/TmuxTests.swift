@@ -12,8 +12,16 @@ struct TmuxDetectionTests {
 
   @Test(
     arguments: [
-      ("3.2", true), ("3.2a", true), ("3.10", true), ("4.0", true), ("next-3.7", true),
-      ("openbsd-7.6", true), ("master", true), ("3.1c", false), ("2.9a", false), ("1.8", false),
+      ("3.2", true),
+      ("3.2a", true),
+      ("3.10", true),
+      ("4.0", true),
+      ("next-3.7", true),
+      ("openbsd-7.6", true),
+      ("master", true),
+      ("3.1c", false),
+      ("2.9a", false),
+      ("1.8", false),
       ("next-3.1", false),
     ]
   )
@@ -91,6 +99,8 @@ struct TmuxScreenTests {
   }
 
   /// The color of the first character in a row, counted from the start of the scrollback.
+  ///
+  /// - Throws: An `ExpectationFailedError` if there's no such row.
   private func color(ofRow row: Int, in terminal: Terminal) throws -> Attribute.Color {
     try #require(terminal.getScrollInvariantLine(row: row)?[0]).attribute.fg
   }
@@ -239,6 +249,11 @@ struct PersistentTabsTests {
   private static let old = TmuxProgram(path: "/usr/bin/tmux", version: "2.7")
 
   /// Tabs that run at an address, where Tern has looked for them.
+  ///
+  /// - Parameters:
+  ///   - sessions: The names of their sessions.
+  ///   - address: Where they run.
+  /// - Returns: The tabs, in the order of the names.
   private static func tabs(_ sessions: [String], at address: String) -> KeptTabs {
     var tabs = KeptTabs()
     tabs.arrive(at: address, finding: [])
@@ -326,7 +341,7 @@ struct PersistentTabsTests {
     let context = ModelContext(container)
     let host = HostRecord(name: "box", hostname: "box.example.com", user: "ops")
     context.insert(host)
-    #expect(host.persistentSessions)
+    #expect(host.usesPersistentSessions)
     #expect(host.tmux == .notChecked)
     #expect(host.keptTabs.isEmpty)
 
@@ -334,9 +349,7 @@ struct PersistentTabsTests {
     host.keptTabs.add("tern-1", at: host.address)
     host.keptTabs.markStarted("tern-1")
     try context.save()
-    let saved = try #require(
-      try ModelContext(container).fetch(FetchDescriptor<HostRecord>()).first
-    )
+    let saved = try #require(try ModelContext(container).fetch(FetchDescriptor<HostRecord>()).first)
     #expect(saved.tmux == .available(Self.tmux))
     #expect(saved.keptTabs == host.keptTabs)
     #expect(KeptTabsText.deletion(of: saved).hasSuffix("Your tab keeps running on the server."))
@@ -356,22 +369,15 @@ struct PersistentTabsTests {
     ] as [(Int, Int, String?)]
   )
   func saysHowManyKeepRunning(kept: Int, total: Int, text: String?) {
-    #expect(KeptTabsText.keepRunning(kept: kept, of: total) == text)
+    #expect(KeptTabsText.running(kept: kept, of: total) == text)
   }
 
   @Test func saysWhatCameBack() {
-    #expect(
-      KeptTabsText.reconnected(kept: 2, of: 2) == "Reconnected. Your 2 tabs kept running."
-    )
+    #expect(KeptTabsText.reconnected(kept: 2, of: 2) == "Reconnected. Your 2 tabs kept running.")
     #expect(KeptTabsText.reconnected(kept: 0, of: 2) == nil)
   }
 
-  @Test(
-    arguments: [
-      (0, 1, "It broke"),
-      (1, 1, "It broke. Your tab keeps running on web-01."),
-    ]
-  )
+  @Test(arguments: [(0, 1, "It broke"), (1, 1, "It broke. Your tab keeps running on web-01.")])
   func saysWhatALossLeaves(kept: Int, total: Int, text: String) {
     #expect(KeptTabsText.lost("It broke", kept: kept, of: total, on: "web-01") == text)
     let sentence = KeptTabsText.lost("It broke.", kept: kept, of: total, on: "web-01")
@@ -381,12 +387,11 @@ struct PersistentTabsTests {
   @Test(
     arguments: [
       (.program("rsync"), true, "rsync is still running on web-01. Closing the tab ends it."),
-      (.program(""), true, "A program is still running on web-01. Closing the tab ends it."),
+      (.program(nil), true, "A program is still running on web-01. Closing the tab ends it."),
+      (nil, true, "Something may still be running in it on web-01. Closing the tab ends it."),
       (
-        nil, true, "Something may still be running in it on web-01. Closing the tab ends it."
-      ),
-      (
-        .program("rsync"), false,
+        .program("rsync"),
+        false,
         "rsync was running on web-01. If you close the tab, Tern ends it at the next chance."
       ),
     ] as [(TerminalOccupant?, Bool, String)]
@@ -424,9 +429,7 @@ struct PersistentTabsTests {
     #expect(
       notes(.wrongPath, customPath: "/opt/tmux/tmux") == [
         PersistenceNote(text: "There's no tmux at /opt/tmux/tmux.", tone: .bad),
-        PersistenceNote(
-          text: "Until you fix the path, tabs end when the connection does."
-        ),
+        PersistenceNote(text: "Until you fix the path, tabs end when the connection does."),
       ]
     )
     #expect(notes(.missing)[0].text.hasPrefix("web-01 doesn't have tmux, so tabs end"))
@@ -482,19 +485,21 @@ struct PersistentTabsTests {
       proxyJump: "",
       identity: nil
     )
-    func report(_ os: OSDetector.Result?, _ tmux: TmuxDetection?) -> String {
+    func report(os: OSDetector.Result?, tmux: TmuxDetection?) -> String {
       HostTester.report(HostTester.Findings(os: os, tmux: tmux), settings: settings)
     }
     let rocky = OSDetector.Result(family: .rocky, version: "9")
     #expect(
-      report(rocky, TmuxDetection(found: Self.tmux))
+      report(os: rocky, tmux: TmuxDetection(found: Self.tmux))
         == "Connected as ops. Found Rocky 9 and tmux 3.2a."
     )
-    #expect(report(rocky, TmuxDetection()) == "Connected as ops. Found Rocky 9.")
+    #expect(report(os: rocky, tmux: TmuxDetection()) == "Connected as ops. Found Rocky 9.")
     // Too old to use, which the settings below explain.
-    #expect(report(rocky, TmuxDetection(found: Self.old)) == "Connected as ops. Found Rocky 9.")
     #expect(
-      report(nil, TmuxDetection(found: Self.tmux))
+      report(os: rocky, tmux: TmuxDetection(found: Self.old)) == "Connected as ops. Found Rocky 9."
+    )
+    #expect(
+      report(os: nil, tmux: TmuxDetection(found: Self.tmux))
         == "Connected as ops. Couldn't tell which OS it runs. Found tmux 3.2a."
     )
   }

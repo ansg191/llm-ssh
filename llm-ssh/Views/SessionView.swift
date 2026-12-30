@@ -1,3 +1,4 @@
+import Accessibility
 import Foundation
 import SwiftTerm
 import SwiftUI
@@ -279,10 +280,7 @@ struct SessionView: View {
         if session.isLive {
           menuButton(
             "Disconnect",
-            detail: KeptTabsText.keepRunning(
-              kept: session.keptTabCount,
-              of: session.tabs.count
-            ),
+            detail: KeptTabsText.running(kept: session.keptTabCount, of: session.tabs.count),
             systemImage: "bolt.horizontal.circle",
             role: .destructive
           ) {
@@ -302,6 +300,14 @@ struct SessionView: View {
   }
 
   /// A menu item with a smaller second line.
+  ///
+  /// - Parameters:
+  ///   - title: The first line.
+  ///   - detail: The second line, or nil for none.
+  ///   - systemImage: The name of the SF Symbol next to them.
+  ///   - role: What kind of button it is, or nil for a plain one.
+  ///   - action: Runs when the user picks the item.
+  /// - Returns: The item.
   private func menuButton(
     _ title: String,
     detail: String?,

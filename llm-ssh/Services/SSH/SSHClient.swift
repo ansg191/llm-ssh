@@ -357,6 +357,13 @@ nonisolated final class SSHConnection: Sendable {
   // MARK: tmux
 
   /// Looks for tmux on the server without starting it, also at a path that the user gave.
+  ///
+  /// - Parameters:
+  ///   - customPath: That path, or empty if there is none.
+  ///   - limit: How long the search may take.
+  /// - Returns: What it found, which is inconclusive if the search didn't get to its end in time.
+  /// - Throws: `CancellationError` if this task is cancelled first, an `SSHClientError` if the
+  ///   server refuses or the connection ends, or a `NetworkTransport.Failure` if the network fails.
   func findTmux(customPath: String, limit: Duration = .seconds(10)) async throws -> TmuxDetection {
     let limit = UInt32(clamping: Int(limit / .milliseconds(1)))
     let findings = try await unsafe ask(TernTmuxFindings()) { connection, out, error in
@@ -377,6 +384,16 @@ nonisolated final class SSHConnection: Sendable {
   /// The session exists from then on. tmux may crash if two things start or end at the same time,
   /// so this and `endTmux` go one after the other, in the order of the calls. If tmux doesn't
   /// answer, those that were waiting for it fail along with the first.
+  ///
+  /// - Parameters:
+  ///   - session: The name of the session.
+  ///   - server: The tmux server to look for it on.
+  ///   - columns: The width of the terminal in characters.
+  ///   - rows: The height of the terminal in characters.
+  /// - Returns: The shell. Its `isReturning` says whether the session was there.
+  /// - Throws: `CancellationError` if this task is cancelled first, an `SSHClientError` if the
+  ///   server or tmux refuses, tmux doesn't answer in time or the connection ends, or a
+  ///   `NetworkTransport.Failure` if the network fails.
   func openTmux(
     session: String,
     on server: TmuxServer,
@@ -401,6 +418,10 @@ nonisolated final class SSHConnection: Sendable {
   }
 
   /// The names of all sessions on a tmux server.
+  ///
+  /// - Throws: `CancellationError` if this task is cancelled first, an `SSHClientError` if the
+  ///   server or tmux refuses, tmux doesn't answer in time or the connection ends, or a
+  ///   `NetworkTransport.Failure` if the network fails.
   func tmuxSessions(on server: TmuxServer) async throws -> Set<String> {
     let names = try await unsafe ask(TernBuffer()) { connection, out, error in
       unsafe server.withTernServer { unsafe tern_tmux_sessions(connection, $0, out, error) }
@@ -408,9 +429,16 @@ nonisolated final class SSHConnection: Sendable {
     return Set(unsafe names.takeLines())
   }
 
-  /// Ends tmux sessions and what runs in them, and returns the names of those that were there.
+  /// Ends tmux sessions and what runs in them.
   ///
-  /// Closes `client` first, which has to wait for its turn as well.
+  /// - Parameters:
+  ///   - sessions: The names of the sessions. Those that aren't there are fine.
+  ///   - server: The tmux server that has them.
+  ///   - client: A shell in tmux to close first, which has to wait for its turn as well.
+  /// - Returns: The names of those that were there.
+  /// - Throws: `CancellationError` if this task is cancelled first, an `SSHClientError` if the
+  ///   server or tmux refuses, tmux doesn't answer in time or the connection ends, or a
+  ///   `NetworkTransport.Failure` if the network fails.
   func endTmux(
     sessions: [String],
     on server: TmuxServer,
@@ -432,10 +460,15 @@ nonisolated final class SSHConnection: Sendable {
   }
 
   /// Finds out which program has the terminal of a tmux session right now.
-  func tmuxOccupant(
-    of session: String,
-    on server: TmuxServer
-  ) async throws -> TerminalOccupant {
+  ///
+  /// - Parameters:
+  ///   - session: The name of the session.
+  ///   - server: The tmux server that has it.
+  /// - Returns: The shell, or another program by its name.
+  /// - Throws: `CancellationError` if this task is cancelled first, an `SSHClientError` if the
+  ///   server or tmux refuses, tmux doesn't answer in time or the connection ends, or a
+  ///   `NetworkTransport.Failure` if the network fails.
+  func tmuxOccupant(of session: String, on server: TmuxServer) async throws -> TerminalOccupant {
     let occupant = try await unsafe ask(TernTmuxOccupant()) { connection, out, error in
       unsafe server.withTernServer { server in
         unsafe Data(session.utf8).withSlice {
@@ -444,15 +477,24 @@ nonisolated final class SSHConnection: Sendable {
       }
     }
     let program = unsafe occupant.program.takeString()
-    return unsafe occupant.is_shell ? .shell : .program(program)
+    return unsafe occupant.is_shell ? .shell : .program(program.isEmpty ? nil : program)
   }
 
   /// Runs a task on this connection that ends with a value or an error.
+  ///
+  /// - Parameters:
+  ///   - initial: What the result holds until Rust writes it.
+  ///   - start: Makes the task, on the caller's actor.
+  /// - Returns: What Rust wrote.
+  /// - Throws: `CancellationError` if this task is cancelled first, an `SSHClientError` if the
+  ///   server or tmux refuses, tmux doesn't answer in time or the connection ends, or a
+  ///   `NetworkTransport.Failure` if the network fails.
   private func ask<Value>(
     _ initial: Value,
     _ start: (
-      _ connection: OpaquePointer, UnsafeMutablePointer<Value>,
-      UnsafeMutablePointer<OpaquePointer?>
+      _ connection: OpaquePointer,
+      _ out: UnsafeMutablePointer<Value>,
+      _ error: UnsafeMutablePointer<OpaquePointer?>
     ) -> OpaquePointer?
   ) async throws -> Value {
     do {
@@ -467,6 +509,9 @@ nonisolated final class SSHConnection: Sendable {
 
 nonisolated extension TmuxServer {
   /// Lends itself to Rust for one call.
+  ///
+  /// - Parameter body: Makes the call. It must not keep what it gets.
+  /// - Returns: What `body` returns.
   fileprivate func withTernServer<Result>(_ body: (TernTmuxServer) -> Result) -> Result {
     unsafe Data(path.utf8).withSlice { path in
       unsafe Data(socket.utf8).withSlice { socket in
@@ -502,11 +547,13 @@ nonisolated final class SSHChannel: Sendable {
     case output([UInt8])
     /// Replaces everything on screen and in the scrollback.
     ///
-    /// `unfinished` is the start of an escape sequence that the program hasn't finished yet, and
-    /// has to be the last that goes to the terminal. `isRedraw` means that the terminal has shown
-    /// all of the output so far, and only needs it laid out again. Only from tmux.
+    /// The first value is what the terminal has to print for it. `unfinished` is the start of an
+    /// escape sequence that the program hasn't finished yet, and has to be the last that goes to
+    /// the terminal. `isRedraw` means that the terminal has shown all of the output so far, and
+    /// only needs it laid out again. Only from tmux.
     case screen([UInt8], unfinished: [UInt8], isRedraw: Bool)
-    /// The row that the cursor is on by now, for a terminal that has become taller.
+    /// The row that the cursor is on by now, counted from 0 at the top of the screen, for a
+    /// terminal that has become taller.
     ///
     /// Only from tmux.
     case cursorRow(Int)

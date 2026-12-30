@@ -27,7 +27,11 @@ nonisolated enum RustRuntime {
 
   /// Runs a task that ends with an object or an error.
   ///
-  /// Throws `CancellationError`, and drops the future, if this Swift task is cancelled first.
+  /// The future is dropped if this Swift task is cancelled first.
+  ///
+  /// - Parameter start: Makes the task, on the caller's actor.
+  /// - Returns: The object, for the caller to free.
+  /// - Throws: `CancellationError` if this Swift task is cancelled first, or a `RustError`.
   static func object(
     _ start: (
       _ out: UnsafeMutablePointer<OpaquePointer?>, _ error: UnsafeMutablePointer<OpaquePointer?>
@@ -39,14 +43,19 @@ nonisolated enum RustRuntime {
 
   /// Runs a task that ends with a value or an error.
   ///
-  /// `start` runs on the caller's actor before this waits for anything, so calls from there reach
-  /// Rust in their order. Only the polling happens elsewhere.
+  /// The future is dropped if this Swift task is cancelled first.
   ///
-  /// Throws `CancellationError`, and drops the future, if this Swift task is cancelled first.
+  /// - Parameters:
+  ///   - initial: What the result holds until Rust writes it.
+  ///   - start: Makes the task. It runs on the caller's actor before this waits for anything, so
+  ///     calls from there reach Rust in their order. Only the polling happens elsewhere.
+  /// - Returns: What Rust wrote.
+  /// - Throws: `CancellationError` if this Swift task is cancelled first, or a `RustError`.
   static func value<Value>(
     _ initial: Value,
     _ start: (
-      _ out: UnsafeMutablePointer<Value>, _ error: UnsafeMutablePointer<OpaquePointer?>
+      _ out: UnsafeMutablePointer<Value>,
+      _ error: UnsafeMutablePointer<OpaquePointer?>
     ) -> OpaquePointer?
   ) async throws -> Value {
     // Rust writes here during a poll, so these have to outlive the task.

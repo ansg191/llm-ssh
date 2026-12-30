@@ -466,7 +466,14 @@ struct HostTesterTests {
     return stored.account
   }
 
-  /// Runs one test with a new tester, trusting any host key prompt, and returns how it ended.
+  /// Runs one test with a new tester, trusting any host key prompt.
+  ///
+  /// - Parameters:
+  ///   - settings: What to test.
+  ///   - context: Has the keys to sign in with, and the host keys that are trusted.
+  ///   - prompts: Goes up by one with each host key prompt.
+  /// - Returns: How it ended, and what it found if it could sign in.
+  /// - Throws: `CancellationError` if this task is cancelled.
   private func run(
     _ settings: HostTester.Settings,
     in context: ModelContext,

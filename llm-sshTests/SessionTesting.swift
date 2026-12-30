@@ -1,6 +1,5 @@
 import Foundation
 import SwiftData
-import SwiftTerm
 import Testing
 
 @testable import llm_ssh
@@ -17,6 +16,13 @@ struct TookTooLong: Error { var waitingFor: Comment }
 
 extension SessionTesting {
   /// Makes a database with a key and a host that signs in with it, and a session for the host.
+  ///
+  /// - Parameters:
+  ///   - isPersistent: Whether the host's tabs run in tmux.
+  ///   - tmuxSocket: The name of the tmux server that they run on.
+  /// - Returns: The database, the session, and the Keychain account of the key.
+  /// - Throws: `TestServer.Missing` if there's no key for the test server, or an error from reading
+  ///   the key, the Keychain or SwiftData.
   static func makeSession(
     isPersistent: Bool,
     tmuxSocket: String = "tern-test"
@@ -44,7 +50,7 @@ extension SessionTesting {
       user: TestServer.user,
       port: TestServer.port ?? 22
     )
-    host.persistentSessions = isPersistent
+    host.usesPersistentSessions = isPersistent
     context.insert(host)
     try context.save()
     let session = ShellSession(host: host, context: context, tmuxSocket: tmuxSocket)
@@ -52,10 +58,12 @@ extension SessionTesting {
   }
 
   /// Runs the test, then hangs up and forgets the key.
-  func run(
-    _ session: ShellSession? = nil,
-    _ test: () async throws -> Void
-  ) async throws {
+  ///
+  /// - Parameters:
+  ///   - session: The session to hang up, or nil for the suite's own.
+  ///   - test: The test to run.
+  /// - Throws: What `test` throws.
+  func run(_ session: ShellSession? = nil, _ test: () async throws -> Void) async throws {
     let session = session ?? self.session
     defer {
       session.disconnect()
@@ -77,6 +85,9 @@ extension SessionTesting {
   }
 
   /// Connects, saying yes to the host key if asked.
+  ///
+  /// - Parameter session: The session to connect, or nil for the suite's own.
+  /// - Throws: `TookTooLong`, or an `ExpectationFailedError` if it doesn't get a connection.
   func connect(_ session: ShellSession? = nil) async throws {
     let session = session ?? self.session
     var isDone = false
@@ -92,6 +103,10 @@ extension SessionTesting {
   }
 
   /// What the terminal view does with the keyboard's input.
+  ///
+  /// - Parameters:
+  ///   - text: The input, with `\r` for Return.
+  ///   - tab: The tab that has the keyboard.
   func type(_ text: String, in tab: ShellTab) {
     tab.send(source: tab.terminalView, data: Array(text.utf8)[...])
   }

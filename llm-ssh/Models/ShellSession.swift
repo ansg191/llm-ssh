@@ -76,7 +76,11 @@ final class ShellTab: Identifiable {
 
   /// Starts showing a shell.
   ///
-  /// `onExit` runs after its last output, unless the connection went away.
+  /// - Parameters:
+  ///   - shell: The shell to show.
+  ///   - arrival: How it comes into the tab.
+  ///   - onExit: Runs after the shell's last output, unless the connection went away. It gets the
+  ///     exit status, if there is one.
   fileprivate func attach(
     _ shell: SSHChannel,
     as arrival: Arrival,
@@ -139,7 +143,11 @@ final class ShellTab: Identifiable {
 
   /// Shows a whole screen from tmux in place of what's there.
   ///
-  /// Keeps what tmux can't tell if it's only a redraw, since the terminal knows it then.
+  /// - Parameters:
+  ///   - screen: What the terminal has to print for it.
+  ///   - unfinished: The start of an escape sequence that the program hasn't finished yet.
+  ///   - isRedraw: Whether it's only a redraw. That keeps what tmux can't tell, since the terminal
+  ///     knows it then.
   func show(_ screen: [UInt8], unfinished: [UInt8], isRedraw: Bool) {
     var screen = screen
     // Where somebody reads who has scrolled up.
@@ -232,8 +240,9 @@ extension ShellTab: TerminalViewDelegate {
 
 /// Colors and font matching the app theme.
 enum TerminalStyle {
-  /// The colors below as 0xRRGGBB, for tmux to tell programs that ask.
+  /// The text color as 0xRRGGBB, for tmux to tell programs that ask.
   nonisolated static let foreground: UInt32 = 0xE6E8EB
+  /// The background color as 0xRRGGBB, for the same purpose.
   nonisolated static let background: UInt32 = 0x0B0D10
 
   static func apply(to view: SwiftTerm.TerminalView) {
@@ -354,7 +363,7 @@ final class ShellSession {
   @ObservationIgnored var tmuxSocket: String
   /// The look for tmux on this connection, for the path that was set at the time.
   @ObservationIgnored private var tmuxSearch: TmuxSearch?
-  /// What it found.
+  /// What the look for tmux on this connection found.
   private var tmuxDetection: TmuxDetection?
   /// Why the tabs that the user had aren't there, if the search found out.
   @ObservationIgnored private var reasonForNewTab: String?
@@ -369,16 +378,12 @@ final class ShellSession {
   @ObservationIgnored private var endReason: String?
   /// The connection of a session that is over, while it still ends what ran in closed tabs.
   @ObservationIgnored private weak var endingConnection: SSHConnection?
-  /// What still happens there.
+  /// The work that still ends closed tabs on the last connection.
   ///
   /// The next connection waits for it: tmux may crash if things start or end at the same time.
   @ObservationIgnored private var ending: Task<Void, Never>?
 
-  init(
-    host: HostRecord,
-    context: ModelContext,
-    tmuxSocket: String = TmuxServer.defaultSocket
-  ) {
+  init(host: HostRecord, context: ModelContext, tmuxSocket: String = TmuxServer.defaultSocket) {
     hostID = host.persistentModelID
     hostName = host.name
     self.context = context
@@ -469,7 +474,7 @@ final class ShellSession {
       hostKeyFingerprint = connection.info.hostKey.fingerprint
 
       phase = .connecting("Starting shell…")
-      if wantsTerminal || !tabs.isEmpty { sortTabs() }
+      if wantsTerminal || !tabs.isEmpty { matchTabsToKeptSessions() }
       let returned = try await openShells(in: tabs, over: connection)
       // Disconnected just as the last shell opened.
       guard attempt == generation else { return }
@@ -702,7 +707,7 @@ final class ShellSession {
   func openTabs() {
     wantsTerminal = true
     guard tabs.isEmpty, phase == .connected, let connection else { return }
-    sortTabs()
+    matchTabsToKeptSessions()
     whileOpening { [self] in
       do {
         showNotice(returned: try await openShells(in: tabs, over: connection))
@@ -770,17 +775,17 @@ final class ShellSession {
   /// Adds the tabs that were kept on the server and aren't here yet, or a new one if there are no
   /// tabs at all.
   ///
-  /// If the host's address is new, only `tmuxServer` finds out which tabs are there. Those that
+  /// If the host's address is new, only `findTmuxServer` finds out which tabs are there. Those that
   /// aren't leave, and come back together with their address. What was opened in their place goes
   /// then, once its shell has ended.
-  private func sortTabs() {
+  private func matchTabsToKeptSessions() {
     let kept = host?.keptTabs ?? KeptTabs()
     let sessions = kept.sessions(at: address)
     if kept.address == address {
       let selected = selectedTab
       tabs.removeAll { tab in
         if let session = tab.tmuxSession { return !sessions.contains(session) }
-        return !sessions.isEmpty && tab.address.map { $0 != address } ?? false
+        return !sessions.isEmpty && (tab.address.map { $0 != address } ?? false)
       }
       if tabs.isEmpty, sessions.isEmpty, let selected {
         selected.tmuxSession = nil
@@ -822,6 +827,8 @@ final class ShellSession {
   }
 
   /// Opens tabs in the background, and doesn't let the session end for want of a shell meanwhile.
+  ///
+  /// - Parameter open: Opens them, and returns once each has a shell or couldn't get one.
   private func whileOpening(_ open: @escaping () async -> Void) {
     openingCount += 1
     Task {
@@ -837,25 +844,31 @@ final class ShellSession {
     tab.note("couldn't open a shell: \(error.localizedDescription)")
   }
 
-  /// Opens a shell in every tab, all at the same time, and returns how many had kept theirs.
+  /// Opens a shell in every tab, all at the same time.
   ///
-  /// Servers limit how many there can be on a connection, usually to 10. So it only fails if none
-  /// of them opens, and otherwise says what happened in the tabs that stay without. The selected
-  /// tab goes first.
+  /// Servers limit how many there can be on a connection, usually to 10. So if only some of them
+  /// open, it says what happened in the tabs that stay without. The selected tab goes first.
+  ///
+  /// - Parameters:
+  ///   - tabs: The tabs that need a shell. Those that turn out to be on the server join them.
+  ///   - connection: The connection to open the shells on.
+  /// - Returns: How many tabs had kept their shell.
+  /// - Throws: The first error, if no tab got a shell, the connection ended or this task was
+  ///   cancelled.
   private func openShells(in tabs: [ShellTab], over connection: SSHConnection) async throws -> Int {
     guard !tabs.isEmpty else { return 0 }
-    var returned = 0
-    var failures: [(tab: ShellTab, error: Error)] = []
     await ending?.value
     // If they all waited for this, they'd go on in any order.
-    _ = await tmuxServer(over: connection)
+    _ = await findTmuxServer(over: connection)
     guard self.connection === connection else { return 0 }
     // Others may have come meanwhile, which are opened already.
     let others = self.tabs.filter { tab in !tabs.contains { $0 === tab } }
-    sortTabs()
+    matchTabsToKeptSessions()
     let tabs = self.tabs.filter { tab in !others.contains { $0 === tab } }
     let selected = selectedTab
     let ordered = tabs.filter { $0 === selected } + tabs.filter { $0 !== selected }
+    var returned = 0
+    var failures: [(tab: ShellTab, error: Error)] = []
     await withTaskGroup(of: (ShellTab, Result<Bool, Error>).self) { group in
       for tab in ordered {
         group.addTask { @MainActor in
@@ -882,10 +895,16 @@ final class ShellSession {
     return returned
   }
 
-  /// Opens a shell in a tab, in tmux if possible, and returns whether it's the one that the tab had
-  /// before.
+  /// Opens a shell in a tab, in tmux if possible.
+  ///
+  /// - Parameters:
+  ///   - tab: The tab that needs a shell.
+  ///   - connection: The connection to open it on.
+  /// - Returns: Whether it's the shell that the tab had before.
+  /// - Throws: `CancellationError` if this task is cancelled first, an `SSHClientError` if the
+  ///   server refuses or the connection ends, or a `NetworkTransport.Failure` if the network fails.
   private func openShell(in tab: ShellTab, over connection: SSHConnection) async throws -> Bool {
-    let server = await tmuxServer(over: connection)
+    let server = await findTmuxServer(over: connection)
     guard isOpen(tab, on: connection) else { return false }
     var note: String?
     if let server {
@@ -931,6 +950,8 @@ final class ShellSession {
   // MARK: Tabs in tmux
 
   /// The saved host, or nil once it was deleted.
+  ///
+  /// May fetch from the store.
   private var host: HostRecord? {
     if let host: HostRecord = context.registeredModel(for: hostID) {
       return host.isDeleted ? nil : host
@@ -950,7 +971,7 @@ final class ShellSession {
 
   /// The tmux that new tabs run in, or nil if they end with the connection.
   var tmuxForNewTabs: TmuxProgram? {
-    host?.persistentSessions == true && !isTmuxFailing ? tmux : nil
+    host?.usesPersistentSessions == true && !isTmuxFailing ? tmux : nil
   }
 
   /// The tmux on this connection's server, or else the one that was there the last time.
@@ -975,11 +996,14 @@ final class ShellSession {
     var task: Task<TmuxServer?, Never>
   }
 
-  /// Tern's tmux server on this connection, or nil if there's no use for it or no tmux.
+  /// Finds Tern's tmux server on a connection.
   ///
   /// It only looks once, and then also finds out which tabs are there.
-  private func tmuxServer(over connection: SSHConnection) async -> TmuxServer? {
-    guard let host, host.persistentSessions || !host.keptTabs.isEmpty else { return nil }
+  ///
+  /// - Parameter connection: The connection to look on.
+  /// - Returns: The server, or nil if there's no use for it, no tmux or no answer.
+  private func findTmuxServer(over connection: SSHConnection) async -> TmuxServer? {
+    guard let host, host.usesPersistentSessions || !host.keptTabs.isEmpty else { return nil }
     let (id, path) = (ObjectIdentifier(connection), host.tmuxPath)
     if let tmuxSearch, tmuxSearch.connection == id, tmuxSearch.path == path {
       return await tmuxSearch.task.value
@@ -1000,6 +1024,10 @@ final class ShellSession {
   /// Looks for tmux on the server.
   ///
   /// If that fails, what was found before still counts.
+  ///
+  /// - Parameters:
+  ///   - customPath: The path from the host's settings, or empty if there is none.
+  ///   - connection: The connection to look on.
   private func lookForTmux(customPath: String, over connection: SSHConnection) async {
     // The shells wait for this, so a server that never answers doesn't get as long again.
     let limit = host?.tmuxDetection?.isInconclusive == true ? 2 : 10
@@ -1015,7 +1043,12 @@ final class ShellSession {
   }
 
   /// Finds out which of the host's tabs are on this server, if its address is another than the last
-  /// time, and returns whether that's known.
+  /// time.
+  ///
+  /// - Parameters:
+  ///   - server: Tern's tmux server there.
+  ///   - connection: The connection to ask on.
+  /// - Returns: Whether that's known now.
   private func lookForTabs(on server: TmuxServer, over connection: SSHConnection) async -> Bool {
     guard let kept = host?.keptTabs, kept.address != address else { return true }
     var found: Set<String> = []
@@ -1052,7 +1085,7 @@ final class ShellSession {
     // The user may expect another shell than a new one.
     let reason = hadSession ? Self.endedSession : tab.reason
     let note = reason.map { "\($0), so this is a new shell" }
-    if !host.persistentSessions {
+    if !host.usesPersistentSessions {
       // Tabs that already run in tmux stay there, and no new ones come in.
       guard let session = tab.tmuxSession else { return .unavailable(note) }
       let isThere = try? await connection.tmuxSessions(on: server).contains(session)
@@ -1080,7 +1113,7 @@ final class ShellSession {
         columns: tab.columns,
         rows: tab.rows
       )
-    } catch  where connection.isActive && !Task.isCancelled {
+    } catch let error where connection.isActive && !Task.isCancelled {
       // A shell without tmux is better than none. The session may still be there or come up late,
       // so a new one is ended, and an old one gets another chance the next time.
       if !hadSession, isOpen(tab, on: connection) {
@@ -1107,7 +1140,7 @@ final class ShellSession {
     isTmuxFailing = false
     let isReturning = shell.isReturning
     tab.attach(shell, as: isReturning ? .returning : .new(note: note)) {
-      [weak self, weak tab, weak shell] _ in
+      [weak self, weak tab, weak shell] (_) in
       guard let self, let tab, let shell else { return }
       Task { await self.tmuxLetGo(of: tab, shell: shell, over: connection) }
     }
@@ -1118,6 +1151,11 @@ final class ShellSession {
 
   /// Finds out why tmux let go of a tab: usually its shell has exited, but something on the server
   /// may just have detached it.
+  ///
+  /// - Parameters:
+  ///   - tab: The tab that tmux let go of.
+  ///   - shell: The shell that the tab showed. If it has another by now, nothing happens.
+  ///   - connection: The connection that the shell was on.
   private func tmuxLetGo(
     of tab: ShellTab,
     shell: SSHChannel,
@@ -1150,9 +1188,12 @@ final class ShellSession {
   /// Ends the sessions of closed tabs, if there are any, and then closes the connection if nobody
   /// needs it any more.
   ///
-  /// Those that it doesn't get to are ended at the next connection. `shell` is what ran in a tab
-  /// that was closed just now. A tmux client goes in turn, like everything else that starts or
-  /// ends.
+  /// Those that it doesn't get to are ended at the next connection. A tmux client goes in turn,
+  /// like everything else that starts or ends.
+  ///
+  /// - Parameters:
+  ///   - shell: What ran in a tab that was closed just now, or nil if there's nothing to close.
+  ///   - isLast: Whether nobody needs the connection any more.
   private func endClosedTabs(leaving shell: SSHChannel? = nil, thenClose isLast: Bool = false) {
     let client = shell?.tmux == nil ? nil : shell
     if client == nil { shell?.close() }
@@ -1169,7 +1210,7 @@ final class ShellSession {
     let task = Task { [ending] in
       await ending?.value
       var server = client?.tmux
-      if server == nil { server = await tmuxServer(over: connection) }
+      if server == nil { server = await findTmuxServer(over: connection) }
       var ended: Set<String>?
       if let server {
         ended = try? await connection.endTmux(sessions: closed, on: server, leaving: client)
@@ -1194,9 +1235,15 @@ final class ShellSession {
   }
 
   /// Ends the session if no tab has a shell, or later, if none of those that are opening gets one.
+  ///
+  /// - Parameter reason: Why it ends, for the user.
   private func endIfNothingRuns(reason: String) {
     guard phase == .connected, !tabs.contains(where: \.isRunning) else { return }
-    if openingCount > 0 { endReason = reason } else { endSession(reason: reason) }
+    if openingCount > 0 {
+      endReason = reason
+    } else {
+      endSession(reason: reason)
+    }
   }
 
   private func endSession(reason: String, leaving shell: SSHChannel? = nil) {

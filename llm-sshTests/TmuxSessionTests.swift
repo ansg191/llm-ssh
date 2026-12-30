@@ -23,6 +23,9 @@ struct TmuxSessionTests: SessionTesting {
   }
 
   /// Runs the test, and ends the sessions that it leaves behind.
+  ///
+  /// - Parameter test: The test to run.
+  /// - Throws: What `test` throws, or else why the sessions couldn't be ended.
   private func runWithTmux(_ test: () async throws -> Void) async throws {
     do {
       try await run { try await test() }
@@ -38,6 +41,11 @@ struct TmuxSessionTests: SessionTesting {
   }
 
   /// Makes the host use a tmux that runs something else before one of its commands.
+  ///
+  /// - Parameters:
+  ///   - script: What to run first, for sh.
+  ///   - command: The tmux command to run it before, such as `list-sessions`.
+  /// - Throws: An error if the test server can't be reached or has no tmux.
   private func useTmux(thatFirstRuns script: String, for command: String) async throws {
     let connection = try await TestServer.connect()
     defer { connection.close() }
@@ -54,6 +62,9 @@ struct TmuxSessionTests: SessionTesting {
   }
 
   /// Waits until the tab shows what tmux has for it, row by row.
+  ///
+  /// - Parameter tab: The tab to look at, which has to be in tmux.
+  /// - Throws: An error if the tab isn't in tmux, or tmux can't be asked.
   private func waitForTheSameScreen(in tab: ShellTab) async throws {
     let name = try #require(tab.tmuxSession)
     // Cells that nothing was written to come as NUL.
@@ -74,12 +85,20 @@ struct TmuxSessionTests: SessionTesting {
   }
 
   /// Turns the phone, or something like it.
+  ///
+  /// - Parameters:
+  ///   - tab: The tab whose terminal gets another size.
+  ///   - columns: The new width in characters.
+  ///   - rows: The new height in characters.
   private func resize(_ tab: ShellTab, columns: Int, rows: Int) {
     tab.terminalView.getTerminal().resize(cols: columns, rows: rows)
     tab.sizeChanged(source: tab.terminalView, newCols: columns, newRows: rows)
   }
 
   /// Ends the connection from the server's side.
+  ///
+  /// - Parameter session: The session that loses its connection.
+  /// - Throws: `TookTooLong` if the session doesn't notice.
   private func lose(_ session: ShellSession) async throws {
     Task {
       // The parent of a command without a time limit is this connection's sshd.
@@ -90,6 +109,9 @@ struct TmuxSessionTests: SessionTesting {
   }
 
   /// Waits until what tmux kept has replaced the old output with Tern's note at the end.
+  ///
+  /// - Parameter tab: The tab that is connected again.
+  /// - Throws: `TookTooLong` if the note stays.
   private func waitForItsScreen(_ tab: ShellTab) async throws {
     try await wait(for: "the screen from tmux") {
       !tab.recentText(lines: 600).contains("[disconnected]")
@@ -332,7 +354,10 @@ struct TmuxSessionTests: SessionTesting {
       try await waitForScreen(tab, toShow: "new-2")
       let text = lines(of: tab)
       let marks = [
-        "old-2", "[disconnected]", "[this session ended on the server", "new-2",
+        "old-2",
+        "[disconnected]",
+        "[this session ended on the server",
+        "new-2",
       ].map { mark in text.firstIndex { $0.hasPrefix(mark) } }
       #expect(marks.compactMap(\.self).count == 4, "\(text)")
       #expect(marks.compactMap(\.self) == marks.compactMap(\.self).sorted())
@@ -388,7 +413,7 @@ struct TmuxSessionTests: SessionTesting {
       try await connect()
       let old = try #require(session.selectedTab)
       type("here=old\r", in: old)
-      try host.persistentSessions = false
+      try host.usesPersistentSessions = false
       session.newTab()
       let new = try #require(session.selectedTab)
       try await wait(for: "the new shell") { new.isRunning }
@@ -420,7 +445,7 @@ struct TmuxSessionTests: SessionTesting {
       try await connect()
       try await lose(session)
       try await useTmux(thatFirstRuns: "sleep 5; exit 0", for: "list-sessions")
-      try host.persistentSessions = false
+      try host.usesPersistentSessions = false
       let attempt = Task { await session.connect() }
       try await wait(for: "the look for the session") {
         session.phase == .connecting("Starting shell…")
@@ -1150,7 +1175,13 @@ struct TmuxSessionTests: SessionTesting {
 nonisolated struct TmuxTestServer {
   let socket = "tern-test-\(TestServer.port ?? 0)-\(UUID().uuidString.prefix(8))"
 
+  /// Looks for the server's tmux.
+  ///
   /// A test can keep the server so busy that the usual time isn't enough.
+  ///
+  /// - Parameter connection: The connection to look on.
+  /// - Returns: The tmux, or nil if there is none.
+  /// - Throws: What `SSHConnection.findTmux` throws.
   func program(over connection: SSHConnection) async throws -> TmuxProgram? {
     try await connection.findTmux(customPath: "", limit: .seconds(60)).found
   }
@@ -1168,6 +1199,8 @@ nonisolated struct TmuxTestServer {
   /// It stays until its last client has left, and turns new ones away meanwhile. A client never
   /// leaves if its connection closed before its last line was read, so it's ended after a while.
   /// What a test wrote next to the socket's name in /tmp goes as well.
+  ///
+  /// - Throws: An error if the test server can't be reached or has no tmux.
   func end() async throws {
     try await run("kill-server; sh -c 'rm -f /tmp/\(socket)-*'")
     for round in 0..<40 {
@@ -1186,6 +1219,8 @@ nonisolated struct TmuxTestServer {
   /// The names of the sessions.
   ///
   /// One without a name counts as well.
+  ///
+  /// - Throws: An error if the test server can't be reached or has no tmux.
   func sessions() async throws -> Set<String> {
     let lines = try await list("sessions", format: "#{session_name}:#{session_id}") {
       $0.contains(":$")
@@ -1194,11 +1229,20 @@ nonisolated struct TmuxTestServer {
   }
 
   /// The process IDs of the clients.
+  ///
+  /// - Throws: An error if the test server can't be reached or has no tmux.
   func clients() async throws -> [Int] {
     try await list("clients", format: "#{client_pid}") { Int($0) != nil }.compactMap { Int($0) }
   }
 
   /// Lists something, again if a busy tmux leaves out a part of a line, or all of it.
+  ///
+  /// - Parameters:
+  ///   - things: What to list, as in the tmux command `list-<things>`.
+  ///   - format: What tmux writes for each of them, in its own notation.
+  ///   - isComplete: Whether a line has all of its parts.
+  /// - Returns: The lines from the last of up to 10 tries, even if it isn't complete either.
+  /// - Throws: An error if the test server can't be reached or has no tmux.
   private func list(
     _ things: String,
     format: String,

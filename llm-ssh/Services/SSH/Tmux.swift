@@ -16,7 +16,8 @@ nonisolated struct TmuxProgram: Codable, Equatable, Sendable {
   /// Some have no number, such as "master". Those pass, since they're usually recent.
   var isSupported: Bool {
     guard let match = version.firstMatch(of: /^(?:next-)?(\d+)\.(\d+)/),
-      let major = Int(match.1), let minor = Int(match.2)
+      let major = Int(match.1),
+      let minor = Int(match.2)
     else { return true }
     return (major, minor) >= (3, 2)
   }
@@ -48,6 +49,10 @@ nonisolated enum TmuxAvailability: Equatable, Sendable {
   case wrongPath
 
   /// Judges the last look for tmux by the path that is set now.
+  ///
+  /// - Parameters:
+  ///   - detection: What the look found, or nil if nobody looked yet.
+  ///   - customPath: The path that is set, or empty if there is none.
   init(_ detection: TmuxDetection?, customPath: String) {
     guard let detection, customPath.isEmpty || customPath == detection.customPath else {
       self = .notChecked
@@ -102,8 +107,8 @@ nonisolated struct TmuxServer: Equatable, Sendable {
 nonisolated enum TerminalOccupant: Equatable, Sendable {
   /// The shell waits at its prompt.
   case shell
-  /// Something else, by its name, which is empty if nobody knows it.
-  case program(String)
+  /// Something else, by its name, or nil if nobody knows it.
+  case program(String?)
 }
 
 nonisolated extension SSHClientError {
