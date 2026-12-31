@@ -7,7 +7,9 @@
 use std::str;
 
 /// More than tmux ever sends in one line or one reply.
-const LIMIT: usize = 1 << 24;
+///
+/// The longest is the scrollback: 5000 rows on a wide iPad, with a color for every character.
+const LIMIT: usize = 1 << 25;
 
 /// What a line of a reply counts for on top of its length. Whoever takes the reply apart needs
 /// memory for each line, however short it is.
@@ -404,7 +406,7 @@ lost server
     fn counts_the_lines_of_a_reply() {
         let mut parser = Parser::default();
         parser.feed(b"%begin 1 1 1\n");
-        for (count, is_too_much) in [(200_000, false), (100_000, true)] {
+        for (count, is_too_much) in [(400_000, false), (200_000, true)] {
             parser.feed("\n".repeat(count).as_bytes());
             assert_eq!(parser.next_message(), None);
             assert_eq!(parser.is_overflowing(), is_too_much);

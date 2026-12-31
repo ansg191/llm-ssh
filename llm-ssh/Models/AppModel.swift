@@ -87,7 +87,9 @@ final class AppModel {
 
   func shellSession(for host: HostRecord) -> ShellSession {
     if let existing = sessions[host.persistentModelID] { return existing }
-    let session = ShellSession(host: host, context: context)
+    let session = ShellSession(host: host, context: context) { [settings] in
+      settings.scrollbackLimit
+    }
     session.onPhaseChange = { [weak self, weak session] in
       guard let self, let session else { return }
       updateBackgroundHold()

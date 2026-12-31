@@ -62,6 +62,15 @@ struct KeysView: View {
             MenuRow(title: "Fallback when offline", selection: $settings.offlineFallback)
           }
 
+          SectionLabel("Terminal").padding(.top, 10)
+          GroupedCard {
+            MenuRow(
+              title: "Scrollback",
+              subtitle: "For new tabs, and others when they reconnect",
+              selection: $settings.scrollbackLimit
+            ) { $0.displayName }
+          }
+
           SectionLabel("Safety rules").padding(.top, 10)
           GroupedCard {
             ToggleRow(title: "Auto-run read-only commands", isOn: $settings.autoRunReadOnly)
@@ -188,15 +197,21 @@ struct IdentityRow: View {
   }
 }
 
-struct MenuRow<Option: CaseIterable & Identifiable & Hashable & RawRepresentable>: View
-where Option.AllCases: RandomAccessCollection, Option.RawValue == String {
+struct MenuRow<Option: CaseIterable & Identifiable & Hashable>: View
+where Option.AllCases: RandomAccessCollection {
   let title: String
+  var subtitle: String?
   @Binding var selection: Option
-  var label: (Option) -> String = { $0.rawValue }
+  let label: (Option) -> String
 
   var body: some View {
     HStack {
-      Text(title).font(.system(size: 15)).foregroundStyle(Theme.text)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(title).font(.system(size: 15)).foregroundStyle(Theme.text)
+        if let subtitle {
+          Text(subtitle).font(.system(size: 12)).foregroundStyle(Theme.textMuted)
+        }
+      }
       Spacer()
       Menu(
         content: {

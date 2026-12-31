@@ -547,7 +547,8 @@ nonisolated extension TmuxServer {
             socket: socket,
             foreground: TerminalStyle.foreground,
             background: TerminalStyle.background,
-            check_interval_s: UInt32(clamping: checkInterval)
+            check_interval_s: UInt32(clamping: checkInterval),
+            history_lines: UInt32(clamping: historyLines)
           )
         )
       }

@@ -75,6 +75,7 @@ impl Tmux {
         let command = server.start_command(session, size);
         // One look of the server's may come late, and the sign before it early.
         let seconds_between_signs = server.check_interval.as_secs() * 2 / 3;
+        let history_lines = server.history_lines;
         let session = session.to_owned();
         let connection = self.connection.clone();
         let is_finishing = self.is_finishing.clone();
@@ -88,7 +89,8 @@ impl Tmux {
             let limit = turn.limit(START_TIME);
             let (done, shell) = oneshot::channel();
             task::spawn(async move {
-                let new_conversation = || Conversation::new(&session, size, seconds_between_signs);
+                let new_conversation =
+                    || Conversation::new(&session, size, history_lines, seconds_between_signs);
                 let is_cut_short = |failure: &str| command::is_cut_short(failure, &session);
                 let shell =
                     Shell::open(&connection, &command, new_conversation, is_cut_short, limit).await;

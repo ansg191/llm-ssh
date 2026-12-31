@@ -63,6 +63,17 @@ final class ShellTab: Identifiable {
 
   var rows: Int { terminalView.getTerminal().rows }
 
+  /// How many lines the terminal keeps above the screen.
+  ///
+  /// Only change it before a shell comes: tmux has to know how much to send.
+  var scrollbackLines: Int {
+    get { terminalView.getTerminal().options.scrollback }
+    set {
+      guard newValue != scrollbackLines else { return }
+      terminalView.getTerminal().changeScrollback(newValue)
+    }
+  }
+
   /// What to call the tab: the program in it, or else its title.
   var label: String { program ?? title }
 
@@ -365,6 +376,8 @@ final class ShellSession {
   ///
   /// Tests use their own, and go from one to another as if they were on two machines.
   @ObservationIgnored var tmuxSocket: String
+  /// Tells how much scrollback a tab gets with its next shell.
+  @ObservationIgnored private let scrollbackLimit: () -> ScrollbackLimit
   /// The look for tmux on this connection, for the path that was set at the time.
   @ObservationIgnored private var tmuxSearch: TmuxSearch?
   /// What the look for tmux on this connection found.
@@ -402,11 +415,17 @@ final class ShellSession {
   /// Why the connection would have ended already if no agents used it, for the user.
   private(set) var reasonWithoutTerminal: String?
 
-  init(host: HostRecord, context: ModelContext, tmuxSocket: String = TmuxServer.defaultSocket) {
+  init(
+    host: HostRecord,
+    context: ModelContext,
+    tmuxSocket: String = TmuxServer.defaultSocket,
+    scrollbackLimit: @escaping () -> ScrollbackLimit = { .standard }
+  ) {
     hostID = host.persistentModelID
     hostName = host.name
     self.context = context
     self.tmuxSocket = tmuxSocket
+    self.scrollbackLimit = scrollbackLimit
   }
 
   var isBusy: Bool {
@@ -1053,6 +1072,7 @@ final class ShellSession {
   private func openShell(in tab: ShellTab, over connection: SSHConnection) async throws -> Bool {
     let server = await findTmuxServer(over: connection)
     guard isOpen(tab, on: connection) else { return false }
+    tab.scrollbackLines = scrollbackLimit().rawValue
     var note: String?
     if let server {
       switch try await openTmuxShell(in: tab, on: server, over: connection) {
@@ -1253,6 +1273,9 @@ final class ShellSession {
     tab.tmuxSession = session
     updateKeptTabs { $0.add(session, at: address) }
 
+    // The setting may have changed since the look for tmux.
+    var server = server
+    server.historyLines = tab.scrollbackLines
     let shell: SSHChannel
     do {
       shell = try await connection.openTmux(

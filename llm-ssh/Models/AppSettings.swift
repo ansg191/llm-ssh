@@ -126,6 +126,23 @@ enum OfflineFallback: String, CaseIterable, Identifiable {
   }
 }
 
+/// How many lines a terminal keeps above the screen.
+///
+/// tmux sends all of them again whenever a tab reconnects or its width changes, so there's no
+/// choice for a lot more.
+nonisolated enum ScrollbackLimit: Int, CaseIterable, Identifiable {
+  case lines500 = 500
+  case lines1000 = 1000
+  case lines2000 = 2000
+  case lines5000 = 5000
+
+  static let standard = Self.lines500
+
+  var id: Int { rawValue }
+
+  var displayName: String { "\(rawValue.formatted()) lines" }
+}
+
 /// User settings, saved in UserDefaults.
 ///
 /// API keys live in the Keychain.
@@ -141,6 +158,7 @@ final class AppSettings {
     static let redactSecrets = "settings.redactSecrets"
     static let agentOnProd = "settings.agentOnProd"
     static let confirmTaskHosts = "settings.confirmTaskHosts"
+    static let scrollbackLimit = "settings.scrollbackLimit"
   }
 
   static let apiKeyService = "com.anshulg.tern.apikey"
@@ -180,6 +198,11 @@ final class AppSettings {
     didSet { defaults.set(confirmTaskHosts, forKey: Key.confirmTaskHosts) }
   }
 
+  /// How much scrollback a terminal tab gets with its next shell.
+  var scrollbackLimit: ScrollbackLimit {
+    didSet { defaults.set(scrollbackLimit.rawValue, forKey: Key.scrollbackLimit) }
+  }
+
   private(set) var providersWithKeys: Set<LLMProvider> = []
 
   /// Goes up whenever a key is saved or deleted, so a model session built with an old key can tell.
@@ -197,6 +220,8 @@ final class AppSettings {
     redactSecrets = defaults.object(forKey: Key.redactSecrets) as? Bool ?? true
     agentOnProd = defaults.object(forKey: Key.agentOnProd) as? Bool ?? false
     confirmTaskHosts = defaults.object(forKey: Key.confirmTaskHosts) as? Bool ?? false
+    scrollbackLimit =
+      ScrollbackLimit(rawValue: defaults.integer(forKey: Key.scrollbackLimit)) ?? .standard
     for feature in AIFeature.allCases {
       models[feature] =
         ClaudeModelChoice(rawValue: defaults.string(forKey: feature.defaultsKey) ?? "")

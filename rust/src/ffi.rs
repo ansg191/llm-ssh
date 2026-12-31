@@ -1463,6 +1463,9 @@ pub struct TernTmuxServer {
     /// How many seconds pass between two looks at whether Tern is still there. When it isn't, the
     /// server lets go of the connection. The session goes on.
     pub check_interval_s: u32,
+    /// How many lines of scrollback the terminal keeps. That many come back with the screen, if
+    /// tmux has them. A session keeps at least as many if it starts with this.
+    pub history_lines: u32,
 }
 
 impl TernTmuxServer {
@@ -1479,6 +1482,7 @@ impl TernTmuxServer {
             foreground: self.foreground,
             background: self.background,
             check_interval: Duration::from_secs(u64::from(self.check_interval_s)),
+            history_lines: self.history_lines,
         }
     }
 }

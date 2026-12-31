@@ -96,6 +96,8 @@ nonisolated struct TmuxServer: Equatable, Sendable {
   ///
   /// A connection without a sign of life between two of them is over.
   var checkInterval = 30
+  /// How many lines of scrollback come back from it, which is what the terminal keeps.
+  var historyLines = ScrollbackLimit.standard.rawValue
 
   /// A name that no other tab has, on this device or another.
   static func newSessionName() -> String {

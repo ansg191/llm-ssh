@@ -69,6 +69,8 @@ echo TERN_TMUX_DONE=1
 /// Without the limit on messages, tmux would keep a log of everything that was typed, passwords
 /// included.
 ///
+/// A window keeps the limit on its history that it started with, so that has to come before it.
+///
 /// The session gets its size only once it's there: before that, a fixed size as a setting for all
 /// windows crashes tmux 3.3 to 3.5. With a fixed size, attaching doesn't shrink it.
 const START: &str = r##"
@@ -138,6 +140,7 @@ exec "$1" -L "$2" -f /dev/null -u -C start-server \; \
 set-option -s message-limit 0 \; \
 set-option -g default-terminal xterm-256color \; \
 set-option -g window-style "$8" \; \
+set-option -g history-limit "$9" \; \
 new-session -s "$3" -x "$4" -y "$5" /bin/sh -c "$6" \; \
 resize-window -t "=$3:" -x "$4" -y "$5"
 "##;
@@ -252,6 +255,11 @@ pub fn find(custom_path: &str) -> String {
     remote::script(FIND, &[custom_path]) + " </dev/null"
 }
 
+/// The least history that tmux keeps, which is what it would keep by itself.
+///
+/// So there's something to show if the user wants more scrollback later.
+const LEAST_HISTORY: u32 = 2000;
+
 impl Server {
     /// The command line of a client in control mode for a session.
     #[must_use]
@@ -266,6 +274,7 @@ impl Server {
                 SHELL.trim_ascii(),
                 &self.check_interval.as_secs().max(1).to_string(),
                 &style,
+                &self.history_lines.max(LEAST_HISTORY).to_string(),
             ],
         )
     }
@@ -388,6 +397,7 @@ mod tests {
             foreground: 0xe6_e8eb,
             background: 0x0b_0d10,
             check_interval: Duration::from_secs(30),
+            history_lines: 500,
         }
     }
 
@@ -453,9 +463,15 @@ mod tests {
         assert!(command.contains(&format!("#{{{SIGN_OF_LIFE}}}")));
         assert!(command.contains("'tern' 'tern-1' '80' '24' 'unset TMUX"));
         assert!(
-            command.ends_with("' '30' 'fg=#e6e8eb,bg=#0b0d10'"),
+            command.ends_with("' '30' 'fg=#e6e8eb,bg=#0b0d10' '2000'"),
             "{command}"
         );
+        let server = Server {
+            history_lines: 5000,
+            ..server()
+        };
+        let command = server.start_command("tern-1", size);
+        assert!(command.ends_with(" '5000'"), "{command}");
     }
 
     /// The one that comes later belongs to a start that has overtaken this one.
