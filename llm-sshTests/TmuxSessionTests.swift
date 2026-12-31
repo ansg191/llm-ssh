@@ -894,6 +894,40 @@ struct TmuxSessionTests: SessionTesting {
     }
   }
 
+  /// tmux keeps as much as the terminal, and all of it comes back.
+  @Test func bringsBackAsMuchScrollbackAsTheUserWants() async throws {
+    try await runWithTmux {
+      var limit = ScrollbackLimit.lines5000
+      let first = ShellSession(host: try host, context: context, tmuxSocket: tmux.socket) { limit }
+      defer { first.disconnect() }
+      func numbers(in tab: ShellTab) -> [Int] {
+        tab.recentText(lines: 6000).matches(of: /(?m)^line-(\d+)\s*$/).compactMap { Int($0.1) }
+      }
+      try await connect(first)
+      let tab = try #require(first.selectedTab)
+      type("for i in $(seq 1 4000); do echo line-$i; done\r", in: tab)
+      try await waitForScreen(tab, toShow: "line-4000")
+      #expect(numbers(in: tab) == Array(1...4000))
+
+      try await lose(first)
+      try await connect(first)
+      try await waitForItsScreen(tab)
+      #expect(numbers(in: tab) == Array(1...4000))
+
+      // Less from the next connection on.
+      limit = .lines1000
+      #expect(tab.scrollbackLines == 5000)
+      try await lose(first)
+      try await connect(first)
+      try await waitForItsScreen(tab)
+      #expect(tab.scrollbackLines == 1000)
+      let kept = numbers(in: tab)
+      #expect(kept.last == 4000)
+      #expect((900...1100).contains(kept.count))
+      #expect(kept == Array((4001 - kept.count)...4000))
+    }
+  }
+
   /// The user opens the host while a task is connecting to it, which needs no terminal.
   @Test func showsItsTabsWhenATaskConnects() async throws {
     try await runWithTmux {

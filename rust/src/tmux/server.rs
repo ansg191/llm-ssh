@@ -44,4 +44,6 @@ pub struct Server {
     ///
     /// A connection without a sign of life between two of them is over.
     pub check_interval: Duration,
+    /// How many lines of scrollback the terminal keeps, and so how many come back from tmux.
+    pub history_lines: u32,
 }

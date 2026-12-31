@@ -225,6 +225,33 @@ struct TmuxScreenTests {
     #expect(delegate.answers == "\u{1B}[?1004;\(isKept ? 1 : 2)$y")
   }
 
+  /// A tab keeps its text when it gets another limit, as far as that fits.
+  @Test func changesHowMuchATabKeeps() {
+    let tab = ShellTab(title: "box")
+    let terminal = tab.terminalView.getTerminal()
+    terminal.resize(cols: 10, rows: 4)
+    func print(_ numbers: ClosedRange<Int>) {
+      tab.receive(Array(numbers.map { "\r\n\($0)" }.joined().utf8))
+    }
+    func numbers() -> [Int] { allRows(terminal).compactMap { Int($0) } }
+    #expect(tab.scrollbackLines == 500)
+    print(1...600)
+    #expect(numbers() == Array(97...600))
+    tab.scrollbackLines = 2000
+    #expect(numbers() == Array(97...600))
+    print(601...3000)
+    #expect(numbers() == Array(997...3000))
+    tab.scrollbackLines = 500
+    #expect(numbers() == Array(2497...3000))
+    print(3001...3001)
+    #expect(numbers() == Array(2498...3001))
+    // A reset of the terminal, which every screen from tmux starts with.
+    tab.scrollbackLines = 1000
+    tab.receive(Array("\u{1B}c".utf8))
+    print(1...2000)
+    #expect(numbers() == Array(997...2000))
+  }
+
   /// When only the size changes, the terminal still knows what tmux can't tell.
   @Test(arguments: [("full row", false), ("full row, redrawn", true)])
   func putsAScreenInATab(name: String, isRedraw: Bool) throws {

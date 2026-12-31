@@ -412,6 +412,9 @@ typedef struct TernTmuxServer {
   /// How many seconds pass between two looks at whether Tern is still there. When it isn't, the
   /// server lets go of the connection. The session goes on.
   uint32_t check_interval_s;
+  /// How many lines of scrollback the terminal keeps. That many come back with the screen, if
+  /// tmux has them. A session keeps at least as many if it starts with this.
+  uint32_t history_lines;
 } TernTmuxServer;
 
 /// Which program has a terminal.

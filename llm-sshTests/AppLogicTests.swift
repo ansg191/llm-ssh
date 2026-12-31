@@ -146,6 +146,17 @@ struct AppSettingsTests {
   func theRequestedModelMatchesTheChoice(_ choice: ClaudeModelChoice) {
     #expect(choice.model.id == choice.rawValue)
   }
+
+  @Test func theScrollbackLimitIsKept() {
+    let defaults = freshDefaults()
+    let settings = AppSettings(defaults: defaults)
+    #expect(settings.scrollbackLimit == .lines500)
+    settings.scrollbackLimit = .lines5000
+    #expect(AppSettings(defaults: defaults).scrollbackLimit == .lines5000)
+    // Not one of the choices.
+    defaults.set(1234, forKey: "settings.scrollbackLimit")
+    #expect(AppSettings(defaults: defaults).scrollbackLimit == .lines500)
+  }
 }
 
 @Suite("Rejected and replaced API keys", .serialized)

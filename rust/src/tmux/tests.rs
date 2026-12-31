@@ -280,6 +280,7 @@ fn server() -> super::Server {
         foreground: 0xff_ffff,
         background: 0,
         check_interval: Duration::from_secs(30),
+        history_lines: 500,
     }
 }
 

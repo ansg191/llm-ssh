@@ -11,9 +11,6 @@ use super::screen::{self, Screen, State};
 use super::server::Size;
 use super::shell::Event;
 
-/// How much scrollback comes back, which is all that SwiftTerm keeps.
-const HISTORY_LINES: usize = 500;
-
 /// How many seconds of output tmux holds for a connection that doesn't take it.
 ///
 /// After that it drops them, and Tern asks for the screen instead, which has all that still fits on
@@ -112,6 +109,8 @@ pub struct Conversation {
     preamble: Vec<u8>,
     pane: Option<String>,
     size: Size,
+    /// How much scrollback comes back, which is all that the terminal keeps.
+    history_lines: u32,
     /// Whether the screen is on its way.
     ///
     /// Until it's there, output is left out if the terminal missed something before it. The screen
@@ -149,7 +148,7 @@ pub struct Conversation {
 
 impl Conversation {
     #[must_use]
-    pub fn new(session: &str, size: Size, seconds_between_signs: u64) -> Self {
+    pub fn new(session: &str, size: Size, history_lines: u32, seconds_between_signs: u64) -> Self {
         Self {
             session: session.to_owned(),
             is_returning: None,
@@ -162,6 +161,7 @@ impl Conversation {
             preamble: Vec::new(),
             pane: None,
             size,
+            history_lines,
             is_restoring: false,
             is_showing_screen: false,
             follows_screen: false,
@@ -449,7 +449,7 @@ impl Conversation {
             return;
         };
         let capture = format!("capture-pane -p -e -t {pane}");
-        let history = format!("{capture} -J -S -{HISTORY_LINES}");
+        let history = format!("{capture} -J -S -{}", self.history_lines);
         let mut commands = vec![
             resize_window(pane, self.size),
             // From here on output comes again, if it was paused.
@@ -761,7 +761,7 @@ mod tests {
     impl Test {
         fn new() -> Self {
             Self {
-                conversation: Conversation::new("tern-1", SIZE, 20),
+                conversation: Conversation::new("tern-1", SIZE, 700, 20),
                 reply_count: 0,
             }
         }
@@ -781,6 +781,7 @@ mod tests {
             let request = commands(&test.set_up());
             assert_eq!(request.len(), 6);
             assert_eq!(request[0], "resize-window -t %4 -x 20 -y 3");
+            assert_eq!(request[4], "capture-pane -p -e -t %4 -J -S -700");
             test
         }
 
@@ -1235,7 +1236,7 @@ mod tests {
         let mut test = Test::created();
         test.receive("%begin 1 900 1\n");
         let line = "x".repeat(1 << 20) + "\n";
-        for _ in 0..20 {
+        for _ in 0..40 {
             test.receive(&line);
         }
         assert_eq!(test.events(), [CLOSED]);
@@ -1252,7 +1253,7 @@ mod tests {
     #[test]
     fn shows_signs_of_life() {
         let mut test = Test::new();
-        test.conversation = Conversation::new("tern-1", SIZE, 2);
+        test.conversation = Conversation::new("tern-1", SIZE, 700, 2);
         assert!(test.second().is_empty() && test.second().is_empty());
         test.start("created");
         test.set_up();
