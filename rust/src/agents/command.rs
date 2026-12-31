@@ -82,7 +82,8 @@ echo "__TERN_AGENT__ done"
 ///
 /// The pipe is open for reading and writing here, so the agent never sees the end of its input,
 /// whoever comes and goes. When this is told to stop, it closes the pipe, which is how an agent
-/// learns that it's over. Most then save what they have and exit. One that doesn't is ended.
+/// learns that it's over. Most then save what they have and exit. One that doesn't is ended, and
+/// that may be a child of the shell.
 ///
 /// It only writes down how the agent ended if that was the agent's own doing. One that was stopped,
 /// by the end of its connection, say, counts as gone, so that Tern starts it again.
@@ -109,7 +110,7 @@ wait $a
 r=$?
 if [ -n "$stop" ]; then
   exec 3>&-
-  (sleep 5; kill $a; sleep 3; kill -9 $a) >/dev/null 2>&1 &
+  (sleep 5; a="$(pgrep -P $a) $a"; kill $a; sleep 3; kill -9 $a) >/dev/null 2>&1 &
   k=$!
   wait $a
   kill $k 2>/dev/null
@@ -361,8 +362,9 @@ pub fn is_valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 100 && id.chars().all(is_plain) && !id.starts_with('-')
 }
 
-/// The words of a command line, without their quotes.
-fn words(command: &str) -> Vec<String> {
+/// The words of a command line, without their quotes. `None` if it takes a shell to run it, since
+/// it has several commands.
+fn words(command: &str) -> Option<Vec<String>> {
     let mut words = Vec::new();
     let mut word: Option<String> = None;
     let mut open_quote = None;
@@ -375,12 +377,13 @@ fn words(command: &str) -> Vec<String> {
                 word.get_or_insert_default();
             }
             None | Some('"') if c == '\\' => word.get_or_insert_default().extend(chars.next()),
+            None if ";&|()\n".contains(c) => return None,
             None if c.is_whitespace() => words.extend(word.take()),
             _ => word.get_or_insert_default().push(c),
         }
     }
     words.extend(word);
-    words
+    Some(words)
 }
 
 /// Whether a word in front of a program sets a variable for it.
@@ -392,12 +395,17 @@ fn is_assignment(word: &str) -> bool {
 
 /// The command line for the login shell, so that a program finds what is installed next to it.
 ///
-/// `env` is there for variables that the command sets: `exec` would take one for the program.
+/// `env` is there for variables that the command sets: `exec` would take one for the program. It
+/// only knows programs, so anything else is left to the shell as it is.
 fn launch_command(command: &str) -> String {
-    let program = words(command).into_iter().find(|word| !is_assignment(word));
+    let program = words(command)
+        .and_then(|words| words.into_iter().find(|word| !is_assignment(word)))
+        .filter(|program| !["cd", "command", "eval", "exec"].contains(&program.as_str()));
+    let Some(program) = program else {
+        return command.to_owned();
+    };
     let directory = program
-        .as_deref()
-        .and_then(|program| program.rsplit_once('/'))
+        .rsplit_once('/')
         .map(|(directory, _)| directory)
         .filter(|directory| directory.starts_with('/'));
     match directory {
@@ -783,6 +791,33 @@ mod tests {
     }
 
     #[test]
+    fn a_command_for_the_shell_stays_as_it_is() {
+        for command in [
+            "cd /tmp && goose acp",
+            "set -a; . ./keys; goose acp",
+            "(goose acp)",
+            "exec goose acp",
+            "goose acp 2>&1",
+        ] {
+            assert_eq!(launch_command(command), command);
+        }
+        let quoted = "goose --note 'a && b; c' x\\;y \"(z)\"";
+        assert_eq!(launch_command(quoted), format!("exec env {quoted}"));
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "runs a script")]
+    fn an_agent_can_take_more_than_one_command() {
+        let home = Home::new("compound");
+        home.start("cd / && NAME=x /bin/sh -c 'echo \"$NAME in $(pwd)\"'");
+        let output = home.attach(0, 60).end();
+        assert!(
+            output.contains("x in /\n\n__TERN_AGENT__ exit 0 "),
+            "{output}"
+        );
+    }
+
+    #[test]
     #[cfg_attr(miri, ignore = "runs a script")]
     fn a_command_can_set_variables() {
         let home = Home::new("variables");
@@ -1055,6 +1090,26 @@ mod tests {
         assert!(have_stopped(&output), "{output}");
         holder.wait().unwrap();
         assert!(!Path::new(&home.directory()).exists());
+    }
+
+    /// The shell that starts it isn't the only one that has to end.
+    #[test]
+    #[cfg_attr(miri, ignore = "runs a script")]
+    fn a_stubborn_agent_of_several_commands_ends_as_well() {
+        let home = Home::new("stubborn-child");
+        let file = home.0.join("child");
+        let command = format!(
+            "true && /bin/sh -c 'echo $$ >\"{}\"; exec sleep 60'; true",
+            file.display()
+        );
+        let mut holder = home.start_in_background(&command);
+        wait_until(|| fs::read_to_string(&file).is_ok_and(|child| child.ends_with('\n')));
+        let child = fs::read_to_string(&file).unwrap();
+        let is_running = || home.run(&format!("kill -0 {} 2>/dev/null && echo yes", child.trim()));
+        assert_eq!(is_running(), "yes\n");
+        assert!(have_stopped(&home.run(&stop(&["one"]))));
+        holder.wait().unwrap();
+        assert_eq!(is_running(), "");
     }
 
     #[test]
