@@ -117,6 +117,8 @@ nonisolated struct AgentDiff: Decodable, Equatable, Sendable {
     /// Its number in the new file, or in the old one if it's gone.
     var number: Int
     var text: String
+    /// Whether this is the rest of a long line that starts above.
+    var isContinued = false
   }
 
   var path: String

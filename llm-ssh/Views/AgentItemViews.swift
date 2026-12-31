@@ -448,7 +448,7 @@ private struct AgentDiffView: View {
       case .added: ("+", Theme.successSoft, Theme.successBG)
       case .removed: ("−", Theme.dangerSoft, Theme.dangerBG)
       }
-    let number = String(line.number)
+    let number = line.isContinued ? "" : String(line.number)
     let padding = String(repeating: " ", count: max(0, numberWidth - number.count))
     let text = AgentText.visible(line.text)
     return Text("\(padding)\(number) \(mark)\(text)")
@@ -457,7 +457,9 @@ private struct AgentDiffView: View {
       .padding(.vertical, 1.5)
       .frame(maxWidth: .infinity, alignment: .leading)
       .background(background)
-      .accessibilityLabel("\(line.kind.rawValue), line \(line.number): \(text)")
+      .accessibilityLabel(
+        "\(line.kind.rawValue), \(line.isContinued ? "rest of " : "")line \(line.number): \(text)"
+      )
   }
 }
 

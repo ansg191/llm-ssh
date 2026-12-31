@@ -372,12 +372,14 @@
               {
                 "kind": "removed",
                 "number": 1,
-                "text": "1"
+                "text": "1",
+                "isContinued": false
               },
               {
                 "kind": "added",
                 "number": 1,
-                "text": "2"
+                "text": "2",
+                "isContinued": false
               }
             ]
           ],
