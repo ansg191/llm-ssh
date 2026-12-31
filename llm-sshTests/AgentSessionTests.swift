@@ -390,7 +390,8 @@ struct AgentSessionTests: SessionTesting {
       try await Task.sleep(for: .seconds(4))
       await session.connect(openTerminal: false)
       try await wait(for: "the agent to be back") {
-        agent.isAttached && agent.state.phase == .ready
+        #expect(agent.items.count == 2, "the conversation stays on the screen meanwhile")
+        return agent.isAttached && agent.state.phase == .ready
       }
       #expect(agent.record?.holderID != first)
       #expect(agent.currentSessionID == sessionID)

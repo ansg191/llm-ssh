@@ -929,17 +929,22 @@ impl Conversation {
     ///
     /// That is nothing until the past is read: what the agent waited for then may have been
     /// answered long ago.
+    ///
+    /// An agent that loads a session tells all of its items again. They stay in here until that's
+    /// over, so that the app doesn't show a conversation that empties and fills up again.
     #[must_use]
     pub fn take_changes(&mut self) -> Vec<Change> {
         if !self.is_caught_up {
             return Vec::new();
         }
         let mut changes = Vec::new();
-        if mem::take(&mut self.is_reset) {
-            changes.push(Change::Reset);
+        if self.phase() != Phase::Opening {
+            if mem::take(&mut self.is_reset) {
+                changes.push(Change::Reset);
+            }
+            let items = mem::take(&mut self.changed_items);
+            changes.extend(items.iter().map(|&id| Change::Item(self.items[id].clone())));
         }
-        let items = mem::take(&mut self.changed_items);
-        changes.extend(items.iter().map(|&id| Change::Item(self.items[id].clone())));
         if mem::take(&mut self.permissions_changed) {
             let waiting = self.permissions.iter();
             changes.push(Change::Permissions {
@@ -1522,6 +1527,7 @@ mod tests {
             "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "x", "status": "in_progress",
         }));
         chat.updates(&json!({"sessionUpdate": "session_info_update", "title": "Greetings"}));
+        assert!(chat.view().items.is_empty(), "not before it's complete");
         chat.answers(LOAD_SESSION, &Value::Null);
         assert_eq!(chat.texts(), ["user: Hi", "agent: Hello", "tool: Stopped"]);
         assert_eq!(chat.view().state.title.as_deref(), Some("Greetings"));
