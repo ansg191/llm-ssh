@@ -1,8 +1,13 @@
 import Foundation
 import SwiftData
+import SwiftUI
 import Testing
 
 @testable import llm_ssh
+
+#if os(iOS)
+  import UIKit
+#endif
 
 /// Sessions with a coding agent end to end: TestSupport/sshd/acp-agent, which runs on the test
 /// server and does what the messages say.
@@ -374,6 +379,43 @@ struct AgentSessionTests: SessionTesting {
     }
   }
 
+  #if os(iOS)
+    @Test("The end of the conversation stays on the screen")
+    func staysAtTheEnd() async throws {
+      try await runWithAgents {
+        let agent = try await makeAgent()
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let watcher = ScrollWatcher(
+          NavigationStack { AgentSessionView(session: agent) }.environment(model),
+          in: try #require(scenes.first)
+        )
+        defer { watcher.close() }
+        try await wait(for: "the screen") { watcher.scrollView != nil }
+        let long = (1...60).map { "word \($0)" }.joined(separator: " ")
+        for message in ["Hello", "think", long, long, long, "slow", "think"] {
+          watcher.step = "typing \(message.prefix(6))"
+          watcher.startTyping()
+          try await Task.sleep(for: .milliseconds(600))
+          watcher.step = "sending \(message.prefix(6))"
+          let count = agent.items.count
+          agent.send(message)
+          watcher.stopTyping()
+          try await wait(for: "the answer") {
+            agent.state.phase == .ready && agent.items.count > count + 1
+          }
+          try await Task.sleep(for: .milliseconds(400))
+        }
+        let scrollView = try #require(watcher.scrollView)
+        #expect(
+          scrollView.contentSize.height > scrollView.bounds.height,
+          "there's enough to scroll"
+        )
+        #expect(watcher.frameCount > 0)
+        #expect(watcher.misses.isEmpty)
+      }
+    }
+  #endif
+
   @Test("Without tmux, the session goes on in a new agent")
   func loadsAfterDrop() async throws {
     host.usesPersistentSessions = false
@@ -390,7 +432,8 @@ struct AgentSessionTests: SessionTesting {
       try await Task.sleep(for: .seconds(4))
       await session.connect(openTerminal: false)
       try await wait(for: "the agent to be back") {
-        agent.isAttached && agent.state.phase == .ready
+        #expect(agent.items.count == 2, "the conversation stays on the screen meanwhile")
+        return agent.isAttached && agent.state.phase == .ready
       }
       #expect(agent.record?.holderID != first)
       #expect(agent.currentSessionID == sessionID)

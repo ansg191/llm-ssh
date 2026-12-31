@@ -261,6 +261,12 @@ struct AgentTextTests {
     #expect(AgentText.folder("/ops/a", user: "ops") == "/ops/a")
   }
 
+  @Test("A long conversation starts further down, in steps")
+  func firstShownSegment() {
+    let firsts = [0, 60, 89, 90, 119, 120, 1000].map(AgentSegment.firstShown(of:))
+    #expect(firsts == [0, 0, 0, 30, 30, 60, 930])
+  }
+
   @Test("What an agent does in a row is one card, and finished changes have their own")
   func groupsTools() {
     let diff = AgentDiff(path: "a", isNew: false, added: 0, removed: 0, hunks: [], isCut: false)

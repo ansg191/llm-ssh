@@ -3,12 +3,6 @@ import SwiftUI
 
 /// The conversation with a coding agent.
 struct AgentSessionView: View {
-  /// What decides where the end of the conversation is on the screen.
-  private struct Extent: Equatable {
-    var content: CGFloat
-    var container: CGFloat
-  }
-
   @Bindable var session: AgentSession
   @Environment(AppModel.self)
   private var model
@@ -16,6 +10,9 @@ struct AgentSessionView: View {
   @State private var confirmStop = false
   /// Whether the end of the conversation stays in view, which it does until the user scrolls up.
   @State private var followsEnd = true
+  @State private var position = ScrollPosition(idType: AgentSegment.ID.self, edge: .bottom)
+  /// The first segment to show once the user has scrolled up, or nil to leave that to the end.
+  @State private var firstShown: Int?
   @FocusState private var isWriting: Bool
 
   private var agentName: String { session.agent.name }
@@ -159,44 +156,61 @@ struct AgentSessionView: View {
   // MARK: The conversation
 
   private var conversation: some View {
-    ScrollViewReader { proxy in
-      ScrollView {
-        LazyVStack(alignment: .leading, spacing: 12) {
-          ForEach(AgentSegment.all(of: session.items)) { segment in
-            AgentSegmentView(segment: segment, session: session)
+    let segments = AgentSegment.all(of: session.items)
+    let first = min(firstShown ?? .max, AgentSegment.firstShown(of: segments.count))
+    return ScrollView {
+      // Not a lazy one. It would guess the heights of what it hasn't shown yet, and the
+      // conversation would jump or even leave the screen whenever it finds out more.
+      VStack(alignment: .leading, spacing: 12) {
+        if first > 0 {
+          Button("Show earlier messages") {
+            firstShown = max(0, first - 60)
+            // The others stay where they are.
+            position.scrollTo(id: segments[first].id, anchor: .top)
           }
-          activity
-          Color.clear.frame(height: 1).id("end")
+          .font(.system(size: 13))
+          .foregroundStyle(Theme.accent)
+          .buttonStyle(.plain)
+          .frame(maxWidth: .infinity, minHeight: 36)
         }
-        .padding(14)
-        .frame(maxWidth: 760, alignment: .leading)
-        .frame(maxWidth: .infinity)
-      }
-      .defaultScrollAnchor(.bottom)
-      .scrollDismissesKeyboard(.interactively)
-      .overlay {
-        if session.items.isEmpty { empty }
-      }
-      .overlay(alignment: .bottom) { NoticeToast(notice: session.notice) }
-      .onScrollGeometryChange(
-        for: Extent.self,
-        of: { Extent(content: $0.contentSize.height, container: $0.containerSize.height) },
-        action: { _, _ in if followsEnd { proxy.scrollTo("end", anchor: .bottom) } }
-      )
-      .onScrollPhaseChange { oldPhase, newPhase, context in
-        if newPhase == .interacting {
-          followsEnd = false
-        } else if newPhase == .idle, oldPhase != .animating {
-          let geometry = context.geometry
-          followsEnd = geometry.visibleRect.maxY >= geometry.contentSize.height - 40
+        ForEach(segments[first...]) { segment in
+          AgentSegmentView(segment: segment, session: session)
         }
+        activity
       }
-      .onChange(of: isWriting) {
-        guard isWriting else { return }
-        followsEnd = true
-        withAnimation { proxy.scrollTo("end", anchor: .bottom) }
+      .scrollTargetLayout()
+      .padding(14)
+      .frame(maxWidth: 760, alignment: .leading)
+      .frame(maxWidth: .infinity)
+    }
+    .defaultScrollAnchor(.bottom)
+    // What the user reads stays where it is.
+    .defaultScrollAnchor(followsEnd ? .bottom : .top, for: .sizeChanges)
+    .scrollPosition($position)
+    .scrollDismissesKeyboard(.interactively)
+    .overlay {
+      if session.items.isEmpty { empty }
+    }
+    .overlay(alignment: .bottom) { NoticeToast(notice: session.notice) }
+    .onScrollPhaseChange { oldPhase, newPhase, context in
+      if newPhase == .interacting {
+        if firstShown == nil { firstShown = first }
+        followsEnd = false
+      } else if newPhase == .idle, oldPhase != .animating {
+        let geometry = context.geometry
+        followsEnd = geometry.visibleRect.maxY >= geometry.contentSize.height - 40
+        if followsEnd { firstShown = nil }
       }
     }
+    .onChange(of: isWriting) { if isWriting { showEnd() } }
+  }
+
+  /// Goes to the end of the conversation, and stays there.
+  private func showEnd() {
+    guard !followsEnd else { return }
+    followsEnd = true
+    firstShown = nil
+    withAnimation { position.scrollTo(edge: .bottom) }
   }
 
   /// What goes on after the last item.
@@ -295,7 +309,7 @@ struct AgentSessionView: View {
         .padding(.bottom, 12)
       }
       queue
-      AgentInputBar(session: session, isWriting: $isWriting)
+      AgentInputBar(session: session, isWriting: $isWriting, onSend: showEnd)
     }
     .frame(maxWidth: 760)
     .frame(maxWidth: .infinity)
@@ -587,6 +601,7 @@ private struct AgentSignInView: View {
 private struct AgentInputBar: View {
   @Bindable var session: AgentSession
   @FocusState.Binding var isWriting: Bool
+  let onSend: () -> Void
   @Environment(\.horizontalSizeClass)
   private var sizeClass
 
@@ -625,6 +640,7 @@ private struct AgentInputBar: View {
         barButton("Send", systemImage: "arrow.up", size: 17, color: Theme.onAccent) {
           session.send(session.draft)
           session.draft = ""
+          onSend()
           // On a phone, the keyboard would hide most of what the agent does now.
           if sizeClass == .compact { isWriting = false }
         }

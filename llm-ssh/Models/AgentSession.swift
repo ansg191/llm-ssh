@@ -55,6 +55,10 @@ final class AgentSession: Identifiable {
   ///
   /// The index of an item is its ID.
   private(set) var items: [AgentItem] = []
+  /// Whether `items` are from an agent that is gone.
+  ///
+  /// They stay on the screen until the next agent has loaded the session.
+  @ObservationIgnored private var hasOldItems = false
   /// What the agent waits for the user to allow.
   private(set) var permissions: [AgentPermission] = []
   private(set) var options: [AgentOption] = []
@@ -544,14 +548,19 @@ final class AgentSession: Identifiable {
   // MARK: Changes
 
   private func startOver() {
-    items = []
+    hasOldItems = true
     permissions = []
     options = []
     commands = []
     usage = nil
+    state = AgentState()
+  }
+
+  private func clearItems() {
+    hasOldItems = false
+    items = []
     durations = [:]
     starts = [:]
-    state = AgentState()
   }
 
   /// Takes in what is new in the conversation.
@@ -562,11 +571,9 @@ final class AgentSession: Identifiable {
     var closing: AgentClosing?
     for change in changes {
       switch change {
-      case .reset:
-        items = []
-        durations = [:]
-        starts = [:]
+      case .reset: clearItems()
       case .item(let item):
+        if hasOldItems { clearItems() }
         if items.indices.contains(item.id) {
           items[item.id] = item
         } else {
@@ -598,6 +605,8 @@ final class AgentSession: Identifiable {
 
   /// Takes over what the agent says about the session.
   private func take(_ new: AgentState) {
+    // A session that is open and has no items is empty.
+    if hasOldItems, new.phase == .ready || new.phase.isBusy { clearItems() }
     if new.phase.isBusy { finishedAt = nil }
     if isCaughtUp, new.phase != state.phase, new.phase.isBusy || state.phase.isBusy {
       record?.updatedAt = .now

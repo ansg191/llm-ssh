@@ -23,6 +23,16 @@ enum AgentSegment: Identifiable, Equatable {
     }
   }
 
+  /// Where to start showing a conversation whose end is on the screen.
+  ///
+  /// The views of all segments that are shown exist, since guesses about their heights would make
+  /// the conversation jump. So a long one can't be shown from its start. This moves on in steps, so
+  /// that something at the top only goes away now and then.
+  ///
+  /// - Parameter count: How many segments there are.
+  /// - Returns: The index of the first segment to show. In a long conversation, 60 to 89 are left.
+  static func firstShown(of count: Int) -> Int { max(0, count - 60) / 30 * 30 }
+
   /// Puts a conversation together for the screen.
   ///
   /// - Parameter items: The items of the conversation, in order.
