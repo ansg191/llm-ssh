@@ -344,12 +344,15 @@ final class AppModel {
 
   /// Lets go of an agent that has nothing to do, since too many are on a connection.
   ///
+  /// Not of one that would lose its conversation.
+  ///
   /// - Parameter shell: The connection.
-  /// - Throws: `TooManyAgents` if all are busy.
+  /// - Throws: `TooManyAgents` if all have to stay.
   private func makeRoom(on shell: ShellSession) async throws {
     let sessions = agentSessions.values.filter { $0.shell === shell && shell.hasAgentSlot($0.id) }
     let resting = sessions.filter {
-      $0.isAttached && $0.state.phase == .ready && $0.queue.isEmpty && $0.id != agentPath.last
+      $0.isAttached && $0.state.phase == .ready && $0.queue.isEmpty && $0.canRest
+        && $0.id != agentPath.last
     }
     if let oldest = resting.min(by: { $0.lastShown < $1.lastShown }) {
       await oldest.rest()
@@ -365,7 +368,7 @@ final class AppModel {
     let hostName: String
 
     var errorDescription: String? {
-      "\(AgentSession.maxAttachedCount) agents are busy on \(hostName). Wait for one, or stop it."
+      "\(AgentSession.maxAttachedCount) agents are in use on \(hostName). Wait for one, or stop it."
     }
   }
 

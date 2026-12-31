@@ -6,6 +6,7 @@
 #   crash  complains and exits with status 3
 # To anything else it answers "You said: ...". It keeps its sessions in ~/.acp-agent, or in
 # $ACP_AGENT_HOME/.acp-agent. While there is a .acp-agent-signed-out next to that, it wants a login.
+# With ACP_AGENT_FORGETS=true, it says that it can't load sessions.
 #
 # It finds what it needs in the JSON with sed, so it only understands what Tern sends.
 
@@ -29,6 +30,7 @@ options() {
   printf '{"value":"plan","name":"Plan","description":"Only looks"}]}]%s}' "$1"
 }
 mode=build
+case $ACP_AGENT_FORGETS in true) loads=false ;; *) loads=true ;; esac
 
 prompt() {
   text=$(printf "%s\n" "$line" | sed 's/.*"text":"\(.*\)"}\].*/\1/')
@@ -78,7 +80,7 @@ while IFS= read -r line; do
   id=$(printf "%s\n" "$line" | sed -n 's/^{"jsonrpc":"2.0","id":"\([^"]*\)".*/\1/p')
   case $line in
   *'"method":"initialize"'*)
-    reply '{"protocolVersion":1,"agentInfo":{"name":"acp-agent","title":"Test Agent","version":"1.0"},"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"list":{}}}}'
+    reply '{"protocolVersion":1,"agentInfo":{"name":"acp-agent","title":"Test Agent","version":"1.0"},"agentCapabilities":{"loadSession":'$loads',"sessionCapabilities":{"list":{}}}}'
     ;;
   *'"method":"session/new"'*)
     if [ -e "$home/.acp-agent-signed-out" ]; then

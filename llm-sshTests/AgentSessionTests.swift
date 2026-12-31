@@ -593,6 +593,26 @@ struct AgentSessionTests: SessionTesting {
     }
   }
 
+  @Test("An agent that would forget its conversation doesn't make room")
+  func keepsForgetfulAgents() async throws {
+    host.usesPersistentSessions = false
+    let command = try #require(host.enabledAgents.first).command
+    for id in host.agents.added.map(\.id) { host.agents.remove(id) }
+    host.agents.add(name: "forgetful", command: "ACP_AGENT_FORGETS=true \(command)")
+    try await runWithAgents {
+      var agents: [AgentSession] = []
+      for _ in 0..<AgentSession.maxAttachedCount { agents.append(try await makeAgent()) }
+      #expect(!agents.contains { $0.canRest })
+      model.draftAgentSession(with: try #require(host.enabledAgents.first), on: host)
+      let draft = try #require(model.agentDraft)
+      let error = AppModel.TooManyAgents(hostName: session.hostName)
+      try await wait(for: "the refusal") {
+        draft.link == .interrupted(.failed(error.localizedDescription))
+      }
+      #expect(agents.allSatisfy { $0.isAttached })
+    }
+  }
+
   @Test(
     "Without tabs, an agent comes back when only its channel is lost",
     .enabled(if: TestServer.hasTmux)
