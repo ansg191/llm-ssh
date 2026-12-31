@@ -493,7 +493,7 @@ struct ProviderSettingsView: View {
         footer: {
           Text(
             """
-            Opus 5.5: $4 / $20 per million tokens · Sonnet 5.5: $2 / $10 · Haiku 5.5: $0.10 / \
+            Opus 5.6: $4 / $20 per million tokens · Sonnet 5.6: $2 / $10 · Haiku 5.5: $0.10 / \
             $0.50 · Fable 5.2: $8 / $40. You can also switch the assistant's model from its \
             header. If Claude declines a request, the API retries it on a model it picks for that \
             kind of request (Haiku has no fallback).

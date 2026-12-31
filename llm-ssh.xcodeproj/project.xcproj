@@ -21,7 +21,7 @@
       "kind": "remote",
       "repository": "https://github.com/anthropics/ClaudeForFoundationModels.git",
       "version": {
-        "up-to-next-minor-version": "0.2.3",
+        "up-to-next-minor-version": "0.2.4",
       },
     },
   ],
