@@ -557,8 +557,10 @@ private struct AgentSignInView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 9)
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.surface))
-        } else if let message = session.state.problem?.message {
-          Text(message)
+        }
+        // It may be about something that signing in doesn't solve, such as an API key.
+        if let message = session.state.problem?.message, !message.isEmpty {
+          Text("\(name) says: \(AgentText.oneLine(message))")
             .font(.system(size: 13))
             .foregroundStyle(Theme.textMuted)
         }
