@@ -89,8 +89,15 @@ echo "__TERN_AGENT__ done"
 /// It only writes down how the agent ended if that was the agent's own doing. One that was stopped,
 /// by the end of its connection, say, counts as gone, so that Tern starts it again.
 ///
-/// The agent gets the PATH of the user's login shell, and the directory of its own program after
-/// that: one from npm needs the `node` that is next to it.
+/// The agent gets the environment that it would have in a terminal. Many people only set their API
+/// keys and their PATH for interactive shells, so this asks one for its variables. The agent itself
+/// doesn't run in that shell: startup files may print something, read the input or never end. After
+/// ten seconds, or if the answer makes no sense, the agent gets what a login shell has. The
+/// variables are never written to a file, since there may be secrets among them. Some belong to the
+/// shell that reads them, and can't be set.
+///
+/// The directory of the agent's own program comes last in its PATH: one from npm needs the `node`
+/// that is next to it.
 pub(super) const HOLDER: &str = r##"
 unset TMUX TMUX_PANE TERM_PROGRAM TERM_PROGRAM_VERSION
 d=$1
@@ -103,6 +110,23 @@ case ${s##*/} in
 bash|dash|ash|zsh|fish|ksh|ksh93|mksh) l=-l ;;
 *) l= ;;
 esac
+e=
+[ -n "$l" ] && e=$(
+  {
+    "$s" $l -i -c "/bin/sh -c \"unset PWD OLDPWD; echo; echo : __TERN_ENV__; export -p\"" \
+      </dev/null 2>/dev/null 3>&- &
+    a=$!
+    (sleep 10; kill -9 $(pgrep -P $a) $a) >/dev/null 2>&1 3>&- &
+    k=$!
+    wait $a
+    kill $k
+    echo
+    echo : __TERN_END__
+  } 2>/dev/null | LC_ALL=C sed -nE -e "/^: __TERN_END__/q" \
+    -e "/^(export|declare)( -[a-zA-Z]+)? (UID|EUID|PPID|SHELLOPTS|BASHOPTS)=/d" \
+    -e "/^: __TERN_ENV__/,\$p"
+)
+[ -n "$e" ] && (eval "$e") >/dev/null 2>&1 && eval "$e" && l=
 stop=
 trap "stop=1" TERM
 "$s" $l -c "$(cat "$d/command")" <"$d/in" >>"$d/out" 2>>"$d/err" 3>&- &
@@ -651,12 +675,18 @@ mod tests {
 
         /// Starts it as tmux would, but without needing one here.
         fn start_in_background(&self, command: &str) -> Child {
+            self.start_in_background_with("/bin/sh", command)
+        }
+
+        /// Does the same for a user who has another shell.
+        fn start_in_background_with(&self, shell: &str, command: &str) -> Child {
             self.start(command);
             let directory = self.directory();
             fs::remove_file(directory.join("foreground")).unwrap();
             let holder = Command::new("/bin/sh")
                 .args(["-c", HOLDER, "tern", directory.to_str().unwrap()])
-                .env("SHELL", "/bin/sh")
+                .env("HOME", &self.0)
+                .env("SHELL", shell)
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn()
@@ -838,6 +868,69 @@ mod tests {
             output.contains("hello there\n\n__TERN_AGENT__ exit 0 "),
             "{output}"
         );
+    }
+
+    /// What an agent prints that starts with these startup files.
+    fn output_with_startup_files(name: &str, files: &str, command: &str) -> String {
+        let home = Home::new(name);
+        fs::write(home.0.join(".bash_profile"), files).unwrap();
+        let mut holder = home.start_in_background_with("/bin/bash", command);
+        let output = home.attach(0, 60).end();
+        holder.wait().unwrap();
+        output
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "runs a script")]
+    fn an_agent_has_the_variables_of_a_terminal() {
+        let files = r#"
+            echo "Welcome!"
+            read -r line
+            export UID
+            case $- in *i*)
+                export TERN_KEY="it's \"a\" \$key
+            in two lines"
+                export PATH="$PATH:/only/in/a/terminal" ;;
+            esac
+        "#;
+        let command = r#"/bin/sh -c 'echo "$TERN_KEY"; echo "$PATH"; pwd; read -r l; echo "$l"'"#;
+        let home = Home::new("interactive");
+        fs::write(home.0.join(".bash_profile"), files).unwrap();
+        let mut holder = home.start_in_background_with("/bin/bash", command);
+        let mut attached = home.attach(0, 60);
+        attached.send("1 for the agent\n");
+        let output = attached.end();
+        holder.wait().unwrap();
+
+        assert!(
+            output.contains("it's \"a\" $key\n            in two lines\n"),
+            "{output}"
+        );
+        assert!(output.contains(":/only/in/a/terminal:/bin\n"), "{output}");
+        let folder = home.0.to_str().unwrap();
+        assert!(
+            output.contains(&format!("\n{folder}\nfor the agent\n")),
+            "{output}"
+        );
+        assert!(!output.contains("Welcome!"), "{output}");
+    }
+
+    /// The agent starts all the same if an interactive shell is of no use.
+    #[test]
+    #[cfg_attr(miri, ignore = "runs a script")]
+    fn startup_files_can_not_keep_an_agent_from_starting() {
+        for (name, trouble) in [
+            ("hangs", "sleep 60"),
+            ("exits", "exit 1"),
+            ("lingers", "sleep 60 & exec true"),
+        ] {
+            let files = format!("export TERN_KEY=login\ncase $- in *i*) {trouble} ;; esac\n");
+            let start = Instant::now();
+            let output =
+                output_with_startup_files(name, &files, "/bin/sh -c 'echo \"<$TERN_KEY>\"'");
+            assert!(output.contains("<login>\n"), "{name}: {output}");
+            assert!(start.elapsed() < Duration::from_secs(30), "{name}");
+        }
     }
 
     #[test]
