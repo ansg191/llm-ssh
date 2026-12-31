@@ -8,6 +8,8 @@ Tern is an SSH client for iPhone and iPad with an AI assistant: SwiftUI on top, 
 
 - **iOS is the target.** The project also builds for macOS, but don't spend effort on Mac-only problems or add Mac capabilities unless asked. A Mac test run is a fallback, not proof.
 - **No 256-bit elliptic-curve sign-in keys.** That rules out Ed25519, ECDSA P-256 and Secure Enclave P-256, whether generated, imported or used. Allowed: ML-DSA, ECDSA P-384 or P-521, RSA with at least 3072 bits. `rust/src/keys.rs` enforces it. Servers' *host* keys may be 256-bit.
+- **Swift is for the UI and what sits next to it,** such as models. Protocols and systems are implemented in Rust. The few parts that stay in Swift, such as network I/O and the Keychain, are under [Rust and the C interface](#rust-and-the-c-interface).
+- **Wrap unsafe code instead of spreading it around.** In both Swift and Rust, put an unsafe object or operation behind a small safe wrapper whose soundness can be checked on its own, and use the wrapper everywhere else.
 - **The repo is public.** Keep credentials, key IDs, hostnames and local paths out of commits and PRs.
 - **Upload to TestFlight only when asked.** `scripts/testflight.sh` uploads unless you pass `--archive`.
 - **Say what you didn't run.** Many checks need a working simulator or a real iPhone. Name the ones you skipped in the PR.
@@ -116,6 +118,7 @@ Follow [Google's Rust style guide](https://google.github.io/styleguide/rustguide
 
 - **Swift does the I/O and the scheduling.** `NetworkTransport` owns the connection, so SSH follows the phone's network settings, and Swift tasks poll the Rust futures. Don't open sockets or add an executor in Rust.
 - **Keychain, Face ID and Secure Enclave code stays in Swift.** Rust calls back for signatures.
+- **Don't use `pub(crate)` or `pub(super)`.** An item is either `pub` or private. Control how far a `pub` item reaches with the visibility of its module.
 - **The rules for pointers and ownership** are at the top of `rust/src/ffi.rs`. Read them before you touch either side.
 - **`rust/include/tern_ssh.h` is generated.** After changing the interface or its docs, run `UPDATE_HEADER=1 cargo test --locked --test header` and commit the result.
 - **`llm-sshTests/TmuxScreens.json` is generated too.** It has what `rust/src/tmux/screen.rs` prints, for `TmuxScreenTests` to put on a real terminal. After changing that, run `UPDATE_SCREENS=1 cargo test --locked screens_for_swift`, and then those tests.
