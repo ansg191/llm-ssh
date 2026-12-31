@@ -335,8 +335,18 @@ enum KeptTabsText {
   static func deletion(of host: HostRecord) -> String {
     // Closed ones that are still in here couldn't be ended yet.
     let tabs = host.keptTabs.count + host.keptTabs.closed.count
-    let server = running(kept: tabs, of: tabs).map { "\($0) on the server." }
-    return "This only removes it from Tern. \(server ?? "Nothing changes on the server.")"
+    let agents = (host.agentSessions ?? []).count { $0.isKept && !$0.holderID.isEmpty }
+    let agentNote: String? =
+      switch agents {
+      case 0: nil
+      case 1: "A coding agent keeps running there. Stop it first if you don't need it."
+      default:
+        "\(agents) coding agents keep running there. Stop them first if you don't need them."
+      }
+    let notes = [running(kept: tabs, of: tabs).map { "\($0) on the server." }, agentNote]
+      .compactMap(\.self)
+    let server = notes.isEmpty ? "Nothing changes on the server." : notes.joined(separator: " ")
+    return "This only removes it from Tern. \(server)"
   }
 
   private static func subject(_ kept: Int, of total: Int) -> String? {

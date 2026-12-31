@@ -9,7 +9,8 @@ use tokio::sync::oneshot;
 use tokio::time::{self, Instant};
 
 use crate::error::{Error, Result, TernErrorCode};
-use crate::ssh::{Connection, Output};
+use crate::remote::{self, Answer};
+use crate::ssh::Connection;
 use crate::task;
 
 use super::command::{self, Occupant};
@@ -22,8 +23,6 @@ use super::turns::{SHORT_TIME, Turns};
 const ANSWER_TIME: Duration = Duration::from_secs(10);
 /// How long the server may take to notice that a client is gone and to make room for a command.
 const LEAVING_TIME: Duration = Duration::from_secs(2);
-/// How much of a command's output is kept. More than this isn't an answer.
-const OUTPUT_LIMIT: usize = 256 * 1024;
 
 /// Does things with tmux over one connection.
 ///
@@ -57,7 +56,7 @@ impl Tmux {
         let command = command::find(custom_path);
         let connection = self.connection.clone();
         async move {
-            let answer = run(&connection, command, limit).await?;
+            let answer = remote::run(&connection, command, limit).await?;
             Ok(command::search_result(&answer.output).unwrap_or_default())
         }
     }
@@ -111,7 +110,7 @@ impl Tmux {
         let command = server.list_command();
         let connection = self.connection.clone();
         async move {
-            let answer = run(&connection, command, ANSWER_TIME).await?;
+            let answer = remote::run(&connection, command, ANSWER_TIME).await?;
             answer.names()
         }
     }
@@ -139,7 +138,7 @@ impl Tmux {
             };
             turn.check()?;
             loop {
-                match run(&connection, command.clone(), turn.limit(ANSWER_TIME)).await {
+                match remote::run(&connection, command.clone(), turn.limit(ANSWER_TIME)).await {
                     // At its limit of channels, a server takes the command once the client is gone.
                     Err(e)
                         if e.code == TernErrorCode::ChannelRefused
@@ -178,19 +177,10 @@ impl Tmux {
         let command = server.occupant_command(session);
         let connection = self.connection.clone();
         async move {
-            let answer = run(&connection, command, SHORT_TIME).await?;
+            let answer = remote::run(&connection, command, SHORT_TIME).await?;
             command::occupant(answer.trusted_output()?).ok_or_else(|| answer.failure())
         }
     }
-}
-
-/// What a command had to say.
-struct Answer {
-    /// The end of its output, if that got too long.
-    output: String,
-    exit_status: Option<u32>,
-    /// It was still running when its time was up.
-    timed_out: bool,
 }
 
 impl Answer {
@@ -218,35 +208,4 @@ impl Answer {
             TernErrorCode::TmuxFailed.into()
         }
     }
-}
-
-/// Runs a command to its end, or for as long as it may take.
-async fn run(connection: &Connection, command: String, limit: Duration) -> Result<Answer> {
-    let mut output = Vec::new();
-    let running = async {
-        let channel = connection.exec(command.into_bytes()).await?;
-        loop {
-            match channel.read().await {
-                Output::Bytes(bytes) => {
-                    output.extend_from_slice(&bytes);
-                    // Not at every byte over the limit, or each would move all the others.
-                    if output.len() > 2 * OUTPUT_LIMIT {
-                        output.drain(..output.len() - OUTPUT_LIMIT);
-                    }
-                }
-                Output::Closed {
-                    exit_status: None, ..
-                } if !connection.is_active() => {
-                    return Err(Error::from(TernErrorCode::ConnectionClosed));
-                }
-                Output::Closed { exit_status, .. } => return Ok(exit_status),
-            }
-        }
-    };
-    let exit_status = task::within(limit, running).await;
-    Ok(Answer {
-        timed_out: exit_status.is_none(),
-        exit_status: exit_status.transpose()?.flatten(),
-        output: String::from_utf8_lossy(&output).into_owned(),
-    })
 }

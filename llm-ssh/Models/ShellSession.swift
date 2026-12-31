@@ -391,6 +391,16 @@ final class ShellSession {
   ///
   /// The next connection waits for it: tmux may crash if things start or end at the same time.
   @ObservationIgnored private var ending: Task<Void, Never>?
+  /// The coding agents that Tern is attached to over this connection.
+  @ObservationIgnored private var attachedAgents: Set<UUID> = []
+  /// The coding agents that have a channel of this connection, or are about to.
+  @ObservationIgnored private var agentSlots: Set<UUID> = []
+  /// How many looks for agents are going on.
+  private var agentSearches = 0
+  /// What the agents were started as that somebody uses, attached or not.
+  @ObservationIgnored var usedHolderIDs: Set<String> = []
+  /// Why the connection would have ended already if no agents used it, for the user.
+  private(set) var reasonWithoutTerminal: String?
 
   init(host: HostRecord, context: ModelContext, tmuxSocket: String = TmuxServer.defaultSocket) {
     hostID = host.persistentModelID
@@ -405,6 +415,9 @@ final class ShellSession {
   }
 
   var isLive: Bool { phase == .connected || isBusy }
+
+  /// Whether it isn't known yet which coding agents the server has now.
+  var isLookingForAgents: Bool { isBusy || agentSearches > 0 }
 
   var selectedTab: ShellTab? {
     tabs.first { $0.id == selectedTabID } ?? tabs.first
@@ -427,6 +440,7 @@ final class ShellSession {
     reasonForNewTab = nil
     isTmuxFailing = false
     endReason = nil
+    reasonWithoutTerminal = nil
     if let endingConnection {
       // The new tabs wait for what it still does. If its link is dead, that would take long.
       Task {
@@ -495,6 +509,7 @@ final class ShellSession {
       endClosedTabs()
       // The user may have come while a task was connecting.
       if wantsTerminal { openTabs() }
+      refreshAgents(over: connection)
     } catch {
       guard attempt == generation else { return }
       // This attempt is over. Its host key check may only get to run now, and mustn't ask any more.
@@ -645,9 +660,15 @@ final class ShellSession {
     return result
   }
 
-  /// Single-quotes a string for sh, bash, zsh and fish.
+  /// Quotes a string for sh, bash, zsh and fish.
+  ///
+  /// Fish knows two escapes in between single quotes, `\\` and `\'`, and the other shells don't. A
+  /// text could use that to end the quotes. In double quotes, `\\` is the same everywhere.
   nonisolated static func shellQuote(_ text: String) -> String {
-    "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    let parts = text.components(separatedBy: "'").map {
+      $0.replacingOccurrences(of: #"\"#, with: #"'"\\"'"#)
+    }
+    return "'" + parts.joined(separator: #"'\''"#) + "'"
   }
 
   func recentTerminalText(lines: Int) -> String? {
@@ -700,6 +721,104 @@ final class ShellSession {
   /// Types text at the prompt of the current tab without pressing Return.
   func typeInTerminal(_ text: String) {
     selectedTab?.terminalView.send(txt: text)
+  }
+
+  // MARK: Coding agents
+
+  /// What it takes to work with coding agents on the server.
+  struct AgentAccess {
+    let connection: SSHConnection
+    /// The tmux that keeps agents running without a connection, or nil if they end with it.
+    let tmux: TmuxServer?
+    /// The address that the connection goes to.
+    let address: String
+  }
+
+  /// The address of this connection, or of the last one.
+  var currentAddress: String { address }
+
+  /// The host's coding agents.
+  ///
+  /// Every access decodes JSON.
+  var agents: HostAgents { host?.agents ?? HostAgents() }
+
+  /// Changes what this device knows about the host's coding agents, and saves it.
+  func updateAgents(_ change: (inout HostAgents) -> Void) {
+    guard let host else { return }
+    change(&host.agents)
+    try? context.save()
+  }
+
+  /// Gives a coding agent the connection.
+  ///
+  /// - Returns: The connection, and the tmux on its server if the host's sessions are persistent.
+  /// - Throws: `SSHClientError.connectionClosed` if there is no connection.
+  func agentAccess() async throws -> AgentAccess {
+    guard phase == .connected, let connection else { throw SSHClientError.connectionClosed }
+    var tmux: TmuxServer?
+    if host?.usesPersistentSessions == true { tmux = await findTmuxServer(over: connection) }
+    guard self.connection === connection else { throw SSHClientError.connectionClosed }
+    return AgentAccess(connection: connection, tmux: tmux?.forAgents, address: address)
+  }
+
+  /// Keeps the connection open for an agent, even when no terminal needs it any more.
+  func attachAgent(_ id: UUID) { attachedAgents.insert(id) }
+
+  /// Notes that an agent doesn't need the connection any more.
+  ///
+  /// If the terminals are gone as well, that's the end of it.
+  func detachAgent(_ id: UUID) {
+    guard attachedAgents.remove(id) != nil, attachedAgents.isEmpty else { return }
+    guard let reason = reasonWithoutTerminal else { return }
+    reasonWithoutTerminal = nil
+    endIfNothingRuns(reason: reason)
+  }
+
+  /// Sets a channel aside for an agent, unless too many have one.
+  ///
+  /// - Parameter id: The agent's session. One that has a slot keeps it.
+  /// - Returns: Whether it has a slot now.
+  func takeAgentSlot(_ id: UUID) -> Bool {
+    guard agentSlots.contains(id) || agentSlots.count < AgentSession.maxAttachedCount else {
+      return false
+    }
+    agentSlots.insert(id)
+    return true
+  }
+
+  func freeAgentSlot(_ id: UUID) { agentSlots.remove(id) }
+
+  func hasAgentSlot(_ id: UUID) -> Bool { agentSlots.contains(id) }
+
+  /// Looks for agents on the server again, and connects for that if necessary.
+  ///
+  /// `isLookingForAgents` says when it's done.
+  func lookForAgents() async {
+    guard phase == .connected, let connection else { return await connect(openTerminal: false) }
+    refreshAgents(over: connection)
+  }
+
+  /// Looks for agents on the server, and stops those that nobody needs any more.
+  ///
+  /// - Parameter connection: The connection to do that on.
+  private func refreshAgents(over connection: SSHConnection) {
+    let address = address
+    agentSearches += 1
+    Task {
+      defer { agentSearches -= 1 }
+      if let programs = try? await connection.findPrograms(KnownAgent.programs) {
+        // The host's settings may be about another server by now.
+        guard self.connection === connection, address == host?.address else { return }
+        updateAgents { $0.programs = programs }
+      }
+      let leftovers = agents.leftovers
+        .filter { $0.address == address && !usedHolderIDs.contains($0.holderID) }
+        .map(\.holderID)
+      guard self.connection === connection, !leftovers.isEmpty else { return }
+      // If that fails, they stay in the list for the next connection.
+      guard (try? await connection.stopAgents(leftovers)) != nil else { return }
+      updateAgents { $0.forgetLeftovers(leftovers) }
+    }
   }
 
   // MARK: Tabs
@@ -775,7 +894,13 @@ final class ShellSession {
     tabs.removeAll { $0.id == tab.id }
     if selectedTabID == tab.id { selectedTabID = tabs.last?.id }
     guard !tabs.isEmpty else {
-      endSession(reason: "All tabs closed.", leaving: shell)
+      let reason = "All tabs closed."
+      if attachedAgents.isEmpty {
+        endSession(reason: reason, leaving: shell)
+      } else {
+        endClosedTabs(leaving: shell)
+        reasonWithoutTerminal = reason
+      }
       return
     }
     endClosedTabs(leaving: shell)
@@ -909,6 +1034,14 @@ final class ShellSession {
     return returned
   }
 
+  /// Gives the user a terminal again on a connection that only stayed for coding agents.
+  func reopenTerminal() {
+    guard phase == .connected else { return }
+    reasonWithoutTerminal = nil
+    guard let tab = selectedTab else { return openTabs() }
+    openShellLater(in: tab)
+  }
+
   /// Opens a shell in a tab, in tmux if possible.
   ///
   /// - Parameters:
@@ -936,6 +1069,7 @@ final class ShellSession {
       shell.close()
       return false
     }
+    reasonWithoutTerminal = nil
     tab.attach(shell, as: .new(note: note)) { [weak self, weak tab] status in
       guard let self, let tab else { return }
       shellExited(tab, status: status)
@@ -1154,6 +1288,7 @@ final class ShellSession {
       return .opened(isReturning: false)
     }
     isTmuxFailing = false
+    reasonWithoutTerminal = nil
     let isReturning = shell.isReturning
     tab.attach(shell, as: isReturning ? .returning : .new(note: note)) {
       [weak self, weak tab, weak shell] (_) in
@@ -1274,6 +1409,8 @@ final class ShellSession {
     guard phase == .connected, !tabs.contains(where: \.isRunning) else { return }
     if openingCount > 0 {
       endReason = reason
+    } else if !attachedAgents.isEmpty {
+      reasonWithoutTerminal = reason
     } else {
       endSession(reason: reason)
     }

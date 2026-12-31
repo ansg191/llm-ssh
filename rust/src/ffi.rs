@@ -17,7 +17,8 @@
 //!
 //! The unsafe code of this crate is here and in the `object` module, apart from the tests. It has
 //! no safe equivalent: C has no lifetimes or ownership, so Rust has to take the caller's word for
-//! every pointer. Everything behind it (`ssh`, `keys`, `tmux`, `transport`, `task`) is safe Rust.
+//! every pointer. Everything behind it (`ssh`, `keys`, `remote`, `tmux`, `agents`, `transport`,
+//! `task`) is safe Rust.
 //!
 //! # Examples
 //! Making a key and reading its size. From C it is the same without `unsafe`.
@@ -39,11 +40,13 @@ use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::Arc;
 use std::time::Duration;
-use std::{error, fmt, slice};
+use std::{error, fmt, ptr, slice};
 
 use bytes::Bytes;
+use serde::Serialize;
 use tokio::sync::oneshot;
 
+use crate::agents::{Action, Agent, Agents, Start, Tmux as KeepingTmux};
 use crate::error::{Error, Result, TernErrorCode};
 use crate::keys::{self, ParsedKey, SigningKey, TernKeyKind};
 use crate::object::TernObject;
@@ -817,6 +820,7 @@ pub struct TernConnectOptions {
 pub struct TernConnection {
     ssh: Arc<Connection>,
     tmux: Tmux,
+    agents: Agents,
 }
 
 impl TernConnection {
@@ -824,6 +828,7 @@ impl TernConnection {
         let ssh = Arc::new(connection);
         Self {
             tmux: Tmux::new(ssh.clone()),
+            agents: Agents::new(ssh.clone()),
             ssh,
         }
     }
@@ -1835,6 +1840,424 @@ pub unsafe extern "C" fn tern_tmux_occupant(
     )
 }
 
+// MARK: Agents
+
+/// The way that lists and changes go to C. `changes.rs` says what is in the changes.
+fn json<T>(value: &T) -> TernBuffer
+where
+    T: Serialize,
+{
+    let json = serde_json::to_vec(value).expect("only strings are keys, and nothing else can fail");
+    TernBuffer::new(json)
+}
+
+/// Looks for programs on the server, without starting them. It looks where the user's own shell
+/// does, and in usual places.
+///
+/// # Arguments
+/// - `connection`: the connection to look on.
+/// - `names`: the names of the programs as UTF-8, one per line. They are copied.
+/// - `out`: gets those that are there as JSON, a list of objects with a `name` and a `path`, to
+///   free with `tern_buffer_free`. Set only on success. NULL if nobody wants it.
+/// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
+///   nobody wants it.
+///
+/// # Returns
+/// A task to poll with `tern_task_poll` and to free with `tern_task_free`. Never NULL.
+///
+/// # Errors
+/// - `AgentFailed`: the server didn't run the search to its end. Some only offer a menu, say.
+/// - `AgentSilent`: the server didn't answer in time.
+/// - `ChannelRefused`: the server refused to open a channel. The detail says why.
+/// - `ExecRefused`: the server refused the command.
+/// - `ConnectionClosed`, or what `tern_connection_wait_closed` reports: the connection ended.
+/// - `Internal`: something in this library went wrong.
+///
+/// # Safety
+/// `connection` must point to a live connection. `names` must be readable, and not change, during
+/// the call. `out` and `error` must each be NULL or valid for writes from any thread until the task
+/// has finished or is freed.
+#[must_use]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tern_agents_find(
+    connection: *const TernConnection,
+    names: TernSlice,
+    out: *mut TernBuffer,
+    error: *mut Option<Box<TernError>>,
+) -> NonNull<TernTask> {
+    // SAFETY: the caller passes a live connection.
+    let connection = unsafe { &*connection };
+    // SAFETY: `names` is valid during this call.
+    let names = unsafe { names.to_text() };
+    let names: Vec<_> = names.lines().collect();
+    let finding = connection.agents.find(&names);
+    // SAFETY: `out` stays valid for as long as the task exists.
+    let out = unsafe { Out::new(out) };
+    // SAFETY: `error` stays valid for as long as the task exists.
+    let error = unsafe { Out::new(error) };
+    task(
+        async move { finding.await.map(|programs| json(&programs)) },
+        out,
+        error,
+    )
+}
+
+/// Looks into a folder on the server.
+///
+/// # Arguments
+/// - `connection`: the connection to look on.
+/// - `path`: the folder, as UTF-8. `~` is the user's home. It is copied.
+/// - `out`: gets the folder as JSON, an object with its full `path` and the names of the `folders`
+///   in it, to free with `tern_buffer_free`. Set only on success. NULL if nobody wants it.
+/// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
+///   nobody wants it.
+///
+/// # Returns
+/// A task to poll with `tern_task_poll` and to free with `tern_task_free`. Never NULL.
+///
+/// # Errors
+/// - `FolderMissing`: there is no such folder, or the user may not enter it.
+/// - `AgentFailed`: the server didn't list it to its end.
+/// - `AgentSilent`: the server didn't answer in time.
+/// - `ChannelRefused`: the server refused to open a channel. The detail says why.
+/// - `ExecRefused`: the server refused the command.
+/// - `ConnectionClosed`, or what `tern_connection_wait_closed` reports: the connection ended.
+/// - `Internal`: something in this library went wrong.
+///
+/// # Safety
+/// `connection` must point to a live connection. `path` must be readable, and not change, during
+/// the call. `out` and `error` must each be NULL or valid for writes from any thread until the task
+/// has finished or is freed.
+#[must_use]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tern_agents_folder(
+    connection: *const TernConnection,
+    path: TernSlice,
+    out: *mut TernBuffer,
+    error: *mut Option<Box<TernError>>,
+) -> NonNull<TernTask> {
+    // SAFETY: the caller passes a live connection.
+    let connection = unsafe { &*connection };
+    // SAFETY: `path` is valid during this call.
+    let path = unsafe { path.to_text() };
+    let looking = connection.agents.folder(&path);
+    // SAFETY: `out` stays valid for as long as the task exists.
+    let out = unsafe { Out::new(out) };
+    // SAFETY: `error` stays valid for as long as the task exists.
+    let error = unsafe { Out::new(error) };
+    task(
+        async move { looking.await.map(|folder| json(&folder)) },
+        out,
+        error,
+    )
+}
+
+/// Lists the agents on the server that Tern started, on this phone or another.
+///
+/// # Arguments
+/// - `connection`: the connection to ask on.
+/// - `out`: gets them as JSON, a list of objects with an `id`, `isRunning`, a `name` and a
+///   `folder`, to free with `tern_buffer_free`. Set only on success. NULL if nobody wants it.
+/// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
+///   nobody wants it.
+///
+/// # Returns
+/// A task to poll with `tern_task_poll` and to free with `tern_task_free`. Never NULL.
+///
+/// # Errors
+/// - `AgentFailed`: the server didn't list them to the end.
+/// - `AgentSilent`: the server didn't answer in time.
+/// - `ChannelRefused`: the server refused to open a channel. The detail says why.
+/// - `ExecRefused`: the server refused the command.
+/// - `ConnectionClosed`, or what `tern_connection_wait_closed` reports: the connection ended.
+/// - `Internal`: something in this library went wrong.
+///
+/// # Safety
+/// `connection` must point to a live connection. `out` and `error` must each be NULL or valid for
+/// writes from any thread until the task has finished or is freed.
+#[must_use]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tern_agents_list(
+    connection: *const TernConnection,
+    out: *mut TernBuffer,
+    error: *mut Option<Box<TernError>>,
+) -> NonNull<TernTask> {
+    // SAFETY: the caller passes a live connection.
+    let listing = unsafe { &*connection }.agents.list();
+    // SAFETY: `out` stays valid for as long as the task exists.
+    let out = unsafe { Out::new(out) };
+    // SAFETY: `error` stays valid for as long as the task exists.
+    let error = unsafe { Out::new(error) };
+    task(
+        async move { listing.await.map(|agents| json(&agents)) },
+        out,
+        error,
+    )
+}
+
+/// What it takes to start an agent. All of it is UTF-8, and borrowed during the call.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct TernAgentStart {
+    /// What to call it from here on: letters, digits and hyphens, and nothing that was used before.
+    pub id: TernSlice,
+    /// The agent's name, for people. One line.
+    pub name: TernSlice,
+    /// The folder it works in. `~` is the user's home.
+    pub folder: TernSlice,
+    /// The command line that speaks ACP, for the user's shell. One line.
+    pub command: TernSlice,
+    /// Where tmux is on the host. Empty to let the agent end with its connection.
+    pub tmux_path: TernSlice,
+    /// The name of the tmux server's socket. It has to be another one than for `tern_tmux_open`.
+    pub tmux_socket: TernSlice,
+}
+
+/// Starts an agent. It runs until it's stopped, or without tmux only while Tern is attached to it.
+///
+/// # Arguments
+/// - `connection`: the connection to start it on.
+/// - `start`: what to start, and where.
+/// - `out`: gets the full path of the folder as UTF-8, to free with `tern_buffer_free`. Set only on
+///   success. NULL if nobody wants it.
+/// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
+///   nobody wants it.
+///
+/// # Returns
+/// A task to poll with `tern_task_poll` and to free with `tern_task_free`. Never NULL.
+///
+/// # Errors
+/// - `FolderMissing`: there is no such folder, or the user may not enter it.
+/// - `AgentFailed`: the server couldn't start it. The detail is its reason, if it gave one. A
+///   program that isn't there only shows once Tern is attached.
+/// - `AgentSilent`: the server didn't answer in time.
+/// - `ChannelRefused`: the server refused to open a channel. The detail says why.
+/// - `ExecRefused`: the server refused the command.
+/// - `ConnectionClosed`, or what `tern_connection_wait_closed` reports: the connection ended.
+/// - `Internal`: the ID isn't valid, or something in this library went wrong.
+///
+/// # Safety
+/// `connection` must point to a live connection. The text in `start` must be readable, and not
+/// change, during the call. `out` and `error` must each be NULL or valid for writes from any thread
+/// until the task has finished or is freed.
+#[must_use]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tern_agents_start(
+    connection: *const TernConnection,
+    start: TernAgentStart,
+    out: *mut TernBuffer,
+    error: *mut Option<Box<TernError>>,
+) -> NonNull<TernTask> {
+    // SAFETY: the caller passes a live connection.
+    let connection = unsafe { &*connection };
+    // SAFETY: the ID is valid during this call.
+    let id = unsafe { start.id.to_text() };
+    // SAFETY: the name is valid during this call.
+    let name = unsafe { start.name.to_text() };
+    // SAFETY: the folder is valid during this call.
+    let folder = unsafe { start.folder.to_text() };
+    // SAFETY: the command is valid during this call.
+    let command = unsafe { start.command.to_text() };
+    // SAFETY: the path is valid during this call.
+    let path = unsafe { start.tmux_path.to_text() };
+    // SAFETY: the socket's name is valid during this call.
+    let socket = unsafe { start.tmux_socket.to_text() };
+    let starting = connection.agents.start(&Start {
+        id,
+        name,
+        folder,
+        command,
+        tmux: (!path.is_empty()).then_some(KeepingTmux { path, socket }),
+    });
+    // SAFETY: `out` stays valid for as long as the task exists.
+    let out = unsafe { Out::new(out) };
+    // SAFETY: `error` stays valid for as long as the task exists.
+    let error = unsafe { Out::new(error) };
+    let folder = async move {
+        let folder = starting.await?;
+        Ok(TernBuffer::new(folder.into_bytes()))
+    };
+    task(folder, out, error)
+}
+
+/// Stops agents, and deletes what the server kept of them. The sessions that the agents saved
+/// themselves stay.
+///
+/// # Arguments
+/// - `connection`: the connection to use.
+/// - `ids`: their IDs as UTF-8, one per line. Those that aren't there are fine.
+/// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
+///   nobody wants it.
+///
+/// # Returns
+/// A task to poll with `tern_task_poll` and to free with `tern_task_free`. Never NULL.
+///
+/// # Errors
+/// - `AgentFailed`: the server couldn't do it.
+/// - `AgentSilent`: the server didn't answer in time.
+/// - `ChannelRefused`: the server refused to open a channel. The detail says why.
+/// - `ExecRefused`: the server refused the command.
+/// - `ConnectionClosed`, or what `tern_connection_wait_closed` reports: the connection ended.
+/// - `Internal`: something in this library went wrong.
+///
+/// # Safety
+/// `connection` must point to a live connection. `ids` must be readable, and not change, during the
+/// call. `error` must be NULL or valid for writes from any thread until the task has finished or is
+/// freed.
+#[must_use]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tern_agents_stop(
+    connection: *const TernConnection,
+    ids: TernSlice,
+    error: *mut Option<Box<TernError>>,
+) -> NonNull<TernTask> {
+    // SAFETY: the caller passes a live connection.
+    let connection = unsafe { &*connection };
+    // SAFETY: `ids` is valid during this call.
+    let ids = unsafe { ids.to_text() };
+    let ids: Vec<_> = ids.lines().collect();
+    let stopping = connection.agents.stop(&ids);
+    // SAFETY: there is no result to write, and NULL is always fine.
+    let out = unsafe { Out::new(ptr::null_mut()) };
+    // SAFETY: `error` stays valid for as long as the task exists.
+    let error = unsafe { Out::new(error) };
+    task(stopping, out, error)
+}
+
+/// An agent that Tern is attached to.
+#[derive(Debug)]
+pub struct TernAgent(Arc<Agent>);
+
+/// Attaches to an agent, or starts it now if it has no tmux.
+///
+/// # Arguments
+/// - `connection`: the connection to use.
+/// - `id`: the agent's ID, as UTF-8. It is copied.
+/// - `previous`: an attachment to the same agent, of a connection that may be gone, to go on from
+///   there: only what is new since then will be read. It closes. It still has to be freed. NULL if
+///   there is none, to read the conversation from its start.
+/// - `out`: gets the agent, to free with `tern_agent_free`. Set only on success. NULL if nobody
+///   wants it, which lets go of it.
+/// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if
+///   nobody wants it.
+///
+/// # Returns
+/// A task to poll with `tern_task_poll` and to free with `tern_task_free`. Never NULL.
+///
+/// # Errors
+/// An agent that isn't there is no error: reading it says so.
+/// - `ChannelRefused`: the server refused to open a channel. The detail says why.
+/// - `ExecRefused`: the server refused the command.
+/// - `ConnectionClosed`, or what `tern_connection_wait_closed` reports: the connection ended.
+/// - `Internal`: the ID isn't valid, or something in this library went wrong.
+///
+/// # Safety
+/// `connection` must point to a live connection, and `previous` must be NULL or point to a live
+/// agent. `id` must be readable, and not change, during the call. `out` and `error` must each be
+/// NULL or valid for writes from any thread until the task has finished or is freed.
+#[must_use]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tern_agent_open(
+    connection: *const TernConnection,
+    id: TernSlice,
+    previous: *const TernAgent,
+    out: *mut Option<Box<TernAgent>>,
+    error: *mut Option<Box<TernError>>,
+) -> NonNull<TernTask> {
+    // SAFETY: the caller passes NULL or a live agent.
+    let previous = unsafe { previous.as_ref() }.map(|agent| agent.0.clone());
+    // SAFETY: the caller passes a live connection.
+    let connection = unsafe { &*connection };
+    // SAFETY: `id` is valid during this call.
+    let id = unsafe { id.to_text() };
+    let opening = connection.agents.open(&id, previous);
+    // SAFETY: `out` stays valid for as long as the task exists.
+    let out = unsafe { Out::new(out) };
+    // SAFETY: `error` stays valid for as long as the task exists.
+    let error = unsafe { Out::new(error) };
+    object_task(opening, TernAgent, out, error)
+}
+
+/// Waits for news from an agent. Nothing comes until all that happened before is read.
+///
+/// # Arguments
+/// - `agent`: the agent to read. One read at a time. Closing or freeing it ends the read.
+/// - `changes`: gets the changes as JSON, a list with at least one, to free with
+///   `tern_buffer_free`. After one of the type `closed` there is nothing more to read. NULL if
+///   nobody wants them, which loses them.
+///
+/// # Returns
+/// A task to poll with `tern_task_poll` and to free with `tern_task_free`. Never NULL.
+///
+/// # Safety
+/// `agent` must point to a live agent. `changes` must be NULL or valid for writes from any thread
+/// until the task has finished or is freed.
+#[must_use]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tern_agent_read(
+    agent: *const TernAgent,
+    changes: *mut TernBuffer,
+) -> NonNull<TernTask> {
+    // SAFETY: the caller passes a live agent.
+    let agent = unsafe { &*agent }.0.clone();
+    // SAFETY: `changes` stays valid for as long as the task exists.
+    let changes = unsafe { Out::new(changes) };
+    TernTask::new(async move { changes.set(json(&agent.read().await)) }).into_raw()
+}
+
+/// Does what the user wants with an agent. What comes of it is among the changes. If the connection
+/// is lost before the agent has heard of it, it will once Tern attaches again.
+///
+/// # Arguments
+/// - `agent`: the agent.
+/// - `action`: what to do as JSON, an object with a `type`. It is copied.
+///
+/// # Returns
+/// False if that isn't possible right now, or the action makes no sense. Then nothing happens.
+///
+/// # Safety
+/// `agent` must point to a live agent. `action` must be readable, and not change, during the call.
+#[must_use]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tern_agent_act(agent: *const TernAgent, action: TernSlice) -> bool {
+    // SAFETY: the caller passes a live agent.
+    let agent = unsafe { &*agent };
+    // SAFETY: `action` is valid during this call.
+    let action = unsafe { action.bytes() };
+    serde_json::from_slice(action).is_ok_and(|action: Action| agent.0.act(action))
+}
+
+/// Lets go of an agent. It goes on, unless it has no tmux. Reading it ends at once.
+///
+/// # Arguments
+/// - `agent`: the agent. If it's closed already, nothing happens.
+///
+/// # Safety
+/// `agent` must point to a live agent.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tern_agent_close(agent: *const TernAgent) {
+    // SAFETY: the caller passes a live agent.
+    unsafe { &*agent }.0.close();
+}
+
+/// Lets go of an agent, if that hasn't happened yet, and frees it.
+///
+/// # Arguments
+/// - `agent`: the agent to free. NULL is fine, and nothing happens.
+///
+/// # Safety
+/// `agent` must be NULL or an agent from this library that nobody freed yet. Nobody may be using
+/// it, and nobody may use it again. Its tasks may still be running.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tern_agent_free(agent: Option<NonNull<TernAgent>>) {
+    if let Some(agent) = agent {
+        // SAFETY: the caller owns it, so it's live.
+        unsafe { tern_agent_close(agent.as_ptr()) };
+    }
+    // SAFETY: the caller owns it, and nobody uses it again.
+    unsafe { free(agent) };
+}
+
 // Swift passes these between threads as `nonisolated(unsafe)`. Its compiler takes that on trust, so
 // this one checks it.
 const _: () = {
@@ -1844,6 +2267,7 @@ const _: () = {
     used_by_many_threads::<TernKey>();
     used_by_many_threads::<TernConnection>();
     used_by_many_threads::<TernChannel>();
+    used_by_many_threads::<TernAgent>();
     used_by_one_thread_at_a_time::<TernTask>();
     used_by_one_thread_at_a_time::<TernReceiveReply>();
     used_by_one_thread_at_a_time::<TernSendReply>();
@@ -1855,7 +2279,6 @@ const _: () = {
 /// them.
 #[cfg(test)]
 mod tests {
-    use std::ptr;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::thread::{self, Thread};
@@ -2017,6 +2440,7 @@ mod tests {
             tern_key_free(None);
             tern_connection_free(None);
             tern_channel_free(None);
+            tern_agent_free(None);
             let nothing = TernSlice::default();
             assert!(nothing.data.is_null());
             assert!(nothing.bytes().is_empty());
@@ -2135,6 +2559,12 @@ mod tests {
         assert_eq!(bytes(found.found.path), b"/usr/bin/tmux");
         assert_eq!(bytes(found.found.version), b"3.5a");
         assert!(found.custom.path.data.is_none());
+    }
+
+    #[test]
+    fn lists_go_to_c_as_json() {
+        let buffer = json(&["a \"b\"", "é"]);
+        assert_eq!(bytes(buffer), r#"["a \"b\"","é"]"#.as_bytes());
     }
 
     #[test]

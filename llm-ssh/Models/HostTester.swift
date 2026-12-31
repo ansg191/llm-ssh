@@ -3,7 +3,7 @@ import Observation
 import SwiftData
 
 /// Tries a host's settings from the editor before they're saved: connects once, checks the host
-/// key like a real session would, reads the OS and version, and looks for tmux.
+/// key like a real session would, reads the OS and version, and looks for tmux and coding agents.
 @Observable
 final class HostTester {
   enum State: Equatable {
@@ -27,6 +27,8 @@ final class HostTester {
   struct Findings {
     var os: OSDetector.Result?
     var tmux: TmuxDetection?
+    /// The programs of coding agents.
+    var agents: [FoundProgram]?
   }
 
   private(set) var state: State = .idle
@@ -129,9 +131,14 @@ final class HostTester {
       let os = try? await connection?.exec(OSDetector.command, timeout: .seconds(15))
       // On its own, since csh and its kin can't read it.
       let tmux = try? await connection?.findTmux(customPath: settings.tmuxPath)
+      let agents = try? await connection?.findPrograms(KnownAgent.programs)
       connection?.close()
       guard attempt == self.attempt else { return }
-      let findings = Findings(os: (os?.output).flatMap(OSDetector.parse), tmux: tmux)
+      let findings = Findings(
+        os: (os?.output).flatMap(OSDetector.parse),
+        tmux: tmux,
+        agents: agents
+      )
       onDetected(findings)
       state = .succeeded(Self.report(findings, settings: settings))
     } catch {

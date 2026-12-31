@@ -37,6 +37,19 @@ struct CommandResultTests {
     #expect(AIBackend.timeLimit(requested) == expected)
   }
 
+  /// Fish has escapes in single quotes, so a backslash has to stay out of them.
+  @Test(
+    arguments: [
+      ("it's", #"'it'\''s'"#),
+      (#"a\'; id; #"#, #"'a'"\\"''\''; id; #'"#),
+      (#"\n"#, #"''"\\"'n'"#),
+      ("", "''"),
+    ]
+  )
+  func quotesForEveryShell(text: String, expected: String) {
+    #expect(ShellSession.shellQuote(text) == expected)
+  }
+
   @Test func safetyModelLength() {
     #expect(AIBackend.mayAskSafetyModel(String(repeating: "a", count: 2_000)))
     #expect(!AIBackend.mayAskSafetyModel(String(repeating: "a", count: 2_001)))

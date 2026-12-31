@@ -3,9 +3,9 @@
 use std::collections::VecDeque;
 use std::mem;
 
-use crate::error;
+use crate::{error, remote};
 
-use super::command::{self, MARKER, SIGN_OF_LIFE};
+use super::command::{MARKER, SIGN_OF_LIFE};
 use super::control::{self, Message, Parser};
 use super::screen::{self, Screen, State};
 use super::server::Size;
@@ -550,7 +550,7 @@ impl Conversation {
 
     fn set_up(&mut self) {
         self.has_set_up = true;
-        let target = command::quote(&format!("={}:", self.session));
+        let target = remote::quote(&format!("={}:", self.session));
         self.request(
             Purpose::SetUp,
             &[

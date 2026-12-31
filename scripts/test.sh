@@ -32,6 +32,10 @@ work="$(mktemp -d)"
 sshd_pid=""
 cleanup() {
   if [ -n "$sshd_pid" ]; then kill "$sshd_pid" 2>/dev/null || true; fi
+  # Tests that were cut off leave their agents behind as well.
+  for pid in "$work"/state/tern/agents/*/pid; do
+    [ -f "$pid" ] && kill "$(cat "$pid")" 2>/dev/null || true
+  done
   if [ "$server" = local ] && [ -n "${tmux:-}" ]; then
     # Tests that were cut off leave their tmux server behind, and tmux leaves its sockets.
     for socket in "/tmp/tmux-$(id -u)/tern-test-$port-"*; do
@@ -63,6 +67,7 @@ case "$server" in
     user=tern
     os=Alpine
     tmux=1
+    agent=/usr/local/bin/acp-agent
     ;;
   local)
     ssh-keygen -q -t ecdsa -b 384 -N '' -C tern-tests-host -f "$work/host_key"
@@ -83,15 +88,17 @@ StrictModes no
 PerSourcePenalties no
 # The tests type into shells and kill them. With an empty configuration for zsh, they leave your
 # history alone, and a lock on it that a killed shell leaves behind can't hold up the next ones.
-SetEnv ZDOTDIR=$work/shell
+# Coding agents, and the one for the tests, keep their files out of your home as well.
+SetEnv ZDOTDIR=$work/shell XDG_STATE_HOME=$work/state ACP_AGENT_HOME=$work/state
 EOF
-    mkdir "$work/shell"
+    mkdir "$work/shell" "$work/state"
     echo "unset HISTFILE" > "$work/shell/.zshrc"
     /usr/sbin/sshd -D -e -f "$work/sshd_config" 2>"$work/sshd.log" &
     sshd_pid=$!
     user="$(id -un)"
     os=macOS
     tmux="$(command -v tmux >/dev/null && echo 1 || true)"
+    agent="$PWD/TestSupport/sshd/acp-agent"
     ;;
   *) echo "TERN_TEST_SSH_SERVER must be docker or local" >&2; exit 2 ;;
 esac
@@ -118,6 +125,7 @@ TEST_RUNNER_TERN_TEST_SSH_PORT="$port" \
 TEST_RUNNER_TERN_TEST_SSH_USER="$user" \
 TEST_RUNNER_TERN_TEST_SSH_OS="$os" \
 TEST_RUNNER_TERN_TEST_TMUX="$tmux" \
+TEST_RUNNER_TERN_TEST_AGENT="$agent" \
 TEST_RUNNER_TERN_TEST_SSH_KEY="$(encode "$work/key")" \
 TEST_RUNNER_TERN_TEST_SSH_OTHER_KEYS="$(encode "$work/key_p521"),$(encode "$work/key_rsa")" \
   xcodebuild "${action[@]}" -destination "$destination" ${extra[@]+"${extra[@]}"} "$@"

@@ -1094,10 +1094,15 @@ struct TmuxSessionTests: SessionTesting {
       )
       defer { shell.close() }
       let client = try #require(try await tmux.clients().first)
-      // Bursts of output, as from a build, with a line for each outside of tmux.
+      // Bursts of output, as from a build, with a line for each outside of tmux. It takes many to
+      // fill all buffers on the way. After those, a few show that the program still runs, and leave
+      // a small computer the time to answer.
       let log = "/tmp/\(tmux.socket)-log"
       let loop = """
-        while :; do head -c 60000 /dev/zero | tr '\\0' x; echo burst >>\(log); done
+        x=$(head -c 600000 /dev/zero | tr '\\0' x); \
+        burst() { printf %s "$x"; echo burst >>\(log); sleep $1; }; \
+        for i in $(seq 100); do burst 0.05; done; \
+        while :; do burst 0.2; done
         """
       let target = "-t '=tern-stalled:'"
       try await tmux.run("send-keys \(target) -l \(ShellSession.shellQuote(loop))")
@@ -1238,7 +1243,10 @@ struct TmuxSessionTests: SessionTesting {
       try await connect()
       let tab = try #require(session.selectedTab)
       // More than fits in one command, and with characters that mean something to tmux and shells.
-      let text = String(repeating: "a;b \\ 'c' \"d\" #{e} é 😀 ~", count: 40)
+      // In several lines, because macOS drops what a line has over 1024 bytes if the shell isn't
+      // back at its prompt yet.
+      let line = String(repeating: "a;b \\ 'c' \"d\" #{e} é 😀 ~", count: 10)
+      let text = Array(repeating: line, count: 4).joined(separator: "\r")
       type("cat >/dev/null <<'END'; echo read-$((1+1))\r", in: tab)
       type("END\r", in: tab)
       try await waitForScreen(tab, toShow: "read-2")
@@ -1257,7 +1265,7 @@ struct TmuxSessionTests: SessionTesting {
 /// A server that was told to quit takes its time if a client is stuck, and would turn the next test
 /// away. scripts/test.sh ends those that are left, and goes by the start of the socket's name.
 nonisolated struct TmuxTestServer {
-  let socket = "tern-test-\(TestServer.port ?? 0)-\(UUID().uuidString.prefix(8))"
+  var socket = "tern-test-\(TestServer.port ?? 0)-\(UUID().uuidString.prefix(8))"
 
   /// Looks for the server's tmux.
   ///

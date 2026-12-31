@@ -1,10 +1,8 @@
 //! The command lines that talk to tmux on a server, and what they print.
 //!
-//! Every command line parses the same in sh, bash, zsh and fish, whichever is the user's login
-//! shell. That takes scripts without `\\` and `\'`, the two escapes that fish knows in between
-//! single quotes.
+//! The `remote` module says what keeps the scripts readable for every shell.
 
-use crate::error;
+use crate::{error, remote};
 
 use super::server::{Program, Search, Server, Size};
 
@@ -248,24 +246,10 @@ fi
 exit 0
 "##;
 
-/// Single-quotes a string, for a shell or for tmux itself.
-#[must_use]
-pub fn quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
-}
-
-/// The command line that runs a script with `arguments` from `$1` on.
-fn script(script: &str, arguments: &[&str]) -> String {
-    let words = ["/bin/sh", "-c", &quote(script.trim_ascii()), "tern"].map(str::to_owned);
-    let arguments = arguments.iter().map(|argument| quote(argument));
-    let words: Vec<_> = words.into_iter().chain(arguments).collect();
-    words.join(" ")
-}
-
 /// The command line that looks for tmux, also at a path that the user gave.
 #[must_use]
 pub fn find(custom_path: &str) -> String {
-    script(FIND, &[custom_path]) + " </dev/null"
+    remote::script(FIND, &[custom_path]) + " </dev/null"
 }
 
 impl Server {
@@ -306,7 +290,7 @@ impl Server {
     }
 
     fn script(&self, text: &str, arguments: &[&str]) -> String {
-        script(
+        remote::script(
             text,
             &[&[self.path.as_str(), &self.socket], arguments].concat(),
         )
@@ -443,9 +427,7 @@ mod tests {
     }
 
     #[test]
-    fn quotes_for_every_shell() {
-        assert_eq!(quote("it's"), r"'it'\''s'");
-        assert_eq!(quote(""), "''");
+    fn quotes_what_comes_from_outside() {
         let command = server().end_command(&["one".to_owned(), "two".to_owned()]);
         assert!(command.starts_with("/bin/sh -c '"));
         assert!(
@@ -454,33 +436,10 @@ mod tests {
         );
     }
 
-    /// In single quotes, fish changes these two, and the other shells don't.
-    #[test]
-    fn scripts_have_nothing_that_fish_reads_differently() {
-        for script in [FIND, START, SHELL, LIST, END, OCCUPANT] {
-            assert!(
-                !script.contains(r"\\") && !script.contains(r"\'"),
-                "{script}"
-            );
-        }
-    }
-
-    /// The sh of a system can be any of these, and ksh is the pickiest.
     #[test]
     #[cfg_attr(miri, ignore = "runs a shell")]
     fn every_shell_can_read_the_scripts() {
-        let shells = ["sh", "bash", "dash", "zsh", "ksh"].map(|name| format!("/bin/{name}"));
-        let installed = shells.iter().filter(|shell| fs::exists(shell).unwrap());
-        for shell in installed {
-            for script in [FIND, START, SHELL, LIST, END, OCCUPANT] {
-                let output = Command::new(shell)
-                    .args(["-n", "-c", script])
-                    .output()
-                    .unwrap();
-                let complaint = String::from_utf8_lossy(&output.stderr);
-                assert!(output.status.success(), "{shell}: {complaint}\n{script}");
-            }
-        }
+        remote::tests::assert_readable(&[FIND, START, SHELL, LIST, END, OCCUPANT]);
     }
 
     #[test]
@@ -676,7 +635,7 @@ mod tests {
             let output = run(&format!("name-{name}"), &stand_in, |server| {
                 let tmux = Path::new(&server.path);
                 unix::fs::symlink(tmux, tmux.with_file_name("ps")).unwrap();
-                let directory = quote(tmux.parent().unwrap().to_str().unwrap());
+                let directory = remote::quote(tmux.parent().unwrap().to_str().unwrap());
                 let command = server.occupant_command("tern-1");
                 format!("PATH={directory}:$PATH {command} 2>&1")
             });

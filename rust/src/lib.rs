@@ -9,7 +9,8 @@
 //! - **Secrets at rest.** The Keychain, Face ID and the Secure Enclave. A key in the enclave signs
 //!   through a callback.
 //!
-//! It also runs tmux on the server, for shells that go on without a connection.
+//! It also runs tmux on the server, for shells that go on without a connection, and talks to coding
+//! agents there.
 // Without `clippy::exhaustive_structs`: callers fill in most of the structs themselves, and in C a
 // new field breaks them either way. The ones that only Rust fills in are `non_exhaustive`.
 #![warn(
@@ -23,11 +24,13 @@
     clippy::unwrap_used
 )]
 
+mod agents;
 mod algorithms;
 mod error;
 pub mod ffi;
 mod keys;
 mod object;
+mod remote;
 mod ssh;
 mod task;
 // Miri can't run AWS-LC, which is C and assembly.

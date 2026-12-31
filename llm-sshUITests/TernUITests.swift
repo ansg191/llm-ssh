@@ -170,10 +170,10 @@ struct TernUITests {
       text(containing: "Found \(os)", in: app).waitForExistence(timeout: 20),
       "Screen: \(screenText(app))"
     )
-    #expect(
-      app.buttons.containing(NSPredicate(format: "label CONTAINS %@", os)).firstMatch.exists
-        || app.staticTexts[os].exists
-    )
+    // The form only has the rows that are on the screen.
+    let row = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", os)).firstMatch
+    for _ in 0..<5 where !row.exists && !app.staticTexts[os].exists { app.swipeUp() }
+    #expect(row.exists || app.staticTexts[os].exists)
   }
 
   @Test func showsEachFeaturesDefaultModel() {
@@ -207,5 +207,56 @@ struct TernUITests {
     field.tap()
     field.typeText("check disk space")
     #expect(app.buttons["Start task"].waitForExistence(timeout: Self.patience))
+  }
+
+  @Test func agentsStartEmpty() {
+    let app = launch()
+    defer { close(app) }
+    app.buttons["Agents"].firstMatch.tap()
+    #expect(app.staticTexts["No agent sessions yet"].waitForExistence(timeout: Self.patience))
+    app.buttons["New session"].firstMatch.tap()
+    #expect(
+      text(containing: "Add a host first", in: app).waitForExistence(timeout: Self.patience),
+      "The sheet shows: \(screenText(app))"
+    )
+  }
+
+  @Test func listsAgentSessionsByWhatTheyNeed() {
+    let app = launch(["-sample-data", "-sample-agents"])
+    defer { close(app) }
+    app.buttons["Agents"].firstMatch.tap()
+    for label in ["Add a health check to the API", "Wants to run npm test", "opencode on web-01"] {
+      #expect(
+        text(containing: label, in: app).waitForExistence(timeout: Self.patience),
+        "\(label) is missing. The screen shows: \(screenText(app))"
+      )
+    }
+    // Nothing is connected, so nobody knows whether that one still works.
+    #expect(text(containing: "Was working when you disconnected", in: app).exists)
+    #expect(text(containing: "Update the dependencies", in: app).exists)
+  }
+
+  @Test func turnsAHostsAgentsOff() {
+    let app = launch(["-sample-data", "-sample-agents"])
+    defer { close(app) }
+    let host = text(containing: "web-01", in: app)
+    #expect(host.waitForExistence(timeout: Self.patience))
+    host.press(forDuration: 1)
+    let edit = app.buttons["Edit"].firstMatch
+    #expect(edit.waitForExistence(timeout: Self.patience))
+    edit.tap()
+    #expect(app.navigationBars["Edit host"].waitForExistence(timeout: Self.patience))
+    let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Agents, '")).firstMatch
+    for _ in 0..<5 where !row.isHittable { app.swipeUp() }
+    #expect(row.label == "Agents, 3 on")
+    row.tap()
+    let toggle = app.switches.matching(NSPredicate(format: "label BEGINSWITH 'goose'")).firstMatch
+    #expect(toggle.waitForExistence(timeout: Self.patience), "The page shows: \(screenText(app))")
+    // Claude Code is there, but not its adapter.
+    #expect(text(containing: "Needs adapter", in: app).exists)
+    toggle.switches.firstMatch.tap()
+    app.navigationBars.buttons.firstMatch.tap()
+    #expect(row.waitForExistence(timeout: Self.patience))
+    #expect(row.label == "Agents, 2 on")
   }
 }

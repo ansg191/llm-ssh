@@ -5,8 +5,12 @@ import SwiftData
 /// Every SwiftData model the app stores.
 enum AppSchema {
   static let models: [any PersistentModel.Type] = [
-    HostRecord.self, HostGroupRecord.self, IdentityRecord.self, KnownHostRecord.self,
+    HostRecord.self,
+    HostGroupRecord.self,
+    IdentityRecord.self,
+    KnownHostRecord.self,
     TaskRecord.self,
+    AgentSessionRecord.self,
   ]
 }
 
@@ -78,6 +82,10 @@ final class HostRecord {
   var tmuxDetectionData: Data = Data()
   /// `KeptTabs` in JSON, or empty.
   var keptTabsData: Data = Data()
+  /// `HostAgents` in JSON, or empty.
+  var agentsData: Data = Data()
+  @Relationship(deleteRule: .cascade, inverse: \AgentSessionRecord.host)
+  var agentSessions: [AgentSessionRecord]? = []
 
   init(
     name: String = "",
@@ -354,6 +362,75 @@ final class KnownHostRecord {
   var fingerprint: String { presentedKey.fingerprint }
 }
 
+/// A message to a coding agent.
+nonisolated struct AgentMessage: Codable, Equatable, Identifiable, Sendable {
+  /// Tells whether the agent has it, so that it never gets it twice.
+  var id = UUID()
+  var text: String
+}
+
+/// A session with a coding agent on a host.
+///
+/// The conversation isn't in here: the agent has it, and tells it again.
+@Model
+final class AgentSessionRecord {
+  var recordID: UUID = UUID()
+  var host: HostRecord?
+  /// Which `CodingAgent` it is.
+  var agentID: String = ""
+  var agentName: String = ""
+  var command: String = ""
+  var loginCommand: String?
+  /// What Tern started the agent as, or empty if it's stopped.
+  var holderID: String = ""
+  /// Whether the agent goes on without a connection.
+  var isKept: Bool = false
+  /// The address of the server that the agent was started on.
+  var address: String = ""
+  /// The agent's own name for the session, or empty if it hasn't made it yet.
+  var sessionID: String = ""
+  /// Empty until the agent or the user has said something.
+  var title: String = ""
+  var folder: String = ""
+  var phaseRaw: String = AgentState.Phase.starting.rawValue
+  /// What it's about right now, in a line.
+  var preview: String = ""
+  /// `messages`, as JSON.
+  private var messagesData: Data = Data()
+  /// When something last happened.
+  var updatedAt: Date = Date.now
+  var createdAt: Date = Date.now
+
+  init(agent: CodingAgent) {
+    agentID = agent.id
+    agentName = agent.name
+    command = agent.command
+    loginCommand = agent.loginCommand
+  }
+
+  /// Where the conversation stood when Tern last heard of it.
+  var phase: AgentState.Phase {
+    get { AgentState.Phase(rawValue: phaseRaw) ?? .idle }
+    set { phaseRaw = newValue.rawValue }
+  }
+
+  /// What the user wrote and the agent may not have yet, the oldest first.
+  var messages: [AgentMessage] {
+    get { (try? JSONDecoder().decode([AgentMessage].self, from: messagesData)) ?? [] }
+    set {
+      guard let data = try? JSONEncoder().encode(newValue) else { return }
+      messagesData = data
+    }
+  }
+
+  var agent: CodingAgent {
+    CodingAgent(id: agentID, name: agentName, command: command, loginCommand: loginCommand)
+  }
+
+  /// What to call the session in lists.
+  var displayTitle: String { title.isEmpty ? "New session" : title }
+}
+
 // MARK: - Sample and preview data
 
 enum SampleData {
@@ -430,6 +507,62 @@ enum SampleData {
     )
     try? context.save()
   }
+
+  /// Adds coding agents and sessions with them to the demo hosts, for previews and UI tests.
+  static func insertAgents(into context: ModelContext) {
+    let hosts = (try? context.fetch(FetchDescriptor<HostRecord>())) ?? []
+    guard let web = hosts.first(where: { $0.name == "web-01" }),
+      let nas = hosts.first(where: { $0.name == "homelab-nas" })
+    else { return }
+    web.agents.programs = [
+      FoundProgram(name: "opencode", path: "/home/agupta/.opencode/bin/opencode"),
+      FoundProgram(name: "fx", path: "/usr/local/bin/fx"),
+      FoundProgram(name: "claude", path: "/home/agupta/.local/bin/claude"),
+    ]
+    web.agents.add(name: "goose", command: "goose acp")
+    nas.agents.programs = [FoundProgram(name: "opencode", path: "/usr/local/bin/opencode")]
+
+    func add(
+      _ title: String,
+      agent index: Int = 0,
+      on host: HostRecord,
+      phase: AgentState.Phase,
+      preview: String = "",
+      minutesAgo: Double
+    ) {
+      let record = AgentSessionRecord(agent: host.agents.all[index])
+      context.insert(record)
+      record.host = host
+      record.title = title
+      record.phase = phase
+      record.preview = preview
+      record.folder = "/home/agupta/src/api"
+      record.sessionID = title
+      record.address = host.address
+      if phase.isBusy {
+        record.holderID = UUID().uuidString.lowercased()
+        record.isKept = true
+      }
+      record.updatedAt = Date.now.addingTimeInterval(-60 * minutesAgo)
+    }
+
+    add(
+      "Add a health check to the API",
+      on: web,
+      phase: .needsYou,
+      preview: "Wants to run npm test",
+      minutesAgo: 2
+    )
+    add(
+      "Find out why backups are slow",
+      on: nas,
+      phase: .working,
+      preview: "Reading the logs of the last run",
+      minutesAgo: 12
+    )
+    add("Update the dependencies", agent: 1, on: web, phase: .idle, minutesAgo: 180)
+    try? context.save()
+  }
 }
 
 @MainActor
@@ -448,6 +581,7 @@ enum PreviewContainer {
       fatalError("Couldn't set up the preview data: \(error)")
     }
     SampleData.insert(into: container.mainContext)
+    SampleData.insertAgents(into: container.mainContext)
     let identity = IdentityRecord(
       name: "preview p384",
       kind: .ecdsaP384,

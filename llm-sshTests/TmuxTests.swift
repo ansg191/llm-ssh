@@ -353,6 +353,13 @@ struct PersistentTabsTests {
     #expect(saved.tmux == .available(Self.tmux))
     #expect(saved.keptTabs == host.keptTabs)
     #expect(KeptTabsText.deletion(of: saved).hasSuffix("Your tab keeps running on the server."))
+    let agent = AgentSessionRecord(agent: CodingAgent(id: "fx", name: "fx", command: "fx acp"))
+    saved.modelContext?.insert(agent)
+    agent.host = saved
+    #expect(!KeptTabsText.deletion(of: saved).contains("coding agent"))
+    agent.holderID = "a"
+    agent.isKept = true
+    #expect(KeptTabsText.deletion(of: saved).contains("A coding agent keeps running there."))
     host.tmuxDetection = nil
     #expect(host.tmux == .notChecked)
   }
