@@ -26,17 +26,28 @@ enum LLMProvider: String, CaseIterable, Identifiable {
 ///
 /// The raw value is the API model ID.
 enum ClaudeModelChoice: String, CaseIterable, Identifiable {
-  case opus55 = "claude-opus-5-5"
-  case sonnet55 = "claude-sonnet-5-5"
+  case opus56 = "claude-opus-5-6"
+  case sonnet56 = "claude-sonnet-5-6"
   case haiku55 = "claude-haiku-5-5"
   case fable52 = "claude-fable-5-2"
+
+  /// The model for an ID saved in the settings, maybe by an older version of Tern.
+  ///
+  /// A model that Tern no longer offers becomes the one that replaced it.
+  init?(savedID: String) {
+    switch savedID {
+    case "claude-opus-5-5": self = .opus56
+    case "claude-sonnet-5-5": self = .sonnet56
+    default: self.init(rawValue: savedID)
+    }
+  }
 
   var id: String { rawValue }
 
   var displayName: String {
     switch self {
-    case .opus55: "Claude Opus 5.5"
-    case .sonnet55: "Claude Sonnet 5.5"
+    case .opus56: "Claude Opus 5.6"
+    case .sonnet56: "Claude Sonnet 5.6"
     case .haiku55: "Claude Haiku 5.5"
     case .fable52: "Claude Fable 5.2"
     }
@@ -44,8 +55,8 @@ enum ClaudeModelChoice: String, CaseIterable, Identifiable {
 
   var shortName: String {
     switch self {
-    case .opus55: "Opus 5.5"
-    case .sonnet55: "Sonnet 5.5"
+    case .opus56: "Opus 5.6"
+    case .sonnet56: "Sonnet 5.6"
     case .haiku55: "Haiku 5.5"
     case .fable52: "Fable 5.2"
     }
@@ -54,8 +65,12 @@ enum ClaudeModelChoice: String, CaseIterable, Identifiable {
   /// Prices are per million input / output tokens, from Anthropic's price list.
   var summary: String {
     switch self {
-    case .opus55: "Recommended for server work. $4 / $20 per million tokens."
-    case .sonnet55: "Faster, half the price of Opus. $2 / $10."
+    case .opus56:
+      """
+      Recommended for server work. $4 / $20 per million tokens. Not available to \
+      zero-data-retention accounts.
+      """
+    case .sonnet56: "Faster, half the price of Opus. $2 / $10."
     case .haiku55: "Fastest and cheapest, for quick questions. $0.10 / $0.50."
     case .fable52:
       "Most capable, slower and pricier. $8 / $40. Not available to zero-data-retention accounts."
@@ -97,8 +112,8 @@ enum AIFeature: String, CaseIterable, Identifiable {
   /// The model a feature uses until the user picks one.
   var defaultModel: ClaudeModelChoice {
     switch self {
-    case .commandBar: .sonnet55
-    case .assistant, .tasks: .opus55
+    case .commandBar: .sonnet56
+    case .assistant, .tasks: .opus56
     case .safetyCheck: .haiku55
     }
   }
@@ -199,7 +214,7 @@ final class AppSettings {
     confirmTaskHosts = defaults.object(forKey: Key.confirmTaskHosts) as? Bool ?? false
     for feature in AIFeature.allCases {
       models[feature] =
-        ClaudeModelChoice(rawValue: defaults.string(forKey: feature.defaultsKey) ?? "")
+        ClaudeModelChoice(savedID: defaults.string(forKey: feature.defaultsKey) ?? "")
         ?? feature.defaultModel
     }
     for provider in LLMProvider.allCases

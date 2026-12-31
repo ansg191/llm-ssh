@@ -6,8 +6,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/anthropics/ClaudeForFoundationModels.git",
       "state" : {
-        "revision" : "0262e1a766c461a4268dcec656eca95dd74cebf8",
-        "version" : "0.2.3"
+        "revision" : "7c4dfda7a6aaa53c4ebe55a8751fdcb208f75684",
+        "version" : "0.2.4"
       }
     },
     {

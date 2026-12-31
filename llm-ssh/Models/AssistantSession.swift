@@ -593,20 +593,10 @@ final class AssistantSession {
 extension ClaudeModelChoice {
   var model: ClaudeModel {
     switch self {
-    case .opus55: .opus5_5
-    case .sonnet55: .sonnet5_5
+    case .opus56: .opus5_6
+    case .sonnet56: .sonnet5_6
     case .haiku55: .haiku5_5
-    // Not built into ClaudeForFoundationModels 0.2.3; same request surface as Fable 5.1.
-    case .fable52:
-      ClaudeModel(
-        id: rawValue,
-        capabilities: ClaudeModel.Capabilities(
-          effortLevels: [.low, .medium, .high, .xhigh, .max],
-          adaptiveThinking: true,
-          structuredOutput: true,
-          imageInput: true
-        )
-      )
+    case .fable52: .fable5_2
     }
   }
 

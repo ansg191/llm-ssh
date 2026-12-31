@@ -185,7 +185,7 @@ struct TernUITests {
     #expect(provider.waitForExistence(timeout: Self.patience))
     provider.tap()
     let expected = [
-      "commandBar": "Sonnet 5.5", "assistant": "Opus 5.5", "tasks": "Opus 5.5",
+      "commandBar": "Sonnet 5.6", "assistant": "Opus 5.6", "tasks": "Opus 5.6",
       "safetyCheck": "Haiku 5.5",
     ]
     for (feature, model) in expected {

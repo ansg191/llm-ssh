@@ -101,9 +101,9 @@ struct AppSettingsTests {
 
   @Test func eachFeatureHasItsOwnDefault() {
     let settings = AppSettings(defaults: freshDefaults())
-    #expect(settings.model(for: .commandBar) == .sonnet55)
-    #expect(settings.model(for: .assistant) == .opus55)
-    #expect(settings.model(for: .tasks) == .opus55)
+    #expect(settings.model(for: .commandBar) == .sonnet56)
+    #expect(settings.model(for: .assistant) == .opus56)
+    #expect(settings.model(for: .tasks) == .opus56)
     #expect(settings.model(for: .safetyCheck) == .haiku55)
   }
 
@@ -115,8 +115,23 @@ struct AppSettingsTests {
 
   @Test func theOldSingleModelSettingCarriesToTheAssistant() {
     let defaults = freshDefaults()
-    defaults.set(ClaudeModelChoice.sonnet55.rawValue, forKey: "settings.claudeModel")
-    #expect(AppSettings(defaults: defaults).model(for: .assistant) == .sonnet55)
+    defaults.set(ClaudeModelChoice.sonnet56.rawValue, forKey: "settings.claudeModel")
+    #expect(AppSettings(defaults: defaults).model(for: .assistant) == .sonnet56)
+  }
+
+  @Test func aRetiredChoiceBecomesItsReplacement() {
+    let defaults = freshDefaults()
+    // Neither is its feature's default, so falling back to the default would show.
+    defaults.set("claude-sonnet-5-5", forKey: "settings.claudeModel")
+    defaults.set("claude-opus-5-5", forKey: "settings.model.commandBar")
+    let settings = AppSettings(defaults: defaults)
+    #expect(settings.model(for: .assistant) == .sonnet56)
+    #expect(settings.model(for: .commandBar) == .opus56)
+  }
+
+  @Test(arguments: ClaudeModelChoice.allCases)
+  func theRequestedModelMatchesTheChoice(_ choice: ClaudeModelChoice) {
+    #expect(choice.model.id == choice.rawValue)
   }
 }
 
