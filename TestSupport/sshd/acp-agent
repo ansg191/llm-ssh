@@ -2,6 +2,7 @@
 # An agent that speaks just enough ACP for the tests, and does what the message says:
 #   ask    asks for permission to run a command, and says what the answer was
 #   slow   works for three seconds
+#   think  thinks for a second, a little at a time, and then answers
 #   wait   works until it is cancelled
 #   crash  complains and exits with status 3
 # To anything else it answers "You said: ...". It keeps its sessions in ~/.acp-agent, or in
@@ -59,6 +60,13 @@ prompt() {
       sleep 1
       chunk agent_message_chunk "$n "
     done
+    ;;
+  think)
+    for n in 1 2 3 4 5 6 7 8 9 10; do
+      sleep 0.1
+      chunk agent_thought_chunk "Thought $n. "
+    done
+    chunk agent_message_chunk "I thought about it."
     ;;
   wait)
     chunk agent_message_chunk "Waiting."
