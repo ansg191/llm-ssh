@@ -4,16 +4,30 @@ import SwiftUI
 
 /// The coding agents of a host: which ones the user can start sessions with.
 struct HostAgentsView: View {
+  /// What a form knows about the host and hasn't saved yet.
+  struct Unsaved {
+    /// The programs of agents that are on the server, or nil if nobody looked yet.
+    var programs: [FoundProgram]?
+    var isProd: Bool
+  }
+
   let host: HostRecord
+  var unsaved: Unsaved?
   @Environment(\.modelContext)
   private var context
   @State private var isAdding = false
 
+  private var agents: HostAgents {
+    var agents = host.agents
+    if let unsaved { agents.programs = unsaved.programs }
+    return agents
+  }
+
   /// The agents that are there without what makes them speak ACP.
-  private var withoutAdapter: [HostAgents.Found] { host.agents.found.filter { $0.agent == nil } }
+  private var withoutAdapter: [HostAgents.Found] { agents.found.filter { $0.agent == nil } }
 
   var body: some View {
-    let agents = host.agents
+    let agents = agents
     Form {
       Section(
         content: {
@@ -93,7 +107,7 @@ struct HostAgentsView: View {
 
   private func isOn(_ id: String) -> Binding<Bool> {
     Binding(
-      get: { host.agents.isOn(id, isProd: host.effectiveIsProd) },
+      get: { host.agents.isOn(id, isProd: unsaved?.isProd ?? host.effectiveIsProd) },
       set: { isOn in change { $0.turn(id, on: isOn) } }
     )
   }

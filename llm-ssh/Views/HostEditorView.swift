@@ -349,12 +349,18 @@ struct HostEditorView: View {
 
   private var agentsSection: some View {
     let agents = agents
-    let summary = agents.summary(isProd: isProd || group?.isProd == true)
+    let isProd = isProd || group?.isProd == true
+    let summary = agents.summary(isProd: isProd)
     return Section(
       content: {
         if let existing {
           NavigationLink(
-            destination: { HostAgentsView(host: existing) },
+            destination: {
+              HostAgentsView(
+                host: existing,
+                unsaved: .init(programs: agents.programs, isProd: isProd)
+              )
+            },
             label: { LabeledContent("Agents", value: summary) }
           )
         } else {
