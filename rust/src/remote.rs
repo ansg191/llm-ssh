@@ -22,6 +22,17 @@ pub fn quote(text: &str) -> String {
     format!("'{}'", text.collect::<Vec<_>>().join(r"'\''"))
 }
 
+/// Quotes a string, but only one that needs it, for command lines that people read.
+#[must_use]
+pub fn quote_if_needed(text: &str) -> String {
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || "/._-+=:,@%".contains(c);
+    if !text.is_empty() && text.chars().all(is_plain) {
+        text.to_owned()
+    } else {
+        quote(text)
+    }
+}
+
 /// The command line that runs a script with `arguments` from `$1` on.
 #[must_use]
 pub fn script(script: &str, arguments: &[&str]) -> String {

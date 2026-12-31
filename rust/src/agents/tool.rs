@@ -8,6 +8,8 @@ use agent_client_protocol_schema::v1::{
 };
 use serde_json::Value;
 
+use crate::remote;
+
 use super::changes::{Status, Tool, ToolKind};
 use super::diff::Diff;
 
@@ -37,6 +39,8 @@ fn shown_path(path: &str, folder: Option<&str>) -> String {
 }
 
 /// The command in a tool's parameters: a line for a shell, or a list of words.
+///
+/// Words with spaces and the like get quotes, so that it's clear where each of them ends.
 fn command(input: &Value) -> Option<String> {
     let command = ["command", "cmd"]
         .iter()
@@ -44,7 +48,10 @@ fn command(input: &Value) -> Option<String> {
     match command {
         Value::String(command) => Some(command.clone()),
         Value::Array(words) => {
-            let words: Option<Vec<_>> = words.iter().map(Value::as_str).collect();
+            let words = words
+                .iter()
+                .map(|word| word.as_str().map(remote::quote_if_needed));
+            let words: Option<Vec<_>> = words.collect();
             Some(words?.join(" "))
         }
         _ => None,
@@ -84,9 +91,9 @@ impl Tool {
         if let Some(command) = command(&input) {
             self.command = Some(command);
         }
-        let working_folder = string(&input, &["cwd", "workdir"]);
-        if let Some(working_folder) = working_folder.filter(|&other| Some(other) != folder) {
-            self.folder = Some(working_folder.to_owned());
+        if let Some(working_folder) = string(&input, &["cwd", "workdir"]) {
+            let is_elsewhere = Some(working_folder) != folder;
+            self.folder = is_elsewhere.then(|| working_folder.to_owned());
         }
         // For a command, a location is where it runs.
         if self.kind != ToolKind::Execute {
@@ -209,6 +216,37 @@ mod tests {
         ]);
         assert_eq!(tool.command.as_deref(), Some("rm -r b"));
         assert_eq!(tool.folder.as_deref(), Some("/etc"));
+    }
+
+    #[test]
+    fn a_command_can_move_back_to_the_folder_of_the_session() {
+        let elsewhere = json!({"kind": "execute", "rawInput": {"command": "ls", "cwd": "/etc"}});
+        let same = tool(&[elsewhere.clone(), json!({"rawInput": {"command": "ls -l"}})]);
+        assert_eq!(same.folder.as_deref(), Some("/etc"), "nothing new about it");
+        let back = json!({"rawInput": {"command": "ls", "cwd": "/home/a/project"}});
+        assert_eq!(tool(&[elsewhere, back]).folder, None);
+    }
+
+    #[test]
+    fn shows_where_the_words_of_a_command_end() {
+        for (words, expected) in [
+            (
+                json!(["sh", "-c", "rm -rf project"]),
+                "sh -c 'rm -rf project'",
+            ),
+            (
+                json!(["ls", "--color=auto", "src/a.rs"]),
+                "ls --color=auto src/a.rs",
+            ),
+            (
+                json!(["echo", "", "it's", "$HOME"]),
+                r"echo '' 'it'\''s' '$HOME'",
+            ),
+            (json!(["echo", "a\nb"]), "echo 'a\nb'"),
+        ] {
+            let tool = tool(&[json!({"kind": "execute", "rawInput": {"command": words}})]);
+            assert_eq!(tool.command.as_deref(), Some(expected));
+        }
     }
 
     #[test]
