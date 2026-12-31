@@ -306,10 +306,70 @@ struct AgentSessionTests: SessionTesting {
       #expect(same.displayTitle == "Hello")
       same.send("slow")
       same.send("Again")
-      #expect(record.queuedMessages == ["Again"])
+      #expect(record.messages.map(\.text) == ["slow", "Again"], "neither may have arrived")
+      #expect(same.queue.map(\.text) == ["Again"])
+      try await wait(for: "a sign of the first") { record.messages.map(\.text) == ["Again"] }
       try await wait(for: "the answer") { words(of: same).last == "You said: Again" }
-      #expect(record.queuedMessages.isEmpty)
+      #expect(record.messages.isEmpty)
       await same.letGo()
+      other.shellSession(for: host).disconnect()
+    }
+  }
+
+  @Test(
+    "After a new start of Tern, a message is sent if it didn't arrive, and only then",
+    .enabled(if: TestServer.hasTmux)
+  )
+  func sendsWhatWasOnItsWay() async throws {
+    try await runWithAgents {
+      let agent = try await makeAgent()
+      let record = try #require(agent.record)
+      agent.send("One")
+      let arrived = try #require(record.messages.first)
+      try await wait(for: "the answer") { agent.state.phase == .ready && agent.items.count == 2 }
+      #expect(record.messages.isEmpty)
+      await agent.letGo()
+      // As if Tern had ended before it heard of the first, and before the second left the phone.
+      record.messages = [arrived, AgentMessage(text: "Two")]
+
+      let other = AppModel(settings: AppSettings(), context: context)
+      other.shellSession(for: host).tmuxSocket = tmux.socket
+      other.openAgentSession(record)
+      let same = try #require(other.agentSession(for: record))
+      try await wait(for: "the answer") {
+        same.state.phase == .ready && words(of: same).last == "You said: Two"
+      }
+      #expect(words(of: same) == ["> One", "You said: One", "> Two", "You said: Two"])
+      #expect(record.messages.isEmpty)
+      await same.letGo()
+      other.shellSession(for: host).disconnect()
+    }
+  }
+
+  @Test("Only the last Tern that attached talks to an agent", .enabled(if: TestServer.hasTmux))
+  func movesToAnotherDevice() async throws {
+    try await runWithAgents {
+      let agent = try await makeAgent()
+      let record = try #require(agent.record)
+      agent.send("One")
+      try await wait(for: "the answer") { agent.state.phase == .ready && agent.items.count == 2 }
+
+      let other = AppModel(settings: AppSettings(), context: context)
+      other.shellSession(for: host).tmuxSocket = tmux.socket
+      other.openAgentSession(record)
+      let same = try #require(other.agentSession(for: record))
+      try await wait(for: "the first to notice") { agent.link == .interrupted(.taken) }
+      try await wait(for: "the conversation") { same.isAttached && same.state.phase == .ready }
+      same.send("Two")
+      try await wait(for: "the answer") {
+        same.state.phase == .ready && words(of: same).last == "You said: Two"
+      }
+      #expect(agent.link == .interrupted(.taken), "it stays that way until the user wants it back")
+
+      agent.open()
+      try await wait(for: "the other to notice") { same.link == .interrupted(.taken) }
+      try await wait(for: "the rest") { words(of: agent).count == 4 }
+      #expect(words(of: agent) == ["> One", "You said: One", "> Two", "You said: Two"])
       other.shellSession(for: host).disconnect()
     }
   }
@@ -351,6 +411,8 @@ struct AgentSessionTests: SessionTesting {
       }
       #expect(agent.record?.phase == .idle)
       #expect(session.phase == .connected)
+      #expect(agent.draft == "crash", "whether to say that again is up to the user")
+      #expect(agent.queue.isEmpty)
       await agent.restart()
       try await wait(for: "the agent to be back") {
         agent.isAttached && agent.state.phase == .ready

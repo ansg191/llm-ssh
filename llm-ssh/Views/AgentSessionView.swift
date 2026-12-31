@@ -431,6 +431,15 @@ struct AgentSessionView: View {
         model.hostEditor = .edit(session.host)
         model.selectedTab = .hosts
       }
+    case .taken:
+      AgentBanner(
+        title: "Open on another device",
+        text: "\(agentName) can only talk to one Tern at a time.",
+        systemImage: "ipad.and.iphone",
+        action: "Continue here"
+      ) {
+        session.open()
+      }
     }
   }
 

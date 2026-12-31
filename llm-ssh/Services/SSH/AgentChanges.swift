@@ -23,6 +23,10 @@ nonisolated enum AgentChange: Equatable, Sendable {
   ///
   /// The first of them replace those from before.
   case sessions([SavedAgentSession], isFirst: Bool, isLast: Bool)
+  /// The agent has these prompts, by their IDs.
+  ///
+  /// Until it says so, one may be lost.
+  case received([String])
   case state(AgentState)
   /// All that happened before Tern attached has been said by now.
   ///
@@ -299,6 +303,8 @@ nonisolated enum AgentClosing: Equatable, Sendable {
   case exited(status: Int?, complaint: String)
   /// There is no such agent on the server any more.
   case gone
+  /// Somebody else attached to the agent, with Tern on another device, say.
+  case taken
   /// The channel or the whole connection was closed.
   ///
   /// The agent may still be there.
@@ -311,7 +317,10 @@ nonisolated enum AgentAction: Equatable, Sendable {
   /// Goes on with a session that the agent has saved.
   case loadSession(id: String, folder: String)
   case listSessions
-  case prompt(String)
+  /// Asks the agent for something.
+  ///
+  /// The ID is Tern's own. A prompt that the agent has already isn't sent again.
+  case prompt(id: String, text: String)
   /// Stops what the agent is doing, and turns down all that it waits for.
   case cancel
   case answer(permission: String, option: String)
@@ -342,11 +351,12 @@ nonisolated struct HeldAgent: Decodable, Equatable, Identifiable, Sendable {
 
 nonisolated extension AgentChange: Decodable {
   private enum CodingKeys: String, CodingKey {
-    case type, permissions, options, commands, sessions, isFirst, isLast, quietSeconds
+    case type, permissions, options, commands, sessions, isFirst, isLast, prompts, quietSeconds
   }
 
   private enum Kind: String, Decodable {
-    case reset, item, permissions, options, commands, usage, sessions, state, caughtUp, closed
+    case reset, item, permissions, options, commands, usage, sessions, received, state, caughtUp
+    case closed
   }
 
   init(from decoder: any Decoder) throws {
@@ -364,6 +374,7 @@ nonisolated extension AgentChange: Decodable {
         isFirst: try container.decode(forKey: .isFirst),
         isLast: try container.decode(forKey: .isLast)
       )
+    case .received: self = .received(try container.decode(forKey: .prompts))
     case .state: self = .state(try AgentState(from: decoder))
     case .caughtUp:
       self = .caughtUp(quietSeconds: try container.decodeIfPresent(Int.self, forKey: .quietSeconds))
@@ -396,7 +407,7 @@ nonisolated extension AgentItem: Decodable {
 nonisolated extension AgentClosing: Decodable {
   private enum CodingKeys: String, CodingKey { case reason, status, complaint }
 
-  private enum Reason: String, Decodable { case exited, gone, detached }
+  private enum Reason: String, Decodable { case exited, gone, taken, detached }
 
   init(from decoder: any Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -407,6 +418,7 @@ nonisolated extension AgentClosing: Decodable {
         complaint: try container.decode(forKey: .complaint)
       )
     case .gone: self = .gone
+    case .taken: self = .taken
     case .detached: self = .detached
     }
   }
@@ -429,8 +441,9 @@ nonisolated extension AgentAction: Encodable {
       try container.encode(folder, forKey: .folder)
     case .listSessions:
       try container.encode("listSessions", forKey: .type)
-    case .prompt(let text):
+    case .prompt(let id, let text):
       try container.encode("prompt", forKey: .type)
+      try container.encode(id, forKey: .id)
       try container.encode(text, forKey: .text)
     case .cancel:
       try container.encode("cancel", forKey: .type)

@@ -254,6 +254,7 @@ private struct AddAgentView: View {
       case .exited(let status, let complaint):
         finish(.failed(AgentText.exited(status: status, complaint: complaint, isSaved: false)))
       case .elsewhere: finish(.failed("The host's address changed."))
+      case .taken: finish(.failed("\(trial.agent.name) is open on another device."))
       }
     } else if let problem = trial.state.problem {
       finish(.failed(problem.message))

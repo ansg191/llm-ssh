@@ -28,6 +28,7 @@ use super::changes::{
     PermissionKind, PermissionOption, Phase, PlanEntry, Problem, ProblemKind, Session, SignIn,
     State, Status, StopReason, Tool,
 };
+use super::command::is_valid_id;
 use super::log::{End, Log, Piece};
 use super::rpc::{self, Failure, Message};
 use super::tool;
@@ -98,6 +99,8 @@ pub struct Conversation {
     /// The keys of all messages to the agent that counted already.
     keys: HashSet<String>,
     unconfirmed: Vec<Unconfirmed>,
+    /// The key of the last prompt, until something shows that the agent has it.
+    sending: Option<String>,
     /// Lines for the server.
     outgoing: String,
     requests: HashMap<String, Request>,
@@ -126,6 +129,8 @@ pub struct Conversation {
     changed_items: BTreeSet<usize>,
     permissions_changed: bool,
     options_changed: bool,
+    /// The keys of prompts that the agent has.
+    received: Vec<String>,
     /// What only replaces what was there before.
     changes: Vec<Change>,
     known_state: Option<State>,
@@ -151,6 +156,7 @@ impl Conversation {
             is_caught_up: false,
             keys: HashSet::new(),
             unconfirmed: Vec::new(),
+            sending: None,
             outgoing: String::new(),
             requests: HashMap::new(),
             unknown: Vec::new(),
@@ -169,6 +175,7 @@ impl Conversation {
             changed_items: BTreeSet::new(),
             permissions_changed: false,
             options_changed: false,
+            received: Vec::new(),
             changes: Vec::new(),
             known_state: None,
             caught_up: None,
@@ -192,6 +199,10 @@ impl Conversation {
                 Piece::Sent { key, message } => {
                     self.unconfirmed.retain(|sent| sent.key != key);
                     self.count(&key, &message);
+                    if self.requests.get(&key) == Some(&Request::Prompt) {
+                        self.sending.take_if(|sending| *sending == key);
+                        self.received.push(key);
+                    }
                 }
                 Piece::Line(line) => {
                     if let Some(message) = Message::parse(&line) {
@@ -261,8 +272,17 @@ impl Conversation {
     fn request(&mut self, method: &str, params: Value) {
         self.request_count += 1;
         let id = format!("{}-{}", self.prefix, self.request_count);
+        self.request_as(id, method, params);
+    }
+
+    fn request_as(&mut self, id: String, method: &str, params: Value) {
         let message = rpc::request(&id, method, params);
         self.send(id, message);
+    }
+
+    /// Called for what an agent only says once it has the prompt.
+    fn has_prompt(&mut self) {
+        self.received.extend(self.sending.take());
     }
 
     // MARK: The user
@@ -278,15 +298,15 @@ impl Conversation {
                 self.opening = Some(action);
             }
             Action::ListSessions => self.wants_list = true,
-            Action::Prompt { text } => {
-                if self.phase() != Phase::Ready {
+            Action::Prompt { id, text } => {
+                let is_new = is_valid_id(&id) && !self.keys.contains(&id);
+                if !is_new || self.phase() != Phase::Ready {
                     return false;
                 }
                 let prompt = json!([{"type": "text", "text": text}]);
-                self.request(
-                    PROMPT,
-                    json!({"sessionId": self.state.session_id, "prompt": prompt}),
-                );
+                let params = json!({"sessionId": self.state.session_id, "prompt": prompt});
+                self.sending = Some(id.clone());
+                self.request_as(id, PROMPT, params);
             }
             Action::Cancel => {
                 if !self.is_working() {
@@ -464,6 +484,9 @@ impl Conversation {
                 let request = id.as_str().and_then(|id| self.requests.remove(id));
                 if let Some(id) = id.as_str() {
                     self.unconfirmed.retain(|sent| sent.key != id);
+                    if self.sending.as_deref() == Some(id) {
+                        self.has_prompt();
+                    }
                 }
                 if let Some(request) = request {
                     self.finish(request, result);
@@ -648,6 +671,7 @@ impl Conversation {
     }
 
     fn ask(&mut self, id: &Value, mut params: Value) {
+        self.has_prompt();
         let mut permission = Permission {
             id: self.answer_key(id),
             tool: Tool::default(),
@@ -697,6 +721,17 @@ impl Conversation {
     }
 
     fn update(&mut self, update: SessionUpdate) {
+        if matches!(
+            update,
+            SessionUpdate::UserMessageChunk(_)
+                | SessionUpdate::AgentMessageChunk(_)
+                | SessionUpdate::AgentThoughtChunk(_)
+                | SessionUpdate::ToolCall(_)
+                | SessionUpdate::ToolCallUpdate(_)
+                | SessionUpdate::Plan(_)
+        ) {
+            self.has_prompt();
+        }
         match update {
             SessionUpdate::UserMessageChunk(chunk) => {
                 // Some agents repeat what they were just asked, and Tern knows that.
@@ -917,6 +952,10 @@ impl Conversation {
             });
         }
         changes.append(&mut self.changes);
+        if !self.received.is_empty() {
+            let prompts = mem::take(&mut self.received);
+            changes.push(Change::Received { prompts });
+        }
         self.state.phase = self.phase();
         if self.known_state.as_ref() != Some(&self.state) {
             changes.push(Change::State(self.state.clone()));
@@ -1184,6 +1223,16 @@ mod tests {
             }
         }
 
+        /// The prompts that the app knows to have arrived.
+        fn received(&self) -> Vec<&str> {
+            let changes = self.changes.iter();
+            let prompts = changes.filter_map(|change| match change {
+                Change::Received { prompts } => Some(prompts),
+                _ => None,
+            });
+            prompts.flatten().map(String::as_str).collect()
+        }
+
         fn texts(&self) -> Vec<String> {
             let items = self.view().items.into_iter();
             items
@@ -1233,9 +1282,13 @@ mod tests {
         json!({"jsonrpc": "2.0", "id": id, "method": REQUEST_PERMISSION, "params": params})
     }
 
+    fn prompt(id: &str, text: &str) -> Value {
+        json!({"type": "prompt", "id": id, "text": text})
+    }
+
     /// A turn with a bit of everything, up to a permission that the agent waits for.
     fn turn(chat: &mut Chat) {
-        assert!(chat.acts(&json!({"type": "prompt", "text": "Fix the tests"})));
+        assert!(chat.acts(&prompt("p1", "Fix the tests")));
         chat.updates(&text("user_message_chunk", "m0", "Fix the tests"));
         chat.updates(&text("agent_thought_chunk", "m1", "Hm"));
         chat.updates(&text("agent_thought_chunk", "m1", "m."));
@@ -1255,7 +1308,7 @@ mod tests {
         assert_eq!(chat.phase(), Phase::Starting);
         assert_eq!(chat.server.requests(INITIALIZE).len(), 1);
         assert!(chat.acts(&json!({"type": "newSession", "folder": "/a"})));
-        assert!(!chat.acts(&json!({"type": "prompt", "text": "too early"})));
+        assert!(!chat.acts(&prompt("p0", "too early")));
         assert!(chat.server.requests(NEW_SESSION).is_empty());
         chat.answers(INITIALIZE, &capabilities());
         assert_eq!(chat.phase(), Phase::Opening);
@@ -1320,7 +1373,7 @@ mod tests {
                 "result": {"outcome": {"outcome": "selected", "optionId": "once"}},
             })
         );
-        assert!(!chat.acts(&json!({"type": "prompt", "text": "one turn at a time"})));
+        assert!(!chat.acts(&prompt("p2", "one turn at a time")));
         chat.answers(PROMPT, &json!({"stopReason": "end_turn"}));
         assert_eq!(chat.phase(), Phase::Ready);
         assert_eq!(
@@ -1342,7 +1395,7 @@ mod tests {
         }));
         chat.updates(&text("agent_message_chunk", "m2", "They pass."));
         chat.answers(PROMPT, &json!({"stopReason": "end_turn"}));
-        chat.acts(&json!({"type": "prompt", "text": "Thanks"}));
+        chat.acts(&prompt("p2", "Thanks"));
         chat.says(&permission_request(&json!("later")));
         assert_eq!(chat.phase(), Phase::NeedsYou);
 
@@ -1388,9 +1441,8 @@ mod tests {
     #[test]
     fn sends_again_what_did_not_arrive() {
         let mut chat = Chat::ready();
-        let prompt: Action =
-            serde_json::from_value(json!({"type": "prompt", "text": "Hello"})).unwrap();
-        assert!(chat.tern.act(prompt));
+        let action: Action = serde_json::from_value(prompt("p1", "Hello")).unwrap();
+        assert!(chat.tern.act(action));
         let lost = chat.tern.take_outgoing();
         assert!(!lost.is_empty());
         chat.attach();
@@ -1402,6 +1454,41 @@ mod tests {
             quiet_seconds: Some(7),
         };
         assert_eq!(chat.changes.last(), Some(&caught_up));
+    }
+
+    /// The app may end at any time, and then it only knows what it has written down.
+    #[test]
+    fn says_which_prompts_have_arrived() {
+        let mut chat = Chat::ready();
+        chat.changes.clear();
+        assert!(
+            !chat.acts(&prompt("a b", "Hello")),
+            "the ID is part of a line"
+        );
+        assert!(chat.acts(&prompt("p1", "Hello")));
+        chat.updates(&json!({"sessionUpdate": "usage_update", "used": 1, "size": 2}));
+        assert_eq!(chat.received(), [""; 0], "that proves nothing");
+        chat.updates(&text("agent_message_chunk", "m1", "Hi"));
+        assert_eq!(chat.received(), ["p1"]);
+        chat.answers(PROMPT, &json!({"stopReason": "end_turn"}));
+        assert_eq!(chat.received(), ["p1"], "once is enough");
+        assert!(chat.acts(&prompt("p2", "Bye")));
+        chat.answers(PROMPT, &json!({"stopReason": "end_turn"}));
+        assert_eq!(chat.received(), ["p1", "p2"], "an answer is all it takes");
+
+        // This one gets lost with the app.
+        let lost: Action = serde_json::from_value(prompt("p3", "Wait")).unwrap();
+        assert!(chat.tern.act(lost));
+        let mut again = Chat {
+            tern: Conversation::new("b".to_owned()),
+            server: mem::take(&mut chat.server),
+            changes: Vec::new(),
+        };
+        again.attach();
+        assert_eq!(again.received(), ["p1", "p2"]);
+        assert!(!again.acts(&prompt("p2", "Bye")), "it's there already");
+        assert!(again.acts(&prompt("p3", "Wait")));
+        assert_eq!(again.server.requests(PROMPT).len(), 3);
     }
 
     #[test]
@@ -1482,7 +1569,7 @@ mod tests {
     #[test]
     fn a_turn_that_fails_says_so() {
         let mut chat = Chat::ready();
-        chat.acts(&json!({"type": "prompt", "text": "Hello"}));
+        chat.acts(&prompt("p1", "Hello"));
         chat.fails(PROMPT, &json!({"code": -32000, "message": "Sign in again"}));
         assert_eq!(chat.texts(), ["user: Hello", "failed: Sign in again"]);
         assert_eq!(chat.problem(), Some(ProblemKind::SignIn));
@@ -1650,7 +1737,7 @@ mod tests {
         }));
         chat.updates(&json!({"sessionUpdate": "usage_update", "used": 38, "size": 200}));
         chat.answers(PROMPT, &json!({"stopReason": "refusal"}));
-        chat.acts(&json!({"type": "prompt", "text": "Again"}));
+        chat.acts(&prompt("p2", "Again"));
         chat.fails(PROMPT, &json!({"code": -1, "message": "Overloaded"}));
         chat.acts(&json!({"type": "loadSession", "id": "s0", "folder": "/home/a"}));
         chat.changes.push(Change::Reset);
@@ -1659,13 +1746,14 @@ mod tests {
             complaint: "no luck".to_owned(),
         }));
         chat.changes.push(Change::Closed(Closed::Gone));
+        chat.changes.push(Change::Closed(Closed::Taken));
         chat.changes.push(Change::Closed(Closed::Detached));
 
         let actions = json!([
             {"type": "newSession", "folder": "/a"},
             {"type": "loadSession", "id": "s0", "folder": "/a"},
             {"type": "listSessions"},
-            {"type": "prompt", "text": "Hi"},
+            {"type": "prompt", "id": "p3", "text": "Hi"},
             {"type": "cancel"},
             {"type": "answer", "permission": "answer-30", "option": "once"},
             {"type": "setOption", "id": "model", "value": "x"},

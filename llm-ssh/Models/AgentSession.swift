@@ -35,12 +35,8 @@ final class AgentSession: Identifiable {
     case exited(status: Int?, complaint: String)
     /// The agent runs at another address than the host has now.
     case elsewhere(String)
-  }
-
-  /// A message that waits for the end of the agent's turn.
-  struct QueuedMessage: Identifiable, Equatable {
-    let id = UUID()
-    let text: String
+    /// Somebody else talks to the agent now, with Tern on another device, say.
+    case taken
   }
 
   /// How many agents Tern attaches to over a connection.
@@ -68,14 +64,18 @@ final class AgentSession: Identifiable {
   private(set) var savedSessions: [SavedAgentSession] = []
   private(set) var hasAllSavedSessions = false
 
-  /// What the user wrote while the agent was busy.
-  private(set) var queue: [QueuedMessage] = [] {
+  /// What the user wrote and the agent may not have yet.
+  ///
+  /// One that is on its way stays in here: Tern may end before it arrives.
+  private var messages: [AgentMessage] = [] {
     didSet {
-      guard let record, !record.isDeleted else { return }
-      record.queuedMessages = queue.map(\.text)
+      guard messages != oldValue, let record, !record.isDeleted else { return }
+      record.messages = messages
       try? context.save()
     }
   }
+  /// The message that is on its way to the agent that runs now.
+  private var sendingID: UUID?
 
   private(set) var notice: ShellSession.Notice?
   /// When the agent was done, if that was while Tern was away.
@@ -167,11 +167,17 @@ final class AgentSession: Identifiable {
     title = record.title
     folder = record.folder
     isKept = record.isKept
-    queue = record.queuedMessages.map { QueuedMessage(text: $0) }
+    messages = record.messages
     state.phase = record.phase
     wasBusy = record.phase.isBusy && !holderID.isEmpty
     if !holderID.isEmpty { shell.usedHolderIDs.insert(holderID) }
   }
+
+  /// What the user wrote while the agent was busy.
+  var queue: [AgentMessage] { messages.filter { $0.id != sendingID } }
+
+  /// Whether the conversation can go on after Tern has let go of the agent.
+  var canRest: Bool { isKept || (state.canLoad && !sessionID.isEmpty) }
 
   var isDraft: Bool { record == nil }
 
@@ -217,7 +223,7 @@ final class AgentSession: Identifiable {
     guard shell.phase == .connected, case .interrupted(let interruption) = link else { return }
     switch interruption {
     case .lost, .notConnected: open()
-    case .failed, .exited, .elsewhere: break
+    case .failed, .exited, .elsewhere, .taken: break
     }
   }
 
@@ -227,7 +233,7 @@ final class AgentSession: Identifiable {
   func stop() async {
     await end()
     link = .off
-    queue = []
+    messages = []
     permissions = []
     state.phase = .idle
     store()
@@ -293,6 +299,8 @@ final class AgentSession: Identifiable {
         permissions = []
         state.phase = .idle
         link = .interrupted(.exited(status: status, complaint: complaint))
+        // It may be what ended the agent. So whether to send it again is up to the user.
+        if let message = messages.first(where: { $0.id == sendingID }) { unqueue(message) }
         stopHolder()
         return
       case .gone:
@@ -307,6 +315,9 @@ final class AgentSession: Identifiable {
         }
         canStartAgain = false
         wasBusy = false
+      case .taken:
+        link = .interrupted(.taken)
+        return
       case .detached:
         // Only the channel may be gone. If it's the connection, reconnecting is up to the user.
         guard await shell.checkAlive() else {
@@ -414,6 +425,8 @@ final class AgentSession: Identifiable {
     let (holderID, address) = (holderID, address)
     self.holderID = ""
     attachment = nil
+    // Nothing shows that it got there, so the next agent gets it.
+    sendingID = nil
     shell.usedHolderIDs.remove(holderID)
     shell.updateAgents { $0.addLeftover(holderID, at: address) }
     store()
@@ -491,22 +504,22 @@ final class AgentSession: Identifiable {
   func send(_ text: String) {
     let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !text.isEmpty else { return }
-    queue.append(QueuedMessage(text: text))
+    messages.append(AgentMessage(text: text))
     if link != .attached { open() }
     sendNext()
   }
 
   /// Takes back a message that wasn't sent yet, to be changed.
-  func unqueue(_ message: QueuedMessage) {
-    queue.removeAll { $0.id == message.id }
+  func unqueue(_ message: AgentMessage) {
+    messages.removeAll { $0.id == message.id }
     if draft.isEmpty { draft = message.text }
   }
 
   private func sendNext() {
     guard link == .attached, state.phase == .ready, let next = queue.first,
-      attachment?.act(.prompt(next.text)) == true
+      attachment?.act(.prompt(id: next.id.uuidString, text: next.text)) == true
     else { return }
-    queue.removeFirst()
+    sendingID = next.id
     finishedAt = nil
     // Until Rust says so itself.
     state.phase = .working
@@ -567,6 +580,9 @@ final class AgentSession: Identifiable {
       case .sessions(let sessions, let isFirst, let isLast):
         savedSessions = (isFirst ? [] : savedSessions) + sessions
         hasAllSavedSessions = isLast
+      case .received(let prompts):
+        messages.removeAll { prompts.contains($0.id.uuidString) }
+        if let id = sendingID, prompts.contains(id.uuidString) { sendingID = nil }
       case .state(let state): take(state)
       case .caughtUp(let quietSeconds): caughtUp(quietSeconds: quietSeconds)
       case .closed(let reason): closing = reason

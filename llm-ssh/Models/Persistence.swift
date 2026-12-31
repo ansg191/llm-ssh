@@ -362,6 +362,13 @@ final class KnownHostRecord {
   var fingerprint: String { presentedKey.fingerprint }
 }
 
+/// A message to a coding agent.
+nonisolated struct AgentMessage: Codable, Equatable, Identifiable, Sendable {
+  /// Tells whether the agent has it, so that it never gets it twice.
+  var id = UUID()
+  var text: String
+}
+
 /// A session with a coding agent on a host.
 ///
 /// The conversation isn't in here: the agent has it, and tells it again.
@@ -388,8 +395,8 @@ final class AgentSessionRecord {
   var phaseRaw: String = AgentState.Phase.starting.rawValue
   /// What it's about right now, in a line.
   var preview: String = ""
-  /// Messages that wait until the agent is done with the last one.
-  var queuedMessages: [String] = []
+  /// `messages`, as JSON.
+  private var messagesData: Data = Data()
   /// When something last happened.
   var updatedAt: Date = Date.now
   var createdAt: Date = Date.now
@@ -405,6 +412,15 @@ final class AgentSessionRecord {
   var phase: AgentState.Phase {
     get { AgentState.Phase(rawValue: phaseRaw) ?? .idle }
     set { phaseRaw = newValue.rawValue }
+  }
+
+  /// What the user wrote and the agent may not have yet, the oldest first.
+  var messages: [AgentMessage] {
+    get { (try? JSONDecoder().decode([AgentMessage].self, from: messagesData)) ?? [] }
+    set {
+      guard let data = try? JSONEncoder().encode(newValue) else { return }
+      messagesData = data
+    }
   }
 
   var agent: CodingAgent {

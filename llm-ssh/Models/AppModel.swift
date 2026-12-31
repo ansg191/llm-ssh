@@ -326,7 +326,12 @@ final class AppModel {
     let busy = (host.agentSessions ?? [])
       .filter { $0.phase.isBusy && !$0.holderID.isEmpty && $0.address == shell.currentAddress }
       .sorted { $0.updatedAt > $1.updatedAt }
-    for record in busy.prefix(AgentSession.maxAttachedCount) { agentSession(for: record)?.open() }
+    for record in busy.prefix(AgentSession.maxAttachedCount) {
+      guard let session = agentSession(for: record), session.link != .interrupted(.taken) else {
+        continue
+      }
+      session.open()
+    }
   }
 
   /// `makeRoom` for sessions, which don't keep this model alive.

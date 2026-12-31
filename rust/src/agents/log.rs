@@ -32,6 +32,8 @@ pub enum Piece {
 pub enum End {
     /// There is no such agent any more.
     Gone,
+    /// Somebody else has attached to it.
+    Taken,
     /// The agent has ended.
     Exited {
         status: Option<i32>,
@@ -146,6 +148,10 @@ impl Log {
             Stage::Output => {
                 if let Some(numbers) = marked.and_then(|line| line.strip_prefix("exit ")) {
                     self.exit(numbers, pieces);
+                } else if marked == Some("taken") {
+                    // As in `exit`, the line break before this may have cut a line short.
+                    self.offset = self.last_start;
+                    self.stage = Stage::Ended(End::Taken);
                 } else {
                     self.give_sent(self.offset, pieces);
                     self.last_start = self.offset;
@@ -320,6 +326,16 @@ mod tests {
             b"__TERN_AGENT__ sent\n__TERN_AGENT__ out 8\ntwo\n\n__TERN_AGENT__ exit 3 8\n",
         );
         assert_eq!(log.end(), Some(exited(/* is_complete */ true, "")));
+
+        for output in ["one\ntw", "one\n"] {
+            let mut log = Log::default();
+            let _ = log.attach();
+            let start = format!("__TERN_AGENT__ sent\n__TERN_AGENT__ out 0\n{output}");
+            let _ = log.receive(start.as_bytes());
+            let _ = log.receive(b"\n__TERN_AGENT__ taken\n");
+            assert_eq!(log.end(), Some(End::Taken));
+            assert_eq!(log.attach(), 4, "where the next line starts");
+        }
 
         let mut log = Log::default();
         let _ = log.attach();

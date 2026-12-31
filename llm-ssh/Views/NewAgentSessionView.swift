@@ -347,6 +347,7 @@ struct NewAgentSessionView: View {
       "\(draft.agent.name) stopped. "
         + AgentText.exited(status: status, complaint: complaint, isSaved: false)
     case .elsewhere: "The host's address changed."
+    case .taken: "\(draft.agent.name) is open on another device."
     }
   }
 

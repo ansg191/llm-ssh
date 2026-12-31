@@ -34,11 +34,13 @@ struct AgentChangeTests {
     #expect(changes.contains(.item(AgentItem(id: 0, content: .user("Fix the tests")))))
     #expect(changes.contains(.item(AgentItem(id: 5, content: .stopped(.refusal)))))
     #expect(changes.contains(.item(AgentItem(id: 7, content: .failed("Overloaded")))))
+    #expect(changes.contains(.received(["p1"])))
     #expect(changes.contains(.usage(AgentUsage(used: 38, size: 200))))
     #expect(
-      changes.suffix(3) == [
+      changes.suffix(4) == [
         .closed(.exited(status: 1, complaint: "no luck")),
         .closed(.gone),
+        .closed(.taken),
         .closed(.detached),
       ]
     )
@@ -86,7 +88,7 @@ struct AgentChangeTests {
       .newSession(folder: "/a"),
       .loadSession(id: "s0", folder: "/a"),
       .listSessions,
-      .prompt("Hi"),
+      .prompt(id: "p3", text: "Hi"),
       .cancel,
       .answer(permission: "answer-30", option: "once"),
       .setOption(id: "model", value: "x"),

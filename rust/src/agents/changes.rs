@@ -36,6 +36,8 @@ pub enum Change {
         is_first: bool,
         is_last: bool,
     },
+    /// The agent has these prompts, by their IDs. Until it says so, one may be lost.
+    Received { prompts: Vec<String> },
     /// Where the conversation stands.
     State(State),
     /// The app now knows all that happened before it attached.
@@ -316,6 +318,9 @@ pub enum Closed {
     },
     /// There is no such agent on the server any more.
     Gone,
+    /// Somebody else attached to the agent, with the same app on another device, say. Only one can
+    /// talk to it at a time.
+    Taken,
     /// The channel was closed, or the whole connection. The agent may still be there.
     Detached,
 }
@@ -334,7 +339,10 @@ pub enum Action {
         folder: String,
     },
     ListSessions,
+    /// Asks the agent for something. The ID is the app's own, of letters, digits and hyphens. A
+    /// prompt that the agent has already isn't sent again.
     Prompt {
+        id: String,
         text: String,
     },
     /// Stops what the agent is doing. It also turns down all that the agent waits for.

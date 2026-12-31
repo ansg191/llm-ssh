@@ -206,6 +206,12 @@
       ]
     },
     {
+      "type": "received",
+      "prompts": [
+        "p1"
+      ]
+    },
+    {
       "type": "item",
       "id": 1,
       "kind": "thought",
@@ -453,6 +459,12 @@
       "message": "Overloaded"
     },
     {
+      "type": "received",
+      "prompts": [
+        "p2"
+      ]
+    },
+    {
       "type": "state",
       "phase": "ready",
       "problem": null,
@@ -488,6 +500,10 @@
     },
     {
       "type": "closed",
+      "reason": "taken"
+    },
+    {
+      "type": "closed",
       "reason": "detached"
     }
   ],
@@ -506,6 +522,7 @@
     },
     {
       "type": "prompt",
+      "id": "p3",
       "text": "Hi"
     },
     {

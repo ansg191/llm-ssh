@@ -9,7 +9,8 @@
 //! - `name`, `folder` and `command`: what was started, and where.
 //! - `pid`: the process that holds the agent, and `exit`: what the agent exited with, once it has.
 //! - `foreground`: is there if the agent ends with its connection, since there is no tmux.
-//! - `lock`, and a `beat.*` for every connection: for the scripts among themselves.
+//! - `reader`: the process that is attached to it. There is only one at a time.
+//! - `lock`, `turn`, and a `beat.*` for every connection: for the scripts among themselves.
 
 use serde::Serialize;
 
@@ -175,6 +176,9 @@ printf "__TERN_AGENT__ started %s\n" "$f"
 ///
 /// An agent whose holder is gone without a word counts as gone, after a restart of the server, say.
 ///
+/// Whoever attaches last is the only one who can talk to the agent. All that was sent is only told
+/// at the start, so anybody else would miss it. The one from before ends, and says so.
+///
 /// The end of the agent, or of its directory, is the last thing this prints, and by then nothing
 /// else writes to the same output.
 const ATTACH: &str = r##"
@@ -205,9 +209,11 @@ take() {
   done
   /bin/sh -c "echo \$PPID" >"$d/$1/pid"
 }
+reader() { cat "$d/reader" 2>/dev/null; }
 b=$d/beat.$$
 exec 4<&0 </dev/null
 take lock
+echo $$ >"$d/reader"
 echo "__TERN_AGENT__ sent"
 cat "$d/sent"
 o=$(($(wc -c <"$d/out")))
@@ -228,10 +234,14 @@ echo "__TERN_AGENT__ out $o $a"
       exec 5>"$d/in"
       trap "" TERM
       take lock
-      o=$(($(wc -c <"$d/out")))
-      printf "%s %s\n" "$o" "$l" >>"$d/sent"
-      rm -rf "$d/lock"
-      printf "%s\n" "${l#* }" >&5
+      if [ "$(reader)" = $$ ]; then
+        o=$(($(wc -c <"$d/out")))
+        printf "%s %s\n" "$o" "$l" >>"$d/sent"
+        rm -rf "$d/lock"
+        printf "%s\n" "${l#* }" >&5
+      else
+        rm -rf "$d/lock"
+      fi
       exec 5>&-
       trap - TERM
     fi
@@ -254,6 +264,7 @@ while :; do
     end=gone
     break
   fi
+  case $(reader) in ""|$$) ;; *) end=taken; break ;; esac
   now=$(cat "$b" 2>/dev/null)
   [ "$now" = end ] && break
   if [ "$now" = "$last" ]; then quiet=$((quiet+1)); else quiet=0; fi
@@ -268,7 +279,7 @@ if [ "$end" != exit ] && [ -n "$h" ]; then
   wait $h
 fi
 case $end in
-gone) echo; echo "__TERN_AGENT__ gone" ;;
+gone|taken) echo; echo "__TERN_AGENT__ $end" ;;
 exit)
   echo
   echo "__TERN_AGENT__ exit $(cat "$d/exit") $(($(wc -c <"$d/out")))"
@@ -933,19 +944,24 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore = "runs a script")]
-    fn long_messages_from_two_connections_stay_whole() {
+    fn long_messages_stay_whole_when_another_connection_takes_over() {
         let home = Home::new("long");
         // Prints how long each line is.
         let mut holder = home.start_in_background(
             "/bin/sh -c 'while IFS= read -r l; do echo \"${#l} ${l%%x*}\"; done'",
         );
-        let mut connections = [home.attach(0, 60), home.attach(0, 60)];
-        for (index, connection) in connections.iter_mut().enumerate() {
-            let messages: String = (0..5)
+        let messages = |index: usize| -> String {
+            let numbers = 0..5;
+            numbers
                 .map(|n| format!("k{index}-{n} {index}{n}{}\n", "x".repeat(30_000)))
-                .collect();
-            connection.send(&messages);
-        }
+                .collect()
+        };
+        let mut first = home.attach(0, 60);
+        first.send(&messages(0));
+        first.wait_for("30002 00\n");
+        // This one doesn't know which of them arrived, so it sends them again.
+        let mut second = home.attach(0, 60);
+        second.send(&(messages(0) + &messages(1)));
         wait_until(|| {
             let output = fs::read_to_string(home.directory().join("out")).unwrap();
             output.lines().count() == 10
@@ -957,9 +973,35 @@ mod tests {
             .flat_map(|index| (0..5).map(move |n| format!("30002 {index}{n}")))
             .collect();
         assert_eq!(lines, expected);
-        for connection in connections {
-            connection.let_go();
-        }
+        let output = first.end();
+        assert!(output.ends_with("\n__TERN_AGENT__ taken\n"), "{output}");
+        second.let_go();
+        home.run(&stop(&["one"]));
+        holder.wait().unwrap();
+    }
+
+    /// Whoever attaches learns of everything that was sent, so nobody else may send after that.
+    #[test]
+    #[cfg_attr(miri, ignore = "runs a script")]
+    fn only_the_last_connection_can_talk() {
+        let home = Home::new("taken");
+        let mut holder = home.start_in_background(ECHO);
+        let mut first = home.attach(0, 60);
+        first.wait_for("__TERN_AGENT__ out 0 ");
+        first.send("k1 one\n");
+        first.wait_for("got one\n");
+        let mut second = home.attach(0, 60);
+        second.wait_for("got one\n");
+        first.send("k2 two\n");
+        let output = first.end();
+        assert!(output.ends_with("\n__TERN_AGENT__ taken\n"), "{output}");
+        second.send("k3 three\n");
+        let output = second.wait_for("got three\n");
+        assert!(!output.contains("two"), "{output}");
+        assert!(output.contains(" k1 one\n"), "{output}");
+        second.let_go();
+        // The end of the last one isn't news to anybody.
+        home.attach(0, 60).let_go();
         home.run(&stop(&["one"]));
         holder.wait().unwrap();
     }

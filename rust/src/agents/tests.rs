@@ -249,8 +249,10 @@ impl Chat {
     }
 
     fn say(&self, text: &str) {
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        let id = format!("prompt-{}", COUNT.fetch_add(1, Ordering::Relaxed));
         let text = text.to_owned();
-        assert!(self.agent.act(Action::Prompt { text }));
+        assert!(self.agent.act(Action::Prompt { id, text }));
     }
 
     fn texts(&self) -> Vec<&str> {
@@ -316,6 +318,41 @@ async fn an_agent_works_on_without_a_connection() {
     let mut stranger = phone.chat(None).await;
     stranger.read_until_phase(Phase::Ready).await;
     assert_eq!(stranger.texts(), ["slow", "1 2 3 "]);
+    ssh_tests::within(LIMIT, phone.agents.stop(&["one"]))
+        .await
+        .unwrap();
+}
+
+/// The phone from before still has its connection, and gets the agent back.
+#[tokio::test]
+async fn an_agent_talks_to_one_phone_at_a_time() {
+    let phone = Phone::new().await;
+    phone.start("one", /* is_kept */ true).await;
+    let mut chat = phone.chat(None).await;
+    chat.open_session().await;
+    chat.say("Hello");
+    chat.read_until_phase(Phase::Working).await;
+    chat.read_until_phase(Phase::Ready).await;
+
+    let other = Phone::connect(phone.programs.for_new_connection()).await;
+    let mut other_chat = other.chat(None).await;
+    other_chat.read_until_phase(Phase::Ready).await;
+    assert_eq!(chat.close_reason().await, Closed::Taken);
+    other_chat.say("Hi");
+    other_chat.read_until_phase(Phase::Working).await;
+    other_chat.read_until_phase(Phase::Ready).await;
+
+    let mut again = phone.chat(Some(chat.agent.clone())).await;
+    // The phase is the one that it knew, so it only hears that this was all.
+    again
+        .read_until("past", |change| matches!(change, Change::CaughtUp { .. }))
+        .await;
+    chat.changes.append(&mut again.changes);
+    assert_eq!(
+        chat.texts(),
+        ["Hello", "You said: Hello", "Hi", "You said: Hi"]
+    );
+    assert_eq!(other_chat.close_reason().await, Closed::Taken);
     ssh_tests::within(LIMIT, phone.agents.stop(&["one"]))
         .await
         .unwrap();

@@ -150,6 +150,7 @@ impl Agent {
                     status, complaint, ..
                 }) => Closed::Exited { status, complaint },
                 Some(End::Gone) => Closed::Gone,
+                Some(End::Taken) => Closed::Taken,
                 None => Closed::Detached,
             };
             changes.push(Change::Closed(closed));
