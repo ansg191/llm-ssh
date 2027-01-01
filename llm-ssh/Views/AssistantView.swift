@@ -251,8 +251,8 @@ struct AssistantItemRow: View {
   }
 }
 
-/// A model reply: inline markdown for prose, and fenced code blocks shown as-is in a monospaced
-/// box.
+/// A model reply: inline markdown for prose, tables, and fenced code blocks shown as-is in a
+/// monospaced box.
 struct ReplyText: View {
   let text: String
 
@@ -267,6 +267,7 @@ struct ReplyText: View {
             .lineSpacing(2)
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
+        case .table(let table): MarkdownTableView(table: table)
         case .code(let code):
           ScrollView(.horizontal, showsIndicators: false) {
             Text(code)
@@ -283,27 +284,42 @@ struct ReplyText: View {
     }
   }
 
-  enum Block {
+  enum Block: Equatable {
     case prose(String)
+    case table(MarkdownTable)
     case code(String)
   }
 
-  /// Splits on fence lines.
+  /// Splits on fence lines, and takes tables out of the prose.
   ///
   /// An unclosed fence (mid-stream) runs to the end as code.
   static func blocks(_ text: String) -> [Block] {
     var blocks: [Block] = []
     var current: [Substring] = []
     var inCode = false
+    func flushProse(_ lines: ArraySlice<Substring>) {
+      let prose = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+      if !prose.isEmpty { blocks.append(.prose(prose)) }
+    }
     func flush() {
-      let joined = current.joined(separator: "\n")
+      defer { current = [] }
       if inCode {
-        blocks.append(.code(joined))
-      } else {
-        let prose = joined.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !prose.isEmpty { blocks.append(.prose(prose)) }
+        blocks.append(.code(current.joined(separator: "\n")))
+        return
       }
-      current = []
+      var proseStart = 0
+      var index = 0
+      while index < current.count {
+        if let (table, lineCount) = MarkdownTable.read(from: current[index...]) {
+          flushProse(current[proseStart..<index])
+          blocks.append(.table(table))
+          index += lineCount
+          proseStart = index
+        } else {
+          index += 1
+        }
+      }
+      flushProse(current[proseStart...])
     }
     for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
       if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") {
