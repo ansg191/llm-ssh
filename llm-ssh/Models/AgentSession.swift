@@ -320,6 +320,10 @@ final class AgentSession: Identifiable {
         canStartAgain = false
         wasBusy = false
       case .taken:
+        // What came last may belong to a message from the other device, so the next attachment
+        // starts over. That also shows whether the message that was on its way got there.
+        attachment = nil
+        sendingID = nil
         link = .interrupted(.taken)
         return
       case .detached:

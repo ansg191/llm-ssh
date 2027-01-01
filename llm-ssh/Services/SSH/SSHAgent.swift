@@ -123,7 +123,7 @@ nonisolated extension SSHConnection {
   /// - Parameters:
   ///   - id: Its ID.
   ///   - previous: An attachment to the same agent, to go on from there, or nil to hear the whole
-  ///     conversation.
+  ///     conversation. Not one that ended with `AgentClosing.taken`.
   /// - Returns: The agent.
   /// - Throws: The same as `findPrograms`.
   func openAgent(_ id: String, after previous: SSHAgent? = nil) async throws -> SSHAgent {

@@ -205,7 +205,12 @@ printf "__TERN_AGENT__ started %s\n" "$f"
 ///
 /// The end of the agent, or of its directory, is the last thing this prints, and by then nothing
 /// else writes to the same output.
+///
+/// Tern can't tell stderr from stdout, and takes all that comes for the agent's output. So nothing
+/// may go to stderr here. On a Mac, for example, the shell would print there which of its processes
+/// was ended.
 const ATTACH: &str = r##"
+exec 2>/dev/null
 d=$root/$1
 gone() { echo "__TERN_AGENT__ gone"; exit 1; }
 [ -p "$d/in" ] || gone
@@ -631,7 +636,7 @@ mod tests {
     use std::process::{Child, ChildStdin, Command, Stdio};
     use std::sync::mpsc::{self, Receiver};
     use std::time::{Duration, Instant};
-    use std::{env, fs, process, thread};
+    use std::{env, fs, io, process, thread};
 
     use super::*;
 
@@ -702,13 +707,15 @@ mod tests {
         fn attach(&self, offset: u64, patience: u64) -> Attached {
             use std::io::Read as _;
 
+            // Tern gets both in one stream, so nothing may turn up in there by surprise.
+            let (mut output, writer) = io::pipe().unwrap();
             let mut child = self
                 .shell(&attach_for("one", offset, patience))
                 .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
+                .stdout(writer.try_clone().unwrap())
+                .stderr(writer)
                 .spawn()
                 .unwrap();
-            let mut output = child.stdout.take().unwrap();
             let (sender, received) = mpsc::channel();
             thread::spawn(move || {
                 let mut buffer = [0; 4096];
@@ -1087,7 +1094,11 @@ mod tests {
         second.wait_for("got one\n");
         first.send("k2 two\n");
         let output = first.end();
-        assert!(output.ends_with("\n__TERN_AGENT__ taken\n"), "{output}");
+        // Anything else would count as output of the agent.
+        assert!(
+            output.ends_with("\ngot one\n\n__TERN_AGENT__ taken\n"),
+            "{output}"
+        );
         second.send("k3 three\n");
         let output = second.wait_for("got three\n");
         assert!(!output.contains("two"), "{output}");

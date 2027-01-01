@@ -379,6 +379,40 @@ struct AgentSessionTests: SessionTesting {
     }
   }
 
+  @Test(
+    "What another Tern says before this one has noticed it is in order as well",
+    .enabled(if: TestServer.hasTmux)
+  )
+  func startsOverAfterAnotherDevice() async throws {
+    try await runWithAgents {
+      let agent = try await makeAgent()
+      let record = try #require(agent.record)
+      agent.send("One")
+      try await wait(for: "the answer") { agent.state.phase == .ready && agent.items.count == 2 }
+
+      let other = AppModel(settings: AppSettings(), context: context)
+      other.shellSession(for: host).tmuxSocket = tmux.socket
+      other.openAgentSession(record)
+      let same = try #require(other.agentSession(for: record))
+      // The server only looks once a second whether somebody else is there.
+      try await wait(for: "the conversation") { same.isAttached && same.state.phase == .ready }
+      same.send("Two")
+      try await wait(for: "the answer") {
+        same.state.phase == .ready && words(of: same).last == "You said: Two"
+      }
+      try await wait(for: "the first to notice") { agent.link == .interrupted(.taken) }
+
+      agent.open()
+      try await wait(for: "the whole conversation") {
+        agent.isAttached && agent.state.phase == .ready && words(of: agent).count == 4
+      }
+      #expect(words(of: agent) == ["> One", "You said: One", "> Two", "You said: Two"])
+      agent.send("Three")
+      try await wait(for: "the next answer") { words(of: agent).last == "You said: Three" }
+      other.shellSession(for: host).disconnect()
+    }
+  }
+
   #if os(iOS)
     @Test("The end of the conversation stays on the screen")
     func staysAtTheEnd() async throws {

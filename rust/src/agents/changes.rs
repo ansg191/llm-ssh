@@ -320,6 +320,9 @@ pub enum Closed {
     Gone,
     /// Somebody else attached to the agent, with the same app on another device, say. Only one can
     /// talk to it at a time.
+    ///
+    /// Before this was known, the agent may already have answered messages that only the other one
+    /// knows. So don't go on from this attachment. Another one has to read all from the start.
     Taken,
     /// The channel was closed, or the whole connection. The agent may still be there.
     Detached,
