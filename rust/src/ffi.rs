@@ -2139,7 +2139,8 @@ pub struct TernAgent(Arc<Agent>);
 /// - `id`: the agent's ID, as UTF-8. It is copied.
 /// - `previous`: an attachment to the same agent, of a connection that may be gone, to go on from
 ///   there: only what is new since then will be read. It closes. It still has to be freed. NULL if
-///   there is none, to read the conversation from its start.
+///   there is none, or if somebody else has attached to the agent since, to read the conversation
+///   from its start.
 /// - `out`: gets the agent, to free with `tern_agent_free`. Set only on success. NULL if nobody
 ///   wants it, which lets go of it.
 /// - `error`: gets why it failed, to free with `tern_error_free`. Set only on failure. NULL if

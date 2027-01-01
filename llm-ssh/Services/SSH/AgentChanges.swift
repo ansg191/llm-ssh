@@ -304,6 +304,9 @@ nonisolated enum AgentClosing: Equatable, Sendable {
   /// There is no such agent on the server any more.
   case gone
   /// Somebody else attached to the agent, with Tern on another device, say.
+  ///
+  /// Before this was known, the agent may already have answered messages that only the other one
+  /// knows. So another attachment has to read all from the start.
   case taken
   /// The channel or the whole connection was closed.
   ///

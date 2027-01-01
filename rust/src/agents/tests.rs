@@ -345,19 +345,16 @@ async fn an_agent_talks_to_one_phone_at_a_time() {
     let other = Phone::connect(phone.programs.for_new_connection()).await;
     let mut other_chat = other.chat(None).await;
     other_chat.read_until_phase(Phase::Ready).await;
-    assert_eq!(chat.close_reason().await, Closed::Taken);
+    // The first may still hear the answer, but it can't know what the question was.
     other_chat.say("Hi");
     other_chat.read_until_phase(Phase::Working).await;
     other_chat.read_until_phase(Phase::Ready).await;
+    assert_eq!(chat.close_reason().await, Closed::Taken);
 
-    let mut again = phone.chat(Some(chat.agent.clone())).await;
-    // The phase is the one that it knew, so it only hears that this was all.
-    again
-        .read_until("past", |change| matches!(change, Change::CaughtUp { .. }))
-        .await;
-    chat.changes.append(&mut again.changes);
+    let mut again = phone.chat(None).await;
+    again.read_until_phase(Phase::Ready).await;
     assert_eq!(
-        chat.texts(),
+        again.texts(),
         ["Hello", "You said: Hello", "Hi", "You said: Hi"]
     );
     assert_eq!(other_chat.close_reason().await, Closed::Taken);
