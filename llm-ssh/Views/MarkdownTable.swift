@@ -39,6 +39,7 @@ nonisolated struct MarkdownTable: Equatable {
   /// - Parameter line: The line.
   /// - Returns: The cells, or nil if the line can't be a part of a table.
   private static func cells(in line: Substring) -> [String]? {
+    guard line.contains("|") else { return nil }
     var cells = [""]
     var isEscaped = false
     for character in line.trimmingCharacters(in: .whitespaces) {
@@ -51,7 +52,6 @@ nonisolated struct MarkdownTable: Equatable {
       }
       isEscaped = character == "\\"
     }
-    guard cells.count > 1 else { return nil }
     // The ones at both ends of the line are optional.
     if cells.first == "" { cells.removeFirst() }
     if cells.last == "" { cells.removeLast() }
@@ -99,6 +99,7 @@ struct MarkdownTableView: View {
           Text(AttributedString.tern(markdown: cell))
             .multilineTextAlignment(textAlignment(of: column))
             .padding(.vertical, 9)
+            .accessibilityLabel(spoken(cell, in: column))
         }
       }
       // Below the header, and between the rows.
@@ -111,31 +112,43 @@ struct MarkdownTableView: View {
   /// The rows below each other, each with its first cell on top and the names of the others.
   private var list: some View {
     VStack(alignment: .leading, spacing: 0) {
-      headerCell(table.header[0])
+      // Without rows, such as while the model still writes, the other names would be nowhere.
+      ForEach(table.rows.isEmpty ? Array(table.header.indices) : [0], id: \.self) { column in
+        headerCell(table.header[column])
+      }
       line(isBelowHeader: true)
       ForEach(Array(table.rows.enumerated()), id: \.offset) { index, cells in
         if index > 0 { line(isBelowHeader: false) }
         VStack(alignment: .leading, spacing: 0) {
           if !cells[0].isEmpty {
-            Text(AttributedString.tern(markdown: cells[0])).padding(.vertical, 4)
+            Text(AttributedString.tern(markdown: cells[0]))
+              .padding(.vertical, 4)
+              .accessibilityLabel(spoken(cells[0], in: 0))
           }
           TableLayout(alignments: [.leading, .leading], hasNames: true) {
             ForEach(cells.indices.dropFirst().filter { !cells[$0].isEmpty }, id: \.self) { column in
-              let name = AttributedString.tern(markdown: table.header[column])
-              let value = AttributedString.tern(markdown: cells[column])
-              Text(name)
+              Text(AttributedString.tern(markdown: table.header[column]))
                 .foregroundStyle(Theme.textMuted)
                 .padding(.vertical, 4)
                 .accessibilityHidden(true)
-              Text(value)
+              Text(AttributedString.tern(markdown: cells[column]))
                 .padding(.vertical, 4)
-                .accessibilityLabel(Text(name + AttributedString(": ") + value))
+                .accessibilityLabel(spoken(cells[column], in: column))
             }
           }
         }
         .padding(.vertical, 6)
       }
     }
+  }
+
+  /// What VoiceOver says for a cell, which starts with the name of its column.
+  private func spoken(_ cell: String, in column: Int) -> Text {
+    let value = AttributedString.tern(markdown: cell)
+    guard !cell.isEmpty, !table.header[column].isEmpty else { return Text(value) }
+    return Text(
+      AttributedString.tern(markdown: table.header[column]) + AttributedString(": ") + value
+    )
   }
 
   private func headerCell(_ name: String) -> some View {

@@ -296,14 +296,15 @@ struct ReplyText: View {
   static func blocks(_ text: String) -> [Block] {
     var blocks: [Block] = []
     var current: [Substring] = []
-    var inCode = false
+    /// The characters that opened the code block that the line is in.
+    var fence: Substring?
     func flushProse(_ lines: ArraySlice<Substring>) {
       let prose = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
       if !prose.isEmpty { blocks.append(.prose(prose)) }
     }
     func flush() {
       defer { current = [] }
-      if inCode {
+      if fence != nil {
         blocks.append(.code(current.joined(separator: "\n")))
         return
       }
@@ -322,15 +323,39 @@ struct ReplyText: View {
       flushProse(current[proseStart...])
     }
     for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
-      if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") {
+      if let opening = fence, closes(line, opening) {
         flush()
-        inCode.toggle()
+        fence = nil
+      } else if fence == nil, let opening = openingFence(in: line) {
+        flush()
+        fence = opening
       } else {
         current.append(line)
       }
     }
     flush()
     return blocks
+  }
+
+  /// Finds the start of a code block.
+  ///
+  /// - Parameter line: The line.
+  /// - Returns: Its three or more backticks or tildes, or nil if it doesn't start a code block.
+  private static func openingFence(in line: Substring) -> Substring? {
+    let text = line.drop(while: \.isWhitespace)
+    guard let mark = text.first, mark == "`" || mark == "~" else { return nil }
+    let fence = text.prefix { $0 == mark }
+    // Three backticks with more of them later in the line are code within a sentence.
+    guard fence.count >= 3, mark == "~" || !text.dropFirst(fence.count).contains("`") else {
+      return nil
+    }
+    return fence
+  }
+
+  /// Whether a line ends a code block, which takes at least as many of the same characters.
+  private static func closes(_ line: Substring, _ opening: Substring) -> Bool {
+    let text = line.trimmingCharacters(in: .whitespaces)
+    return text.hasPrefix(opening) && text.allSatisfy { $0 == opening.first }
   }
 }
 

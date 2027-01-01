@@ -32,6 +32,7 @@ struct ReplyTextTests {
       a | b
       - | -
       `x \| y` | 2
+      z \| z
       | only |
       | 1 | 2 | 3 |
       || last |
@@ -40,7 +41,7 @@ struct ReplyTextTests {
     let table = MarkdownTable(
       alignments: [.leading, .leading],
       header: ["a", "b"],
-      rows: [["`x | y`", "2"], ["only", ""], ["1", "2"], ["", "last"]]
+      rows: [["`x | y`", "2"], ["z | z", ""], ["only", ""], ["1", "2"], ["", "last"]]
     )
     #expect(ReplyText.blocks(text) == [.table(table), .prose("No row")])
   }
@@ -62,9 +63,21 @@ struct ReplyTextTests {
     #expect(ReplyText.blocks("| a | b |\n|--|--|\n| 1") == [.table(longer)])
   }
 
-  @Test("A table in a code block stays as it is")
-  func tableInCode() {
-    #expect(ReplyText.blocks("```\n| a |\n|---|\n```") == [.code("| a |\n|---|")])
+  @Test("A table in a code block stays as it is", arguments: ["```", "~~~", "````", "~~~~~"])
+  func tableInCode(fence: String) {
+    #expect(ReplyText.blocks("\(fence)md\n| a |\n|---|\n\(fence)") == [.code("| a |\n|---|")])
+  }
+
+  @Test("Only as many of the same characters end a code block")
+  func fences() {
+    #expect(
+      ReplyText.blocks("````\n```sh\nls\n```\n````\nb") == [
+        .code("```sh\nls\n```"), .prose("b"),
+      ]
+    )
+    #expect(ReplyText.blocks("~~~\n```\n~~~~\nb") == [.code("```"), .prose("b")])
+    #expect(ReplyText.blocks("```\nls") == [.code("ls")], "the model still writes")
+    #expect(ReplyText.blocks("```ls``` lists files") == [.prose("```ls``` lists files")])
   }
 
   @Test("Columns share what's left, and only long ones get narrower")
