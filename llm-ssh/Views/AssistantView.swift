@@ -251,8 +251,8 @@ struct AssistantItemRow: View {
   }
 }
 
-/// A model reply: inline markdown for prose, and fenced code blocks shown as-is in a monospaced
-/// box.
+/// A model reply: inline markdown for prose, tables, and fenced code blocks shown as-is in a
+/// monospaced box.
 struct ReplyText: View {
   let text: String
 
@@ -267,6 +267,7 @@ struct ReplyText: View {
             .lineSpacing(2)
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
+        case .table(let table): MarkdownTableView(table: table)
         case .code(let code):
           ScrollView(.horizontal, showsIndicators: false) {
             Text(code)
@@ -283,38 +284,78 @@ struct ReplyText: View {
     }
   }
 
-  enum Block {
+  enum Block: Equatable {
     case prose(String)
+    case table(MarkdownTable)
     case code(String)
   }
 
-  /// Splits on fence lines.
+  /// Splits on fence lines, and takes tables out of the prose.
   ///
   /// An unclosed fence (mid-stream) runs to the end as code.
   static func blocks(_ text: String) -> [Block] {
     var blocks: [Block] = []
     var current: [Substring] = []
-    var inCode = false
+    /// The characters that opened the code block that the line is in.
+    var fence: Substring?
+    func flushProse(_ lines: ArraySlice<Substring>) {
+      let prose = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+      if !prose.isEmpty { blocks.append(.prose(prose)) }
+    }
     func flush() {
-      let joined = current.joined(separator: "\n")
-      if inCode {
-        blocks.append(.code(joined))
-      } else {
-        let prose = joined.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !prose.isEmpty { blocks.append(.prose(prose)) }
+      defer { current = [] }
+      if fence != nil {
+        blocks.append(.code(current.joined(separator: "\n")))
+        return
       }
-      current = []
+      var proseStart = 0
+      var index = 0
+      while index < current.count {
+        if let (table, lineCount) = MarkdownTable.read(from: current[index...]) {
+          flushProse(current[proseStart..<index])
+          blocks.append(.table(table))
+          index += lineCount
+          proseStart = index
+        } else {
+          index += 1
+        }
+      }
+      flushProse(current[proseStart...])
     }
     for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
-      if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") {
+      if let opening = fence, closes(line, opening) {
         flush()
-        inCode.toggle()
+        fence = nil
+      } else if fence == nil, let opening = openingFence(in: line) {
+        flush()
+        fence = opening
       } else {
         current.append(line)
       }
     }
     flush()
     return blocks
+  }
+
+  /// Finds the start of a code block.
+  ///
+  /// - Parameter line: The line.
+  /// - Returns: Its three or more backticks or tildes, or nil if it doesn't start a code block.
+  private static func openingFence(in line: Substring) -> Substring? {
+    let text = line.drop(while: \.isWhitespace)
+    guard let mark = text.first, mark == "`" || mark == "~" else { return nil }
+    let fence = text.prefix { $0 == mark }
+    // Three backticks with more of them later in the line are code within a sentence.
+    guard fence.count >= 3, mark == "~" || !text.dropFirst(fence.count).contains("`") else {
+      return nil
+    }
+    return fence
+  }
+
+  /// Whether a line ends a code block, which takes at least as many of the same characters.
+  private static func closes(_ line: Substring, _ opening: Substring) -> Bool {
+    let text = line.trimmingCharacters(in: .whitespaces)
+    return text.hasPrefix(opening) && text.allSatisfy { $0 == opening.first }
   }
 }
 
