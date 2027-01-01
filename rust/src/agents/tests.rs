@@ -10,12 +10,12 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use std::{env, fs, process, thread};
+use std::{env, fs, io, process, thread};
 
 use russh::ChannelId;
 use russh::server::Handle;
-use tokio::runtime;
 use tokio::sync::watch;
+use tokio::{runtime, time};
 
 use crate::error::{Error, TernErrorCode};
 use crate::tests::{self as ssh_tests, Link, Setup};
@@ -79,6 +79,8 @@ impl Programs {
     pub(crate) fn run(&self, channel: ChannelId, command: &str, session: Handle) {
         use std::io::Read as _;
 
+        // Tern gets both in one stream, so nothing may turn up in there by surprise.
+        let (mut output, writer) = io::pipe().unwrap();
         let mut child = Command::new("/bin/sh")
             .args(["-c", command])
             .current_dir(&self.home.path)
@@ -86,11 +88,10 @@ impl Programs {
             .env("SHELL", "/bin/sh")
             .env_remove("XDG_STATE_HOME")
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stdout(writer.try_clone().unwrap())
+            .stderr(writer)
             .spawn()
             .unwrap();
-        let mut output = child.stdout.take().unwrap();
         let input = child.stdin.take().unwrap();
         self.inputs.lock().unwrap().insert(channel, input);
         let runtime = runtime::Handle::current();
@@ -189,6 +190,13 @@ impl Phone {
                 .spawn()
                 .unwrap();
             self.programs.home.holders.lock().unwrap().push(holder);
+            // As the script does that starts it in tmux.
+            let is_running = async {
+                while !fs::read(directory.join("pid")).is_ok_and(|pid| !pid.is_empty()) {
+                    time::sleep(Duration::from_millis(20)).await;
+                }
+            };
+            ssh_tests::within(LIMIT, is_running).await;
         }
     }
 
